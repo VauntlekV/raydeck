@@ -82,7 +82,9 @@ rd=/opt/raydeck/install-controller.sh
 "$rd" --print-nginx
 ```
 
-安装器按固定标签校验并留存到 `/opt/raydeck/install-controller.sh`（0755），健康检查失败时随程序回滚，普通卸载删除脚本、保留配置和数据。第二行 `# RAYDECK_INSTALLER_VERSION=vX.Y.Z` 标识安装器版本，源码占位符 `@TAG@` 与 `latest` 均不代表固定版本。面板更新主控不会同步更新此脚本。
+安装器按固定标签校验并留存到 `/opt/raydeck/install-controller.sh`（0755），健康检查失败时随程序回滚，普通卸载删除脚本、保留配置和数据。第二行 `# RAYDECK_INSTALLER_VERSION=vX.Y.Z` 标识安装器版本，源码占位符 `@TAG@` 与 `latest` 均不代表固定版本。运行 `sh install-controller.sh menu` 进入中文管理菜单。安装时若快捷命令路径空闲，会创建 `/usr/local/bin/raydeck` 软链。直接运行 `raydeck` 打开菜单，带参数时透传，例如 `raydeck status --json`。卸载只移除指向本项目的软链。菜单从交互终端读取输入，等待选择时不持更新锁。
+
+新版更新器会从同一固定标签下载主控、`install-controller.sh` 和 `update.py`，按同一份 `SHA256SUMS` 校验并核对安装器版本头。通过健康检查后才写入 `installed`，失败时恢复原程序、脚本和数据。旧版更新器只替换主控，首次迁移请下载新版安装器，执行 `sh install-controller.sh install --non-interactive` 保留配置和数据。
 
 - 自动化调用 `install` 或 `configure` 时组合使用 `--non-interactive --quiet`。前者关闭提问，后者省略成功引导，错误和回滚提示仍会输出。只有安装时缺少 Python 3 或 curl 才尝试用 apt 补齐依赖。
 - `status` 保留文本输出。`status --json` 只读查询，不抢更新锁，不输出令牌或用户链接。返回主控版本 `version`、服务状态 `active` 和 `updateSocketActive`、监听地址 `adminListen`、`publicListen`、`agentListen`、入口 `publicOrigin`、`agentOrigin`、`monitorOrigin`、锁定标志 `publicOriginLocked`、接入模式 `agentMode` 和绑定状态 `setupState`。绑定状态为待绑定 `pending`、过期 `expired`、已绑定 `initialized`、令牌缺失或无效 `missing`、无法确认 `unknown`。数据库不可用时不可据此推断未绑定。

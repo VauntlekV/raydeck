@@ -128,6 +128,18 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(env.read_bytes(), b"old config")
             self.assertEqual(installer.read_bytes(), b"old installer")
 
+    def test_shortcut_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python = Path(tmp) / "python3"
+            python.write_text('#!/bin/sh\nshift 2\necho "$@"\n')
+            python.chmod(0o755)
+            link = Path(tmp) / "raydeck"
+            link.symlink_to(SCRIPT.resolve())
+            for path, args, expected in ((SCRIPT, [], ""), (link, [], "menu"),
+                                         (link, ["status", "--json"], "status --json")):
+                out = subprocess.check_output(["sh", path, *args], env={"PATH": tmp + ":/usr/bin"})
+                self.assertEqual(out.decode().strip(), expected)
+
     def test_no_bootstrap_for_management(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name in ("apt-get", "id", "python3"):
@@ -148,7 +160,7 @@ class ManagementTest(unittest.TestCase):
         script = SCRIPT.read_text().split("<<'PY'\n", 1)[1].split("\ntry:\n    main()", 1)[0]
         self.ns = ns = {}
         exec(compile(script.replace("/var/lib/raydeck/local", str(root / "data/local")), str(SCRIPT), "exec"), ns)
-        ns.update(APP=root / "app", SYSTEM=root / "system", ENV=root / "etc/env",
+        ns.update(APP=root / "app", SHORTCUT=root / "bin/raydeck", SYSTEM=root / "system", ENV=root / "etc/env",
                   BIN=root / "app/raydeck-controller", MARKER=root / "app/installed")
         self.env = ns["ENV"]
         for path in (ns["APP"], ns["SYSTEM"], self.env.parent, ns["DATA"]):
@@ -172,7 +184,7 @@ class ManagementTest(unittest.TestCase):
 
         self.lock = self.enterContext((root / "update.lock").open("a"))
         ns.update(run=Mock(side_effect=run), service_state=Mock(return_value=True),
-                  occupied_ports=Mock(return_value=set()), open=Mock(return_value=self.lock), pwd=Mock(),
+                  occupied_ports=Mock(return_value=set()), open=Mock(side_effect=lambda *a: open(self.lock.name, "a")), pwd=Mock(),
                   runpy=Mock(run_path=Mock(return_value={"health": Mock()})))
 
     def sql(self, query):
@@ -199,6 +211,138 @@ class ManagementTest(unittest.TestCase):
         self.assertEqual(self.cli("install", "--quiet", "--non-interactive"), "")
         self.assertEqual(installer.read_bytes(), b"installed")
         self.assertEqual(installer.stat().st_mode & 0o777, 0o755)
+
+    def menu(self, answers):
+        tty = io.StringIO(answers)
+        self.ns["open"].side_effect = lambda path, *a: tty if path == "/dev/tty" else open(self.lock.name, "a")
+        out = self.cli("menu", tty=True)
+        self.ns["open"].assert_any_call("/dev/tty")
+        return out
+
+    def test_menu_tty_and_status(self):
+        with self.assertRaisesRegex(SystemExit, "交互终端"):
+            self.cli("menu")
+        self.ns["open"].side_effect = OSError()
+        with self.assertRaisesRegex(SystemExit, "交互终端"):
+            self.cli("menu", tty=True)
+        self.ns["open"].reset_mock()
+        out = self.menu("4\n6\n1\n0\n")
+        self.assertIn("版本 v1.0.0", out)
+        self.assertIn("更新 socket 运行中", out)
+        self.assertIn("reverse_proxy [::1]:22002", out)
+        self.assertNotIn("hidden", out)
+        self.assertEqual(self.ns["open"].call_count, 1)
+
+    def test_menu_configuration(self):
+        out = self.menu("2\n1\n23001\n2\n2\n23002\n3\n1\nhttps://sub.example\n3\n2\n0\n")
+        self.assertIn("127.0.0.1:23001:127.0.0.1:23001", out)
+        self.assertIn("反代上游 [::1]:23002", out)
+        self.assertTrue(self.status()["publicOriginLocked"])
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.menu("3\n1\n-\n0\n")
+        self.assertIn("解锁", errors.getvalue())
+        self.assertEqual(self.status()["publicOrigin"], "https://sub.example")
+        self.menu("3\n2\n3\n1\n-\n3\n3\nhttps://node.example/agent\n3\n4\nhttps://mon.example\n0\n")
+        state = self.status()
+        self.assertEqual(state["publicOrigin"], "")
+        self.assertEqual(state["agentMode"], "websocket")
+        self.assertEqual(state["monitorOrigin"], "https://mon.example")
+
+    def test_menu_services_and_logs(self):
+        run = self.ns["run"] = Mock(return_value=b"ok\n/Sub/x\n/MIHOMO/x\n/lookup/x\nToken\nAuthorization\nINVITE\n")
+        with patch("subprocess.call", return_value=1):
+            self.assertIn("一次性安装命令", self.menu("8\n0\n"))
+        with patch("subprocess.call", return_value=0):
+            out = self.menu("8\n1\n8\n2\n8\n3\n8\n4\n7\n4\n0\n")
+        self.assertIn("raydeck-xray.service 运行中", out)
+        self.assertEqual(out.count("[敏感日志已隐藏]"), 18)
+        self.assertNotIn("/Sub/", out)
+        run.assert_any_call("systemctl", "restart", "raydeck-agent.service")
+        for unit in ("raydeck.service", "raydeck-agent.service", "raydeck-xray.service"):
+            run.assert_any_call("journalctl", "-u", unit, "-n", "50", "--no-pager")
+        self.assertTrue(all(c.args == ("/dev/tty",) for c in self.ns["open"].call_args_list))
+        self.menu("7\n3\n0\n")
+        run.assert_called_with("systemctl", "restart", "raydeck.service")
+        self.ns["open"].assert_called_with("/run/raydeck-update.lock", "a")
+
+    def test_menu_token(self):
+        self.token.write_text("A" * 32)
+        self.token.chmod(0o600)
+        self.assertIn("A" * 32, self.menu("5\n1\n0\n"))
+        self.ns["reset_token"] = Mock()
+        self.menu("5\n2\nn\n5\n2\ny\n0\n")
+        self.ns["reset_token"].assert_called_once()
+        self.sql("INSERT INTO console_owner VALUES(1)")
+        self.assertNotIn("A" * 32, self.menu("5\n0\n"))
+
+    def test_menu_reinstall_and_uninstall(self):
+        link = self.ns["SHORTCUT"]
+        installer = self.ns["APP"] / "install-controller.sh"
+        self.ns["download"] = Mock(return_value=("v1.0.0", {installer: (b"installed", 0o755)}))
+        self.menu("1\n\ny\n0\n")
+        self.ns["download"].assert_called_once_with("v1.0.0", "v1.0.0")
+        self.assertEqual(link.resolve(), installer)
+        self.menu("9\n1\ny\n")
+        self.assertFalse(link.is_symlink())
+        self.assertTrue(self.db.exists())
+        link.write_text("other")
+        self.menu("1\n\ny\n0\n")
+        self.assertEqual(link.read_text(), "other")
+        self.menu("9\n2\nPURGE \n0\n")
+        self.assertTrue(self.db.exists())
+        self.menu("9\n2\nPURGE\n")
+        self.assertFalse(self.db.exists())
+        self.assertEqual(link.read_text(), "other")
+
+    def test_shortcut_ownership(self):
+        link = self.ns["SHORTCUT"]
+        link.parent.mkdir()
+        link.symlink_to(link.parent / "unrelated")
+        self.ns["ensure_shortcut"]()
+        self.cli("uninstall")
+        self.assertEqual(os.readlink(link), str(link.parent / "unrelated"))
+        link.unlink()
+        self.ns["ensure_shortcut"]()
+        self.ns["ensure_shortcut"]()
+        self.cli("uninstall", "--purge")
+        self.assertFalse(link.is_symlink())
+
+    def test_menu_lock_contention(self):
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            out = self.menu("7\n2\n4\n0\n")
+        self.assertIn("正在进行", errors.getvalue())
+        self.assertIn("版本 v1.0.0", out)
+        self.assertFalse(any(c.args[0] == "systemctl" for c in self.ns["run"].call_args_list))
+
+    def test_fresh_menu(self):
+        self.cli("uninstall", "--purge")
+        self.ns["configure"] = Mock()
+        self.ns["access_info"] = Mock()
+        self.menu("1\n\n\n\nhttps://sub.example\n\nhttps://mon.example\ny\n0\n")
+        self.ns["configure"].assert_called_once_with("install", minimum="", quiet=True, version="latest",
+            admin_port="random", public_port="random", public_origin="https://sub.example",
+            agent_origin="", monitor_origin="https://mon.example")
+
+    def test_tunnel(self):
+        for connection, expected in (("x 1 8.8.8.8 2222", "2222 root@8.8.8.8"),
+                                     ("x 1 2606:4700:4700::1111 22", "22 root@2606:4700:4700::1111"),
+                                     ("x 1 10.0.0.1 22", "22 root@VPS"),
+                                     ("x 1 224.0.0.1 99999", "2223 root@VPS"), ("", "2223 root@VPS")):
+            with patch.dict(os.environ, SSH_CONNECTION=connection), \
+                    patch("subprocess.check_output", return_value="port 2223\n"), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.ns["tunnel"]("127.0.0.1:22001")
+            self.assertIn("-p " + expected, out.getvalue())
+
+    def test_menu_downgrade(self):
+        self.ns["check_version"]("v1.10.0", "v1.9.9")
+        with self.assertRaisesRegex(SystemExit, "降级"):
+            self.ns["download"]("v1.9.9", "v1.10.0")
+        self.ns["run"].return_value = b'{"version":"v1.9.9"}'
+        self.ns["run"].side_effect = None
+        with self.assertRaisesRegex(SystemExit, "降级"):
+            self.ns["download"]("latest", "v1.10.0")
 
     def test_unlock_rollback(self):
         self.sql("INSERT INTO public_settings VALUES(1,'https://old.example',0)")
@@ -333,7 +477,6 @@ class ManagementTest(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.configure()
         self.assertIn(b"agent-ca", error.exception.stderr)
-        self.ns["open"].return_value = self.enterContext(open(self.lock.name, "a"))
         fcntl.flock(self.lock, fcntl.LOCK_EX)
         self.assertEqual(self.status()["agentMode"], "local")
         for command in ("configure", "reset-setup-token"):

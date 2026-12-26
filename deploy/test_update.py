@@ -25,6 +25,7 @@ class UpdateTest(unittest.TestCase):
         paths = patch.multiple(
             update,
             APP=self.app_root,
+            SHORTCUT=self.app_root / "bin/raydeck",
             HEALTH=self.app_root / "health.sock",
             ENV=self.app_root / "env",
             BIN=self.app_root / "controller",
@@ -51,7 +52,11 @@ class UpdateTest(unittest.TestCase):
                 },
             },
         }
-        self.sums = f"{self.digest}  {self.filename}\n".encode()
+        self.installer = f"#!/bin/sh\n# RAYDECK_INSTALLER_VERSION={self.version}\n".encode()
+        self.updater = b"new updater"
+        self.sums = b"".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()
+                             for name, data in ((self.filename, self.blob), ("install-controller.sh", self.installer),
+                                                ("update.py", self.updater)))
         arch_patch = patch.object(update.platform, "machine", return_value="aarch64")
         arch_patch.start()
         self.addCleanup(arch_patch.stop)
@@ -137,13 +142,72 @@ class UpdateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checksum manifest mismatch"):
                 update.install(self.version)
 
+    def test_duplicate_checksum(self):
+        with patch.object(update, "download", return_value=self.sums + self.sums.splitlines()[-1]):
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                update.verify_checksums(self.version, self.filename, self.digest)
+
+    def test_script_checks(self):
+        wrong = self.installer.replace(b"v0.2.0", b"v0.1.9")
+        sums = self.sums.replace(hashlib.sha256(self.installer).hexdigest().encode(),
+                                 hashlib.sha256(wrong).hexdigest().encode())
+        for expected, manifest, script in (("version", sums, wrong), ("install-controller", self.sums, wrong),
+                                          ("update.py", self.sums, self.installer)):
+            with patch.object(update, "download", side_effect=[
+                    json.dumps(self.manifest), manifest, self.blob, script, b"bad"]), patch.object(update, "run") as run:
+                with self.assertRaisesRegex(ValueError, expected):
+                    update.install(self.version)
+                run.assert_not_called()
+
+    def test_partial_replacement(self):
+        update.DATA.mkdir()
+        db = update.DATA / "controller.db"
+        db.touch()
+        paths = [update.BIN, update.APP / "install-controller.sh", update.APP / "update.py", update.INSTALLED]
+        for path in paths:
+            path.write_text("old " + path.name)
+        original = update.run
+        rename = Path.replace
+
+        def command(*args):
+            if args[0] != "systemctl":
+                return original(*args)
+
+        for failed in paths:
+            def replace(path, target):
+                if target == failed:
+                    db.write_bytes(b"changed")
+                    raise OSError("replace failed")
+                return rename(path, target)
+
+            with self.subTest(failed=failed), patch.object(update, "download", side_effect=[
+                    json.dumps(self.manifest), self.sums, self.blob, self.installer, self.updater]) as fetch, \
+                    patch.object(Path, "replace", replace), patch.object(update, "health") as health, \
+                    patch.object(update, "run", side_effect=command) as run, patch.object(update.traceback, "print_exc"):
+                self.assertEqual(update.install(self.version), "rollback")
+                self.assertEqual([c.args[0] for c in fetch.call_args_list], ["latest/download/release.json"] +
+                    [f"download/{self.version}/{name}" for name in ("SHA256SUMS", self.filename, "install-controller.sh", "update.py")])
+                for path in paths:
+                    self.assertEqual(path.read_text(), "old " + path.name)
+                self.assertFalse(update.SHORTCUT.is_symlink())
+                self.assertEqual(db.read_bytes(), b"")
+                run.assert_called_with("systemctl", "start", "raydeck")
+                health.assert_called_with(None)
+
+        update.SHORTCUT.write_text("other")
+        with patch.object(update, "download", side_effect=[
+                json.dumps(self.manifest), self.sums, self.blob, self.installer, self.updater]), \
+                patch.object(update, "run", command), patch.object(update, "health"):
+            self.assertEqual(update.install(self.version), "ready")
+        self.assertEqual(update.SHORTCUT.read_text(), "other")
+
     def test_transient_retry(self):
         missing = subprocess.CalledProcessError(22, "curl")
         payload = json.dumps(self.manifest).encode()
         with patch.object(
             update,
             "download",
-            side_effect=[payload, self.sums, missing, self.blob],
+            side_effect=[payload, self.sums, missing, self.blob, self.installer, self.updater],
         ), patch.object(update.time, "sleep") as sleep, patch.object(
             update, "replace", return_value="ready"
         ):
@@ -163,7 +227,9 @@ class UpdateTest(unittest.TestCase):
         db = update.DATA / "controller.db"
         sqlite3.connect(db).close()
         update.BIN.write_bytes(b"old")
-        (update.APP / "SHA256SUMS").write_text("0  raydeck-controller\n")
+        installer = update.APP / "install-controller.sh"
+        updater = update.APP / "update.py"
+        updater.write_bytes(b"old updater")
         original = update.run
         payload = json.dumps(self.manifest).encode()
 
@@ -179,7 +245,7 @@ class UpdateTest(unittest.TestCase):
         with patch.object(update, "run", command), patch.object(
             update,
             "download",
-            side_effect=[payload, self.sums, self.blob] * 2,
+            side_effect=[payload, self.sums, self.blob, self.installer, self.updater] * 2,
         ), patch.object(update.traceback, "print_exc"):
             with patch.object(update, "health", fail):
                 self.assertEqual(update.install(self.version), "rollback")
@@ -190,7 +256,15 @@ class UpdateTest(unittest.TestCase):
             self.assertEqual(update.BIN.read_bytes(), b"old")
             self.assertEqual(db.read_bytes(), b"")
             self.assertFalse(update.INSTALLED.exists())
+            self.assertFalse(installer.exists())
+            self.assertEqual(updater.read_bytes(), b"old updater")
+            self.assertFalse(update.SHORTCUT.is_symlink())
             with patch.object(update, "health"):
                 self.assertEqual(update.install(self.version), "ready")
             self.assertEqual(update.BIN.read_bytes(), b"next")
             self.assertEqual(update.INSTALLED.read_text(), self.marker)
+            self.assertEqual(installer.read_bytes(), self.installer)
+            self.assertEqual(updater.read_bytes(), self.updater)
+            self.assertEqual(update.SHORTCUT.resolve(), installer)
+            for path, mode in ((update.BIN, 0o755), (installer, 0o755), (updater, 0o644)):
+                self.assertEqual(path.stat().st_mode & 0o777, mode)

@@ -22,6 +22,7 @@ BIN = APP / "raydeck-controller"
 DATA = Path("/var/lib/raydeck/local")
 STATE = Path("/run/raydeck-update.json")
 INSTALLED = APP / "installed"
+SHORTCUT = Path("/usr/local/bin/raydeck")
 HEALTH = Path("/run/raydeck/health.sock")
 ENV = Path("/etc/raydeck/env")
 
@@ -153,13 +154,15 @@ def latest():
 
 def verify_checksums(version, filename, expected_digest):
     text = download(f"download/{version}/SHA256SUMS", 16384, 8).decode("utf-8")
+    sums = {}
     for line in text.splitlines():
-        parts = line.strip().split()
-        if len(parts) == 2 and parts[1] == filename:
-            if parts[0] != expected_digest:
-                raise ValueError("checksum manifest mismatch")
-            return
-    raise ValueError("missing asset in SHA256SUMS")
+        digest, name = line.split()
+        if name in sums:
+            raise ValueError("duplicate checksum entry")
+        sums[name] = digest
+    if sums.get(filename) != expected_digest:
+        raise ValueError("checksum manifest mismatch")
+    return sums
 
 
 def legacy_admin():
@@ -202,14 +205,13 @@ def health(rev):
     raise RuntimeError("controller health check failed")
 
 
-def replace(candidate, rev, marker_text):
-    sums = APP / "SHA256SUMS"
-    bin_backup = Path(tempfile.mkdtemp(prefix="backup-", dir=APP))
-    # Keep data backup on the same filesystem as DATA so rollback rename never hits EXDEV.
+def replace(candidates, rev):
+    backup = Path(tempfile.mkdtemp(prefix="backup-", dir=APP))
+    for path in candidates:
+        if path.exists():
+            shutil.copy2(path, backup / path.name)
+    # Keep the data backup on the same filesystem for rollback.
     data_backup = Path(tempfile.mkdtemp(prefix=".raydeck-backup-", dir=DATA.parent))
-    shutil.copy2(BIN, bin_backup / BIN.name)
-    if sums.exists():
-        shutil.copy2(sums, bin_backup / sums.name)
     run("systemctl", "stop", "raydeck")
     try:
         run("cp", "-a", DATA, data_backup / "local")
@@ -217,36 +219,42 @@ def replace(candidate, rev, marker_text):
         with closing(sqlite3.connect(uri, uri=True, timeout=15)) as db:
             if db.execute("pragma integrity_check").fetchall() != [("ok",)]:
                 raise RuntimeError("invalid database backup")
-        candidate.chmod(0o755)
-        candidate.replace(BIN)
     except Exception:
         run("systemctl", "start", "raydeck")
         raise
+    replaced = []
+    linked = False
+    installer = APP / "install-controller.sh"
     try:
+        for path, candidate in candidates.items():
+            if path == INSTALLED:
+                continue
+            candidate.replace(path)
+            replaced.append(path)
         run("systemctl", "start", "raydeck")
         health(rev)
-        if sums.exists():
-            digest = hashlib.sha256(BIN.read_bytes()).hexdigest()
-            sums.write_text(
-                re.sub(
-                    r"(?m)^\w+ +raydeck-controller$",
-                    digest + "  raydeck-controller",
-                    sums.read_text(),
-                )
-            )
-        marker = APP / "installed.new"
-        marker.write_text(marker_text)
-        marker.replace(INSTALLED)
+        SHORTCUT.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            SHORTCUT.symlink_to(installer)
+            linked = True
+        except FileExistsError:
+            pass
+        candidates[INSTALLED].replace(INSTALLED)
         return "ready"
     except Exception:
         traceback.print_exc()
         run("systemctl", "stop", "raydeck")
+        if linked and SHORTCUT.is_symlink() and os.readlink(SHORTCUT) == str(installer):
+            SHORTCUT.unlink()
+        for path in reversed(replaced):
+            old = backup / path.name
+            if old.exists():
+                old.replace(path)
+            else:
+                path.unlink(missing_ok=True)
         if DATA.exists():
             DATA.rename(data_backup / "failed")
         run("cp", "-a", data_backup / "local", DATA)
-        shutil.copy2(bin_backup / BIN.name, BIN)
-        if (bin_backup / sums.name).exists():
-            shutil.copy2(bin_backup / sums.name, sums)
         run("systemctl", "reset-failed", "raydeck")
         run("systemctl", "start", "raydeck")
         health(None)
@@ -261,7 +269,7 @@ def install(version):
         parts = INSTALLED.read_text().split()
         if len(parts) >= 2 and parts[1] == version:
             return "ready"
-    verify_checksums(version, filename, digest)
+    sums = verify_checksums(version, filename, digest)
     deadline = time.monotonic() + 60
     for attempt in range(4):
         try:
@@ -278,9 +286,26 @@ def install(version):
     if hashlib.sha256(blob).hexdigest() != digest:
         raise ValueError("checksum mismatch")
     with tempfile.TemporaryDirectory(dir=APP) as tmp:
-        candidate = Path(tmp) / "controller"
-        candidate.write_bytes(gzip.decompress(blob))
-        return replace(candidate, version, marker)
+        candidates = {}
+
+        def stage(path, content, mode):
+            candidate = Path(tmp) / path.name
+            candidate.write_bytes(content)
+            candidate.chmod(mode)
+            candidates[path] = candidate
+
+        stage(BIN, gzip.decompress(blob), 0o755)
+        for name, mode in (("install-controller.sh", 0o755), ("update.py", 0o644)):
+            content = download(f"download/{version}/{name}", 1 << 20, 15)
+            if hashlib.sha256(content).hexdigest() != sums.get(name):
+                raise ValueError("checksum mismatch: " + name)
+            if name == "install-controller.sh":
+                headers = [line for line in content.splitlines()[:10] if line.startswith(b"# RAYDECK_INSTALLER_VERSION=")]
+                if headers != [f"# RAYDECK_INSTALLER_VERSION={version}".encode()]:
+                    raise ValueError("installer version mismatch")
+            stage(APP / name, content, mode)
+        stage(INSTALLED, marker.encode(), 0o644)
+        return replace(candidates, version)
 
 
 def save(status, rev):

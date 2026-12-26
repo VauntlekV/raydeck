@@ -37,7 +37,7 @@ raydeck-ops stage controller.db node-d snapshots/d.db
 
 ## 部署边界
 
-用 root 按[主控一键安装步骤](publication.md#主控首次部署与更新)下载并执行 `sh install-controller.sh`。管理和订阅端口默认随机且仅限回环。安装后用 `/opt/raydeck/install-controller.sh status` 查询，自动化用 `status --json` 只读获取脱敏状态。安装或配置可加 `--non-interactive --quiet` 关闭提问和成功引导。
+用 root 按[主控一键安装步骤](publication.md#主控首次部署与更新)下载并执行 `sh install-controller.sh`。管理和订阅端口默认随机且仅限回环。运行 `sh install-controller.sh menu` 打开中文管理菜单。安装后可用 `raydeck` 进入菜单，用 `raydeck status` 查询。自动化用 `raydeck status --json` 只读获取脱敏状态。新版面板更新器同步更新主控、`install-controller.sh` 和 `update.py`。安装或配置可加 `--non-interactive --quiet` 关闭提问和成功引导。
 
 在可信终端用本机安装器的 `show-setup-token` 查看首次令牌，经 SSH 隧道完成绑定。令牌 24 小时过期，未绑定时用 `reset-setup-token` 重签，禁止记录或转发令牌。已锁定的订阅地址用 `configure --unlock-public-origin` 保留当前地址并恢复面板编辑。订阅域名可以在面板修改，配置反代时使用 `--print-caddy` 或 `--print-nginx`，禁用缓存及访问日志，移除 Cookie 和 Authorization。
 
