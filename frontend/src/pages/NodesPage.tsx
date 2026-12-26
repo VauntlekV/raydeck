@@ -465,61 +465,85 @@ export function NodesPage({
                         style={{ "--stagger": idx } as CSSProperties}
                         key={n.id}
                       >
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 8,
-                          }}
-                        >
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 7,
-                              minWidth: 0,
-                              flexWrap: "wrap",
-                            }}
-                          >
+                        <div className="probe-card-head">
+                          <div className="probe-card-title-row">
+                            <div className="probe-card-id-group">
+                              <span
+                                className={`led led-${ledTone}${n.status === "online" ? " led-live" : ""}`}
+                              />
+                              <button
+                                type="button"
+                                className="key key-sm mono probe-node-id-btn"
+                                title={`${n.id} · 查看服务器详情、修改 ID 与地区`}
+                                onClick={() => setDetailNodeId(n.id)}
+                              >
+                                <span className="probe-ellipsis">{n.id}</span>
+                              </button>
+                            </div>
                             <span
-                              className={`led led-${ledTone}${n.status === "online" ? " led-live" : ""}`}
-                            />
-                            <button
-                              type="button"
-                              className="key key-sm mono"
-                              title="查看服务器详情、修改 ID 与地区"
-                              onClick={() => setDetailNodeId(n.id)}
-                            >
-                              {n.id}
-                            </button>
-                            <button
-                              type="button"
-                              className="spec-tag"
-                              style={{ height: 20, fontSize: 11.5, padding: "0 6px" }}
-                              title="点击切换服务器角色（线路机 / 落地机 / 双角色）"
-                              onClick={() => handleCycleRole(n)}
-                            >
-                              {ROLE_LABELS[role]}
-                            </button>
-                            <button
-                              type="button"
-                              className="spec-tag"
+                              className="num probe-card-status"
                               style={{
-                                display: "block",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
+                                color:
+                                  n.status === "online"
+                                    ? "var(--power)"
+                                    : n.status === "waiting"
+                                      ? "var(--signal)"
+                                      : "var(--fault)",
                               }}
-                              aria-label={`修改地区 ${n.id}`}
-                              title="查看服务器详情与修改地区"
-                              onClick={() => setDetailNodeId(n.id)}
                             >
-                              {n.region || "+ 地区"}
-                            </button>
+                              {NODE_STATUS_LABELS[n.status]}
+                            </span>
+                          </div>
+
+                          <div className="probe-card-meta-row">
+                            <div className="probe-card-meta-left">
+                              <button
+                                type="button"
+                                className="spec-tag probe-meta-tag"
+                                title="点击切换服务器角色（线路机 / 落地机 / 双角色）"
+                                onClick={() => handleCycleRole(n)}
+                              >
+                                {ROLE_LABELS[role]}
+                              </button>
+                              <button
+                                type="button"
+                                className="spec-tag probe-meta-tag probe-meta-region"
+                                aria-label={`修改地区 ${n.id}`}
+                                title={
+                                  n.region
+                                    ? `${n.region} · 查看服务器详情与修改地区`
+                                    : "查看服务器详情与修改地区"
+                                }
+                                onClick={() => setDetailNodeId(n.id)}
+                              >
+                                <span className="probe-ellipsis">
+                                  {n.region || "+ 地区"}
+                                </span>
+                              </button>
+                              {(n.firewallConflicts?.length ?? 0) > 0 && (
+                                <button
+                                  type="button"
+                                  className="spec-tag spec-tag-signal probe-meta-tag"
+                                  title="存在已有 UFW 规则待管理员确认接管，点击查看详情"
+                                  onClick={() => setDetailNodeId(n.id)}
+                                >
+                                  UFW 待接管 {n.firewallConflicts!.length}
+                                </button>
+                              )}
+                              {n.firewallState === "error" && (
+                                <button
+                                  type="button"
+                                  className="spec-tag spec-tag-fault probe-meta-tag"
+                                  title="UFW 防火墙对账异常，点击查看详情"
+                                  onClick={() => setDetailNodeId(n.id)}
+                                >
+                                  UFW 异常
+                                </button>
+                              )}
+                            </div>
                             {versionView && versionView.status !== "hidden" && (
                               <span
-                                className={`spec-tag mono agent-ver-tag${
+                                className={`spec-tag mono agent-ver-tag probe-meta-ver${
                                   versionView.status === "failed"
                                     ? " spec-tag-fault"
                                     : versionView.outdated
@@ -531,45 +555,7 @@ export function NodesPage({
                                 {versionView.label}
                               </span>
                             )}
-                            {(n.firewallConflicts?.length ?? 0) > 0 && (
-                              <button
-                                type="button"
-                                className="spec-tag spec-tag-signal"
-                                style={{ height: 20, fontSize: 11.5, padding: "0 6px" }}
-                                title="存在已有 UFW 规则待管理员确认接管，点击查看详情"
-                                onClick={() => setDetailNodeId(n.id)}
-                              >
-                                UFW 待接管 {n.firewallConflicts!.length}
-                              </button>
-                            )}
-                            {n.firewallState === "error" && (
-                              <button
-                                type="button"
-                                className="spec-tag spec-tag-fault"
-                                style={{ height: 20, fontSize: 11.5, padding: "0 6px" }}
-                                title="UFW 防火墙对账异常，点击查看详情"
-                                onClick={() => setDetailNodeId(n.id)}
-                              >
-                                UFW 异常
-                              </button>
-                            )}
                           </div>
-                          <span
-                            className="num"
-                            style={{
-                              fontSize: 12,
-                              fontWeight: 600,
-                              flexShrink: 0,
-                              color:
-                                n.status === "online"
-                                  ? "var(--power)"
-                                  : n.status === "waiting"
-                                    ? "var(--signal)"
-                                    : "var(--fault)",
-                            }}
-                          >
-                            {NODE_STATUS_LABELS[n.status]}
-                          </span>
                         </div>
 
                         {probe && probe.online && metrics ? (

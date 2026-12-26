@@ -31,10 +31,17 @@ var (
 func fail(w http.ResponseWriter, err error) {
 	var dbErr *sqlite.Error
 	var routeErr routeConflict
+	var credentialErr invalidExitCredential
 	status, code := 500, "internal"
 	switch {
 	case errors.As(err, &routeErr):
 		status, code = 409, routeErr.Error()
+	case errors.Is(err, errBackupConfigCorrupt):
+		status, code = 409, "backup_settings_corrupt"
+	case errors.Is(err, errBackupBusy):
+		status, code = 409, "backup_busy"
+	case errors.Is(err, errBackupUnavailable):
+		status, code = 503, "backup_unavailable"
 	case errors.Is(err, errNodeBusy):
 		status, code = 409, "node_busy"
 	case errors.Is(err, unsupportedAgentUpdate):
@@ -47,6 +54,10 @@ func fail(w http.ResponseWriter, err error) {
 		status, code = 409, "telemetry_unsupported"
 	case errors.Is(err, unsupportedCore):
 		status, code = 409, "core_unsupported"
+	case errors.As(err, &credentialErr):
+		status, code = 409, credentialErr.Error()
+	case errors.Is(err, unsupportedExit):
+		status, code = 409, "exit_unsupported"
 	case errors.Is(err, unsupportedRouting):
 		status, code = 409, "routing_unsupported"
 	case errors.Is(err, ErrInput), errors.Is(err, seats.ErrDates):
@@ -133,6 +144,7 @@ func (s Service) Handler() http.Handler {
 	s.importRoutes(mux)
 	s.accountingRoutes(mux)
 	s.extraRoutes(mux)
+	s.backupRoutes(mux)
 	mux.HandleFunc("GET /monitor", s.monitor)
 	mux.HandleFunc("GET /nodes/{id}/detail", s.nodeDetail)
 	mux.HandleFunc("GET /stats/summary", s.summary)

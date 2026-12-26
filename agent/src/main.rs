@@ -1,8 +1,10 @@
 mod core;
+mod exits;
 mod firewall;
 mod geo;
 mod inbound;
 mod ledger;
+mod netip;
 mod ports;
 mod publish;
 mod routing;
@@ -105,6 +107,8 @@ struct Managed {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Hello {
+    #[serde(flatten)]
+    ips: Option<netip::Addresses>,
     agent_version: &'static str,
     major: i64,
     minor: i64,
@@ -114,7 +118,65 @@ struct Hello {
     region: String,
 }
 
+impl Hello {
+    async fn exchange(
+        &mut self,
+        large_hello: &std::cell::Cell<bool>,
+        mut send: impl AsyncFnMut(Vec<u8>) -> Result<hyper::body::Bytes>,
+    ) -> Result<Value> {
+        let full = serde_json::to_vec(&self)?;
+        let large = full.len() > 3800;
+        let compact = large && !large_hello.get();
+        let body = if compact {
+            self.compact()?
+        } else {
+            full.clone()
+        };
+        let mut rejected = false;
+        let reply = match send(body).await {
+            Err(e) if large && !compact && e.is::<transport::HelloTooLarge>() => {
+                rejected = true;
+                large_hello.set(false);
+                send(self.compact()?).await?
+            }
+            result => result?,
+        };
+        let mut reply: Value = serde_json::from_slice(&reply)?;
+        let supports = reply["capabilities"].as_array().is_some_and(|caps| {
+            caps.iter()
+                .any(|v| v == "exit-v1" || v == "firewall-whitelist-v1")
+        });
+        large_hello.set(supports && !rejected);
+        if compact && supports {
+            match send(full).await {
+                Ok(data) => reply = serde_json::from_slice(&data)?,
+                Err(e) if e.is::<transport::HelloTooLarge>() => large_hello.set(false),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(reply)
+    }
+
+    fn compact(&mut self) -> Result<Vec<u8>> {
+        loop {
+            let data = serde_json::to_vec(&self)?;
+            if data.len() <= 3800 {
+                return Ok(data);
+            }
+            // Preserve all public addresses for whitelist calculation.
+            ensure!(
+                self.ips
+                    .as_mut()
+                    .and_then(|ips| ips.local_ips.pop())
+                    .is_some(),
+                "hello too large"
+            );
+        }
+    }
+}
+
 struct Agent {
+    large_hello: std::cell::Cell<bool>,
     region: std::sync::Arc<std::sync::OnceLock<String>>,
     core: Option<core::Core>,
     db: Connection,
@@ -124,6 +186,7 @@ struct Agent {
     major: i64,
     runtime: Option<Mutex<Managed>>,
     firewall_enabled: std::cell::Cell<bool>,
+    whitelist_enabled: std::cell::Cell<bool>,
     firewall: firewall::Trigger,
     telemetry_enabled: std::cell::Cell<bool>,
     telemetry: Mutex<routing::OutboundTelemetry>,
@@ -170,10 +233,12 @@ impl Agent {
             if !self.dir.as_os_str().is_empty() {
                 caps.push("routing-v1");
                 if !self.publisher.is_empty() {
+                    caps.push("exit-v1");
                     caps.push("inbound-v1");
                     caps.push("inbound-remove-v1");
                     if std::env::var("RAYDECK_UFW_DISABLE").as_deref() != Ok("1") {
                         caps.push("firewall-v1");
+                        caps.push("firewall-whitelist-v1");
                     }
                 }
             }
@@ -192,7 +257,7 @@ impl Agent {
         }
         caps
     }
-    async fn hello(&self) -> Result<(i64, bool)> {
+    async fn hello(&self, ips: Option<netip::Addresses>) -> Result<(i64, bool)> {
         if let Some(runtime) = &self.runtime {
             let guard = runtime.lock().await;
             self.recover_rollback().await?;
@@ -200,7 +265,8 @@ impl Agent {
                 xray::probe(&guard.cfg).await?;
             }
         }
-        let h = Hello {
+        let mut h = Hello {
+            ips,
             agent_version: VERSION,
             major: self.major,
             minor: 4,
@@ -208,11 +274,11 @@ impl Agent {
             config_version: 0,
             region: self.region.get().cloned().unwrap_or_default(),
         };
-        let reply = self
-            .client
-            .post("hello", serde_json::to_vec(&h)?, 200)
+        let reply = h
+            .exchange(&self.large_hello, async |body| {
+                self.client.post("hello", body, 200).await
+            })
             .await?;
-        let reply: Value = serde_json::from_slice(&reply)?;
         let core = self.core.is_some()
             && reply["capabilities"]
                 .as_array()
@@ -236,8 +302,14 @@ impl Agent {
             && reply["capabilities"]
                 .as_array()
                 .is_some_and(|a| a.iter().any(|v| v == "firewall-v1"));
-        if self.firewall_enabled.replace(firewall) != firewall {
-            self.firewall.set(firewall.then(Vec::new));
+        let whitelist = firewall
+            && reply["capabilities"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "firewall-whitelist-v1"));
+        let changed = self.whitelist_enabled.replace(whitelist) != whitelist;
+        if self.firewall_enabled.replace(firewall) != firewall || changed {
+            // Wait for config before reconciling. An empty placeholder would open restricted ports.
+            self.firewall.set(None);
         }
         self.telemetry_enabled.set(
             reply["capabilities"]
@@ -327,11 +399,13 @@ impl Agent {
         &self,
         ready: &watch::Sender<Option<i64>>,
         core: &watch::Sender<Option<i64>>,
+        ips: &mut watch::Receiver<Option<netip::Addresses>>,
     ) -> Result<()> {
         self.firewall_enabled.set(false);
         let mut routing_synced = false;
         loop {
-            let (minor, enabled) = self.hello().await?;
+            let reported = ips.borrow_and_update().clone();
+            let (minor, enabled) = self.hello(reported).await?;
             let connected = (*core.borrow()).unwrap_or_else(now);
             core.send_replace(enabled.then_some(connected));
             let Some(lock) = &self.runtime else {
@@ -358,7 +432,10 @@ impl Agent {
             if !self.publisher.is_empty() && self.sync_config(lock).await.is_err() {
                 eprintln!("配置同步失败");
             }
-            let data = self.client.post("policies", b"{}".to_vec(), 200).await?;
+            let data = tokio::select! {
+            Ok(())=ips.changed()=>continue,
+            result=self.client.post("policies", b"{}".to_vec(),200)=>result?,
+            };
             let list: Vec<Policy> = serde_json::from_slice(&data)?;
             ensure!(list.len() <= 128);
             if list.is_empty() {
@@ -382,11 +459,13 @@ impl Agent {
     async fn run(&self) {
         let (tx, mut rx) = watch::channel(None);
         let (core_tx, core_rx) = watch::channel(None);
+        let (ip_tx, mut ips) = watch::channel(None);
         let mut local = interval(Duration::from_secs(5));
         let mut blocks = interval(Duration::from_secs(2));
         let mut reports = interval(Duration::from_secs(900));
         let mut acked = HashMap::new();
         tokio::join!(
+            netip::monitor(ip_tx),
             self.core_loop(core_rx),
             self.update_loop(),
             self.trace_loop(tx.subscribe()),
@@ -420,7 +499,7 @@ impl Agent {
             },
             async {
                 loop {
-                    if let Err(e) = self.session(&tx, &core_tx).await {
+                    if let Err(e) = self.session(&tx, &core_tx, &mut ips).await {
                         eprintln!("同步失败 {e}");
                     }
                     self.sni.set(false);
@@ -524,6 +603,7 @@ async fn main() -> Result<()> {
         .unwrap_or_default()
         .into();
     Agent {
+        large_hello: Default::default(),
         region: geo::start(std::env::var("RAYDECK_GEO_DISABLE").as_deref().ok()),
         core: cfg.as_ref().and_then(|c| core::Core::load(c, &dir)),
         db,
@@ -538,6 +618,7 @@ async fn main() -> Result<()> {
             })
         }),
         firewall_enabled: Default::default(),
+        whitelist_enabled: Default::default(),
         firewall: Default::default(),
         telemetry_enabled: Default::default(),
         telemetry: Default::default(),

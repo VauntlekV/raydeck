@@ -97,13 +97,14 @@ pub struct Sample {
     pub counts: Option<(i64, i64)>,
     pub ips: Vec<IpAddr>,
 }
-const SQL: [&str; 6] = [
+const SQL: [&str; 7] = [
     include_str!("../../migrations/agent/001.sql"),
     include_str!("../../migrations/agent/002.sql"),
     include_str!("../../migrations/agent/003.sql"),
     include_str!("../../migrations/agent/004.sql"),
     include_str!("../../migrations/agent/005.sql"),
     include_str!("../../migrations/agent/006.sql"),
+    include_str!("../../migrations/agent/007.sql"),
 ];
 pub fn open(path: &str) -> Result<Connection> {
     fs::OpenOptions::new()

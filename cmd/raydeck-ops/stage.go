@@ -140,8 +140,8 @@ func stage(target, node, source string) error {
 	if err = tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 12 || version > 27 {
-		return errors.New("staging requires controller schema 012..027")
+	if version < 12 || version > 28 {
+		return errors.New("staging requires controller schema 012..028")
 	}
 	var ready bool
 	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?) AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='legacy_clients') AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='client_traffics')`, node).Scan(&ready); err != nil || !ready {

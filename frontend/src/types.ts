@@ -52,12 +52,20 @@ export type FirewallConflict = {
   takeoverPending?: boolean;
 };
 
+export type FirewallWhitelistPort = {
+  port: number;
+  protocol: "tcp" | "udp";
+  listenIp?: string;
+  sources: string[];
+};
+
 export type NodeDetailFirewall = {
   capable: boolean;
   state: FirewallState;
   reportedAt: number;
   error: string;
   managedPorts: FirewallPort[];
+  whitelistedPorts?: FirewallWhitelistPort[];
   conflicts: FirewallConflict[];
 };
 
@@ -89,9 +97,13 @@ export type NodeInfo = {
   agentUpdateError?: string;
   agentUpdateAt?: number;
   firewallCapable?: boolean;
+  firewallWhitelistCapable?: boolean;
   firewallState?: FirewallState;
   firewallConflicts?: FirewallConflict[];
   sniProbeCapable?: boolean;
+  exitCapable?: boolean;
+  publicIps?: string[];
+  localIps?: string[];
 };
 
 export type SNICandidate = {
@@ -121,19 +133,40 @@ export type ManagedExitIPStrategy =
   | "ipv6_first"
   | "warp";
 
+export type ManagedExitWhitelistMode = "all_edges" | "deployed_edges";
+
+export type ManagedExitSyncState =
+  | ""
+  | "applied"
+  | "pending"
+  | "dirty"
+  | "failed"
+  | "unsupported";
+
 export type ManagedExit = {
   id: string;
   nodeId: string;
   name: string;
   tag: string;
   protocol: ManagedExitProtocol;
+  listenIp: string;
   listenPort: number;
   address: string;
   credential: string;
   ipStrategy: ManagedExitIPStrategy;
+  outboundIpv4: string;
+  outboundIpv6: string;
+  whitelistEnabled: boolean;
+  whitelistMode: ManagedExitWhitelistMode;
+  whitelistExtraIps: string[];
   allowOnlyDeployedEdges: boolean;
   enabled: boolean;
   updatedAt: number;
+  effectiveWhitelistIps?: string[];
+  syncState?: ManagedExitSyncState;
+  lastError?: string;
+  exitCapable?: boolean;
+  firewallWhitelistCapable?: boolean;
 };
 
 export type OwnerInfo = {
@@ -467,9 +500,17 @@ export type NodeDetailHostedExit = {
   name: string;
   tag: string;
   protocol: ManagedExitProtocol;
+  listenIp?: string;
   listenPort: number;
   address: string;
   ipStrategy: ManagedExitIPStrategy;
+  outboundIpv4?: string;
+  outboundIpv6?: string;
+  whitelistEnabled?: boolean;
+  whitelistMode?: ManagedExitWhitelistMode;
+  whitelistExtraIps?: string[];
+  effectiveWhitelistIps?: string[];
+  syncState?: ManagedExitSyncState;
   enabled: boolean;
   deployedEdgeIds: string[];
 };
@@ -520,6 +561,10 @@ export type NodeDetail = {
   coreCapable: boolean;
   telemetryCapable?: boolean;
   agentUpdateCapable?: boolean;
+  exitCapable?: boolean;
+  firewallWhitelistCapable?: boolean;
+  publicIps?: string[];
+  localIps?: string[];
   agentVersion?: string;
   agentUpdateState?: AgentUpdateState;
   agentUpdateTarget?: string;
@@ -552,10 +597,67 @@ export type SystemInfo = {
   agentMode?: AgentMode;
   agentOrigin?: string;
   agentListen?: string;
+  backupDir?: string;
   monitorConfigured: boolean;
   enrollmentEnabled: boolean;
   agentAutoUpdate?: boolean;
   serverTime: number;
+};
+
+export type BackupInterval = "6h" | "12h" | "daily" | "weekly";
+
+export type BackupSettings = {
+  enabled: boolean;
+  interval: BackupInterval;
+  hour: number;
+  minute: number;
+  weekday: number;
+  maxKeep: number;
+  includeAgentCA: boolean;
+};
+
+export type BackupStats = {
+  members: number;
+  seats: number;
+  nodes: number;
+  routes: number;
+  assignments: number;
+};
+
+export type BackupItem = {
+  name: string;
+  size: number;
+  sha256: string;
+  createdAt: number;
+  trigger: "manual" | "scheduled" | "external" | string;
+  revision: string;
+  schemaVersion: number;
+  includes: string[];
+  stats: BackupStats;
+};
+
+export type BackupListResponse = {
+  dir: string;
+  dirSource: "default" | "env" | string;
+  running: boolean;
+  lastRunAt: number;
+  lastError: string;
+  nextRunAt: number;
+  hasAgentCA: boolean;
+  totalBytes: number;
+  settings: BackupSettings;
+  settingsCorrupt?: boolean;
+  items: BackupItem[];
+};
+
+export type BackupCreateResponse = {
+  item: BackupItem;
+  pruned: number;
+};
+
+export type BackupSettingsResponse = {
+  settings: BackupSettings;
+  nextRunAt: number;
 };
 
 export type Outbound = {

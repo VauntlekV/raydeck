@@ -13,6 +13,7 @@ import (
 )
 
 type Service struct {
+	Backups  *BackupManager
 	Revision string
 	Invite   func(context.Context, string) (string, error)
 	Runtime

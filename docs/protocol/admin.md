@@ -74,11 +74,11 @@ raydeck_admin /seats
 
 ## 服务器管理、接入与配置发布
 
-- `GET /api/nodes`（鉴权）：返回服务器列表，含 `id`、`certificateId`、`region`、`regionManual`（手动锁定时为 `true`，缺省为 `false`）、`role`（`edge`/`exit`/`both`）、`major`、`minor`、`lastSeen`、`status`、`waiting`、`managed`、`publisher`、`routingCapable`、`coreCapable`。
+- `GET /api/nodes`（鉴权）：返回服务器列表，含 `id`、`certificateId`、`region`、`regionManual`（手动锁定时为 `true`，缺省为 `false`）、`role`（`edge`/`exit`/`both`）、`publicIps`、`localIps`、`major`、`minor`、`lastSeen`、`status`、`waiting`、`managed`、`publisher`、`routingCapable`、`coreCapable`、`exitCapable`、`firewallWhitelistCapable`。
 - `GET /nodes/{id}/detail` 在同一个只读事务中返回服务器详情。基础字段及状态判定同 `GET /api/nodes`，不存在时返回 `404 not_found`。列表为空时返回 `[]`，响应不含出口或落地的 `credential`、`configJson`。
   - `inbounds` 按 `groupId`、`inboundTag` 排序，含线路 ID、端点参数、当前主绑和备用车位数 `activeSeats`、`backupSeats`。备用计入待生效分配，同一车位按线路去重。`publishState`、`publishVersion`、`portError` 取该入站最新发布，`listen`、`serverPort` 取最近已应用版本。
   - `outbounds` 列出期望出口，`source` 为 `builtin`、`managed` 或 `external`。托管出口含 `managedExitId`、`exitNodeId`。按 `tag` 关联实时探测，`probed` 为 `true` 时可查看 `reachable`、`latencyMs`、`checkedAt` 和可选 `error`，以及下文 `OutboundProbe` 的四个可选统计字段。
-  - `hostedExits` 按 `tag` 列出本机托管落地及按节点 ID 排序的 `deployedEdgeIds`。
+  - `hostedExits` 按 `tag` 列出本机托管落地，含 `listenIp`、`outboundIpv4`、`outboundIpv6`、`whitelistEnabled`、`whitelistMode`、`whitelistExtraIps`、`effectiveWhitelistIps`、`syncState` 及按节点 ID 排序的 `deployedEdgeIds`。
   - `routing` 含 `routingCapable`、`syncState`、`releaseVersion`、`reportedAt`、`probePending`、`lastError` 和 `rules`，规则内容同节点分流接口的 `desiredRules`。
   - `members` 按绑定类型 `main`、`pending`、`backup` 依次排列，再按昵称、线路组、入站标签排序。每条含车友、备注、车位、线路、出口策略、同步状态、暂停及不可用原因、配额、剩余量、上下行用量和到期时间。同一车位同一线路的备用绑定只列一次，与主绑或待生效绑定重合时省略备用项。
 - `POST /api/admin/nodes`：预登记节点 ID（1–64 位字母/数字/`.`/`_`/`-`，首字符字母或数字）；`DELETE /nodes/{id}/registration` 取消等待中登记；`POST /nodes/{id}/invitation` 生成 10 分钟一次性安装凭据（需配置 `RAYDECK_AGENT_ORIGIN`）。
@@ -97,7 +97,7 @@ raydeck_admin /seats
 
 ### UFW 规则接管
 
-`GET /api/nodes` 增加 `firewallCapable`、`firewallState`、`firewallConflicts`。`GET /api/admin/nodes/{id}/detail` 的 `firewall` 包含 `capable`、`state`、`reportedAt`、`error`、`managedPorts` 和 `conflicts`。尚无报告时状态为空字符串、时间为 0、列表为 `[]`。端口项含 `port` 和 `protocol`，冲突项另含 `comment`、`rule` 和布尔值 `takeoverPending`。能力以最近一次握手为准，状态为最近一次报告。
+`GET /api/nodes` 增加 `firewallCapable`、`firewallWhitelistCapable`、`firewallState`、`firewallConflicts`。`GET /api/admin/nodes/{id}/detail` 的 `firewall` 包含 `capable`、`state`、`reportedAt`、`error`、`managedPorts`、`whitelistedPorts` 和 `conflicts`。尚无报告时状态为空字符串、时间为 0、列表为 `[]`。端口项含 `port` 和 `protocol`，白名单端口项含 `port`、`protocol`、可选 `listenIp` 和实际生效的 `sources` 列表，冲突项另含 `comment`、`rule` 和布尔值 `takeoverPending`。能力以最近一次握手为准，状态为最近一次报告。
 
 管理员调用 `POST /api/admin/nodes/{id}/firewall/takeover`，提交 `{"ports":[{"port":443,"protocol":"tcp","rule":"allow 443/tcp","comment":"xray"}]}`。只接受 1–64 个不重复的 TCP/UDP 端口，协议小写，端口范围 1–65535。请求须原样带回冲突项的 `rule` 和 `comment`，不传 `takeoverPending`。规则摘要非空，备注可为空，两者均不得包含控制字符，各最多 128 个码点。主控按端口、协议、摘要和备注逐项核对，已托管且无冲突的项幂等跳过。每次批准生成新 `requestId`，经 `firewallTakeovers` 下发，仅匹配当前指纹的授权显示为待处理。Agent 通过 `handledTakeoverIds` 确认处理或失效。整批成功记录 `firewall-takeover` 审计并唤醒长轮询，204 表示授权已保存，实际结果以节点后续报告为准。输入非法返回 `400 invalid_input`，节点不存在返回 `404 not_found`，未协商能力返回 `409 firewall_unsupported`，端口未知或指纹变化则整批返回 `409 stale`。
 
@@ -120,7 +120,8 @@ raydeck_admin /seats
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET`、`POST /exits` / `PUT`、`DELETE /exits/{id}` | 托管落地管理（自动关联并同步生成对应的全局出口；删除时关联规则退回 `block`） |
+| `GET`、`POST /exits` / `PUT`、`DELETE /exits/{id}` | 托管落地管理（支持多 IP 绑定 `listenIp`/`outboundIpv4`/`outboundIpv6` 与白名单配置 `whitelistEnabled`/`whitelistMode`/`whitelistExtraIps`，自动同步全局出口、向支持 `exit-v1` 的空闲落地机排队下发配置，并唤醒 UFW 白名单跟随；删除时关联规则退回 `block`） |
+| `POST /nodes/{id}/exits/sync` | 手动为指定落地机排队同步托管落地配置（`exit-v1`），未协商返回 `409 exit_unsupported`，繁忙返回 `409 node_busy` |
 | `GET`、`POST /outbounds` / `PUT`、`DELETE /outbounds/{id}` | 全局出口列表与增删改（`tag`、`name`、`protocol`、`address`、`port`、`configJson`、`remark`、`nodeIds`）；`configJson` 按 Xray 26.12 扁平出口格式保存，禁止记录正文 |
 | `POST /outbounds/reorder` | 提交 `outboundIds` 数组调整出口展示与生成顺序 |
 | `GET`、`POST /routing-rules` / `PUT`、`DELETE /routing-rules/{id}` | 按 `(priority, id)` 管理有序分流规则（支持 `domains`、`ips`、`ports`、`network`、`protocols`、`inboundTags`、`nodeIds`、`memberIds`、`autoAttachOutbound`） |
@@ -177,7 +178,7 @@ raydeck_admin /seats
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /system` | 返回 `agentAutoUpdate`、`revision`、`ownerUsername`、`publicOrigin`、`publicOriginSource`、`publicOriginEditable`、`adminListen`、`publicListen`、`agentMode`、`agentOrigin`、`agentListen`、`monitorConfigured`、`enrollmentEnabled`、`serverTime` |
+| `GET /system` | 返回 `agentAutoUpdate`、`revision`、`ownerUsername`、`publicOrigin`、`publicOriginSource`、`publicOriginEditable`、`adminListen`、`publicListen`、`agentMode`、`agentOrigin`、`agentListen`、`backupDir`、`monitorConfigured`、`enrollmentEnabled`、`serverTime` |
 | `PUT /settings/public-origin` | 提交 `{"origin":"https://sub.example.com","currentPassword":"…","code":"123456"}`。空串清除，成功返回 200 和三个 publicOrigin 字段。仅影响订阅与查量 |
 | `GET /imports` / `POST /imports/{id}/confirm` | 查看四库暂存候选、冲突与外部引用；确认创建暂停车位 |
 | `GET /audit` | 按 ID 倒序每次最多 100 条操作审计（支持 `action`、`target`、`before` 游标） |
@@ -192,3 +193,8 @@ raydeck_admin /seats
 | `GET /update?check` | 立即检查并刷新缓存。成功时返回版本信息和发布页 `releaseUrl`。`releaseNotes` 为清洗后的发布说明，超过 2000 字符时保留前 2000 字符并追加 `…`。说明为空、超时或 API 失败时省略该字段，版本检查仍可成功 |
 | `GET /update` | 轮询当前安装任务状态（`running` / `ready` / `stale` / `failed` / `rollback` / `unavailable`） |
 | `POST /update` | 提交 `{"target":"<语义化版本标签或40位提交号>"}` 触发校验 `SHA256SUMS`、下载、备份替换与平滑重启；重启后可通过首页响应头 `X-Raydeck-Revision` 核对版本 |
+| `GET /backups` | 读取本地备份目录路径（`dir`、`dirSource`）、调度状态（`running`、`lastRunAt`、`lastError`、`nextRunAt`）、`hasAgentCA`、`totalBytes`、策略配置 `settings` 与归档列表 `items`（按时间倒序） |
+| `POST /backups` | 立即创建一致性热备归档（`VACUUM INTO` + 完整性校验 + `.tar.gz` 压缩），写入后按 `maxKeep` 轮转清理最旧归档并原子更新 `SHA256SUMS` 与 `latest.tar.gz`；返回 `201 {"item", "pruned"}`，并发冲突返回 `409 backup_busy` |
+| `PUT /backups/settings` | 更新备份策略（`enabled`、`interval`：`6h`/`12h`/`daily`/`weekly`、`hour`、`minute`、`weekday`、`maxKeep` 1–50、`includeAgentCA`），持久化于 `controller_settings` 并重算下一次 UTC+8 定时时间 |
+| `GET /backups/{name}/download` | 流式下载指定 `.tar.gz` 归档（严格校验文件名并拒绝软链），响应带 `Content-Disposition`、`Cache-Control: no-store` 与 `X-Backup-SHA256` |
+| `DELETE /backups/{name}` | 删除指定本地备份归档并同步刷新 `SHA256SUMS` 与 `latest.tar.gz`，成功返回 `204` |

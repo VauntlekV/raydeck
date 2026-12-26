@@ -6,6 +6,22 @@ import (
 	"unicode/utf8"
 )
 
+const FirewallWhitelist = "firewall-whitelist-v1"
+
+type FirewallPortPolicy struct {
+	Port       int      `json:"port"`
+	Protocol   string   `json:"protocol"`
+	ListenIP   string   `json:"listenIp,omitempty"`
+	Restricted bool     `json:"restricted"`
+	Sources    []string `json:"sources,omitempty"`
+}
+type FirewallWhitelistPort struct {
+	Port     int      `json:"port"`
+	Protocol string   `json:"protocol"`
+	ListenIP string   `json:"listenIp,omitempty"`
+	Sources  []string `json:"sources"`
+}
+
 const FirewallManager = "firewall-v1"
 const FirewallStatusPath = "/v1/firewall-status"
 
@@ -27,12 +43,13 @@ type FirewallTakeover struct {
 }
 
 type FirewallStatusReport struct {
-	HandledTakeoverIDs []string               `json:"handledTakeoverIds,omitempty"`
-	ReportedAt         int64                  `json:"reportedAt"`
-	State              string                 `json:"state"`
-	Error              string                 `json:"error,omitempty"`
-	ManagedPorts       []FirewallPort         `json:"managedPorts"`
-	Conflicts          []FirewallConflictItem `json:"conflicts"`
+	WhitelistedPorts   []FirewallWhitelistPort `json:"whitelistedPorts,omitempty"`
+	HandledTakeoverIDs []string                `json:"handledTakeoverIds,omitempty"`
+	ReportedAt         int64                   `json:"reportedAt"`
+	State              string                  `json:"state"`
+	Error              string                  `json:"error,omitempty"`
+	ManagedPorts       []FirewallPort          `json:"managedPorts"`
+	Conflicts          []FirewallConflictItem  `json:"conflicts"`
 }
 
 func ValidFirewallPorts(ports []FirewallPort) bool {
@@ -62,6 +79,44 @@ func ValidFirewallConflicts(items []FirewallConflictItem) bool {
 }
 
 func (r FirewallStatusReport) Valid() bool {
+	if len(r.WhitelistedPorts) > 128 {
+		return false
+	}
+	type key struct {
+		FirewallPort
+		ip string
+	}
+	ports := map[key]bool{}
+	for i, p := range r.WhitelistedPorts {
+		if !ValidFirewallPorts([]FirewallPort{{p.Port, p.Protocol}}) {
+			return false
+		}
+		if p.ListenIP != "" {
+			ip, ok := UnicastIP(p.ListenIP)
+			if !ok {
+				return false
+			}
+			r.WhitelistedPorts[i].ListenIP = ip.String()
+		}
+		ips, ok := NormalizeWhitelistIPs(p.Sources)
+		if !ok {
+			return false
+		}
+		listen := r.WhitelistedPorts[i].ListenIP
+		k := key{FirewallPort{p.Port, p.Protocol}, listen}
+		if ports[k] {
+			return false
+		}
+		ports[k] = true
+		if listen != "" {
+			for _, source := range ips {
+				if strings.Contains(source, ":") != strings.Contains(listen, ":") {
+					return false
+				}
+			}
+		}
+		r.WhitelistedPorts[i].Sources = ips
+	}
 	switch r.State {
 	case "active", "inactive", "absent", "error":
 	default:

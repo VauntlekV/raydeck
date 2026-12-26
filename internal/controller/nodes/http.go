@@ -3,6 +3,7 @@ package nodes
 import (
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"raydeck/internal/controller/admin"
 	"raydeck/internal/protocol"
@@ -18,6 +19,7 @@ type Service struct {
 }
 type Node struct {
 	admin.AgentStatus
+	admin.NodeNetwork
 	SNIProbeCapable   bool            `json:"sniProbeCapable"`
 	FirewallCapable   bool            `json:"firewallCapable"`
 	FirewallState     string          `json:"firewallState"`
@@ -62,9 +64,9 @@ func (s Service) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var h protocol.Hello
-	data := http.MaxBytesReader(w, r.Body, 4096)
+	data := http.MaxBytesReader(w, r.Body, 16<<10)
 	dec := json.NewDecoder(data)
-	if dec.Decode(&h) != nil || h.Major < 1 || h.Minor < 0 {
+	if dec.Decode(&h) != nil || dec.Decode(new(any)) != io.EOF || h.Major < 1 || h.Minor < 0 {
 		http.Error(w, "invalid hello", 400)
 		return
 	}
@@ -100,6 +102,29 @@ func (s Service) Register(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	changed := false
+	if h.Major == protocol.Major && (h.PublicIPs != nil || h.LocalIPs != nil) {
+		pub, ok := protocol.NormalizePublicIPs(h.PublicIPs)
+		local, valid := protocol.NormalizePublicIPs(h.LocalIPs)
+		if !ok || !valid {
+			w.WriteHeader(400)
+			return
+		}
+		var old string
+		if err := tx.QueryRow("SELECT coalesce((SELECT public_ips_json FROM node_ips WHERE node_id=?),'[]')", id).Scan(&old); err != nil {
+			w.WriteHeader(500)
+			return
+		}
+		publicJSON, _ := json.Marshal(pub)
+		localJSON, _ := json.Marshal(local)
+		changed = h.PublicIPs != nil && old != string(publicJSON)
+		if _, err := tx.Exec(`INSERT INTO node_ips VALUES(?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET
+ public_ips_json=CASE WHEN ? THEN excluded.public_ips_json ELSE public_ips_json END,
+ local_ips_json=CASE WHEN ? THEN excluded.local_ips_json ELSE local_ips_json END,updated_at=excluded.updated_at`, id, string(publicJSON), string(localJSON), now, h.PublicIPs != nil, h.LocalIPs != nil); err != nil {
+			w.WriteHeader(500)
+			return
+		}
+	}
 	reply := protocol.Local()
 	managed := h.Major == protocol.Major && h.Minor >= 1 && slices.Contains(h.Capabilities, protocol.Managed)
 	sni := managed && h.Minor >= 4 && slices.Contains(h.Capabilities, protocol.SNIProbeCap)
@@ -121,6 +146,8 @@ func (s Service) Register(w http.ResponseWriter, r *http.Request) {
 		{sni, "sni_probe_publishers", protocol.SNIProbeCap},
 		{updater, "agent_update_publishers", protocol.AgentUpdater},
 		{pub, "publishers", protocol.Publisher},
+		{pub && h.Minor >= 4 && slices.Contains(h.Capabilities, protocol.ExitPublisher), "exit_publishers", protocol.ExitPublisher},
+		{pub && h.Minor >= 4 && slices.Contains(h.Capabilities, protocol.FirewallManager) && slices.Contains(h.Capabilities, protocol.FirewallWhitelist), "firewall_whitelist_publishers", protocol.FirewallWhitelist},
 		{pub && slices.Contains(h.Capabilities, protocol.FirewallManager), "firewall_publishers", protocol.FirewallManager},
 		{pub && slices.Contains(h.Capabilities, protocol.InboundPublisher), "inbound_publishers", protocol.InboundPublisher},
 		{pub && h.Minor >= 4 && slices.Contains(h.Capabilities, protocol.InboundPublisher) && slices.Contains(h.Capabilities, protocol.InboundRemover), "inbound_removers", protocol.InboundRemover},
@@ -164,6 +191,9 @@ func (s Service) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if changed && s.Signal != nil {
+		s.Signal.Notify()
+	}
 	if h.Major != reply.Major {
 		w.WriteHeader(http.StatusConflict)
 	} else {
@@ -180,7 +210,7 @@ func (s Service) Register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s Service) List(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.DB.QueryContext(r.Context(), "SELECT id, major, minor, last_seen, coalesce(ready,0), EXISTS(SELECT 1 FROM publishers WHERE node=nodes.id), EXISTS(SELECT 1 FROM routing_publishers WHERE node=nodes.id), EXISTS(SELECT 1 FROM core_publishers WHERE node=nodes.id),coalesce(meta.region,''),coalesce(meta.region_manual,0),coalesce(meta.role,'edge'),coalesce((SELECT cn FROM node_certificates WHERE node_id=nodes.id),'') ,"+admin.AgentStatusSQL+","+admin.FirewallSQL+",EXISTS(SELECT 1 FROM sni_probe_publishers WHERE node=nodes.id) FROM nodes LEFT JOIN node_firewall_status f ON f.node_id=nodes.id LEFT JOIN node_agent_updates u ON u.node_id=nodes.id LEFT JOIN managed_nodes ON managed_nodes.node_id=id LEFT JOIN node_meta meta ON meta.node_id=id ORDER BY id")
+	rows, err := s.DB.QueryContext(r.Context(), "SELECT id, major, minor, last_seen, coalesce(ready,0), EXISTS(SELECT 1 FROM publishers WHERE node=nodes.id), EXISTS(SELECT 1 FROM routing_publishers WHERE node=nodes.id), EXISTS(SELECT 1 FROM core_publishers WHERE node=nodes.id),coalesce(meta.region,''),coalesce(meta.region_manual,0),coalesce(meta.role,'edge'),coalesce((SELECT cn FROM node_certificates WHERE node_id=nodes.id),'') ,"+admin.AgentStatusSQL+","+admin.FirewallSQL+","+admin.NodeNetworkSQL+",EXISTS(SELECT 1 FROM sni_probe_publishers WHERE node=nodes.id) FROM nodes LEFT JOIN node_firewall_status f ON f.node_id=nodes.id LEFT JOIN node_agent_updates u ON u.node_id=nodes.id LEFT JOIN managed_nodes ON managed_nodes.node_id=id LEFT JOIN node_meta meta ON meta.node_id=id ORDER BY id")
 	if err != nil {
 		http.Error(w, "storage unavailable", 500)
 		return
@@ -191,7 +221,7 @@ func (s Service) List(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var n Node
 
-		if err := rows.Scan(&n.ID, &n.Major, &n.Minor, &n.LastSeen, &n.Managed, &n.Publisher, &n.RoutingCapable, &n.CoreCapable, &n.Region, &n.RegionManual, &n.Role, &n.CertificateID, &n.TelemetryCapable, &n.AgentUpdateCapable, &n.AgentVersion, &n.AgentUpdateState, &n.AgentUpdateTarget, &n.AgentUpdateError, &n.AgentUpdateAt, &n.FirewallCapable, &n.FirewallState, &n.FirewallConflicts, &n.SNIProbeCapable); err != nil {
+		if err := rows.Scan(&n.ID, &n.Major, &n.Minor, &n.LastSeen, &n.Managed, &n.Publisher, &n.RoutingCapable, &n.CoreCapable, &n.Region, &n.RegionManual, &n.Role, &n.CertificateID, &n.TelemetryCapable, &n.AgentUpdateCapable, &n.AgentVersion, &n.AgentUpdateState, &n.AgentUpdateTarget, &n.AgentUpdateError, &n.AgentUpdateAt, &n.FirewallCapable, &n.FirewallState, &n.FirewallConflicts, &n.PublicIPs, &n.LocalIPs, &n.ExitCapable, &n.FirewallWhitelistCapable, &n.SNIProbeCapable); err != nil {
 			http.Error(w, "invalid row", 500)
 			return
 		}

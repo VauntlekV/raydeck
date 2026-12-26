@@ -30,6 +30,7 @@ func TestRegionUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = db.Exec(`INSERT INTO nodes(id,major,minor,last_seen) VALUES('a',1,4,0),('b',1,4,0),('c',1,4,0),('d',1,4,0);
+ INSERT INTO managed_exits(id,node_id,name,tag,protocol,listen_port,allow_only_deployed_edges) VALUES('old','b','old','old','socks',1080,1),('open','b','open','open','socks',1081,0);
  INSERT INTO node_meta VALUES('a','HK','both'),('b','  ','exit'),('c',char(9,12288,160,8195,8239),'edge'),('d',' 日本 ','edge')`)
 	db.Close()
 	if err != nil {
@@ -41,6 +42,9 @@ func TestRegionUpgrade(t *testing.T) {
 	}
 	defer db.Close()
 	var n int
+	if err := db.QueryRow("SELECT count(*) FROM managed_exits WHERE ((id='old' AND whitelist_enabled=1 AND whitelist_mode='deployed_edges') OR (id='open' AND whitelist_enabled=0 AND whitelist_mode='all_edges')) AND whitelist_extra_ips_json='[]' AND listen_ip='' AND outbound_ipv4='' AND outbound_ipv6=''").Scan(&n); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
 	if err := db.QueryRow("SELECT count(*) FROM node_meta WHERE region_manual=(node_id IN ('a','d'))").Scan(&n); err != nil || n != 4 {
 		t.Fatal(n, err)
 	}
@@ -85,7 +89,7 @@ func TestUpgradeAndSeatModel(t *testing.T) {
 	db = open(controller.Files)
 	defer db.Close()
 	db.SetMaxIdleConns(0)
-	count("PRAGMA user_version", 27)
+	count("PRAGMA user_version", 28)
 	count("SELECT last_seen FROM nodes WHERE id='old'", 123)
 	count("PRAGMA foreign_keys", 1)
 	run("INSERT INTO members VALUES('m','A'),('m2','A')")

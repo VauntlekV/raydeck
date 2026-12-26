@@ -1667,9 +1667,9 @@ export function ExitTopologySection({
                           type="button"
                           className="key key-sm mono topo-id-btn"
                           onClick={() => onOpenDetail(n)}
-                          title="查看服务器详情与设置"
+                          title={`${n.id} · 查看服务器详情与设置`}
                         >
-                          {n.id}
+                          <span className="probe-ellipsis">{n.id}</span>
                         </button>
                       </div>
                       <span className="spec-tag" style={{ height: 19, fontSize: 10.5, padding: "0 5px" }}>
@@ -1758,10 +1758,10 @@ export function ExitTopologySection({
                         <button
                           type="button"
                           className="key key-sm mono topo-id-btn"
-                          title="查看服务器详情、修改 ID 与地区"
+                          title={`${n.id} · 查看服务器详情、修改 ID 与地区`}
                           onClick={() => onOpenDetail(n)}
                         >
-                          {n.id}
+                          <span className="probe-ellipsis">{n.id}</span>
                         </button>
                       </div>
                       <span

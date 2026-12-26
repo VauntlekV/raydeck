@@ -12,6 +12,8 @@ Agent 主动连接主控，采用 TLS 1.3 双向认证。主控按验证通过�
 
 协议 1.4 的 `POST /v1/hello` 请求可附带 `region`，例如 `"region":"日本东京"`。Agent 启动时异步探测，仅发送本地格式化的地区名，不上传公网 IP 或原始响应。未取得结果时省略字段，成功后每轮握手沿用缓存，不额外发起握手。主控忽略缺失、空白、含控制字符、去除首尾空白后超过 64 个 Unicode 码点或主版本冲突的地区。仅自动模式接受更新，旧 Agent 无需升级。
 
+协议 1.4 的 `POST /v1/hello` 另支持可选的 `publicIps` 与 `localIps`（各自最多 64 个合法公网单播 IPv4 或全球单播 IPv6，按地址族排序去重），用于在多 IP 主机（如多 IPv6 / 双栈落地机与多 IP 线路机）中展示可用绑定 IP 并自动驱动落地机白名单同步。Agent 通过 Linux 网卡地址枚举获取 `localIps`（过滤私网、回环、链路本地及临时/弃用地址），在网卡缺少对应地址族公网地址时辅以按地址族探测的 NAT 出口 IP 合并为 `publicIps`（可通过 `RAYDECK_IP_DETECT_DISABLE=1` 关闭外部探测）。当任一节点的 `publicIps` 发生变化时，Agent 会立即重新握手，主控落库后自动唤醒等待中的落地机拉取最新白名单。
+
 ## 通信频率与触发时机总表
 
 | 通道 / 消息 | 方向 | 触发时机与频率 | 确认语义 |
@@ -104,6 +106,22 @@ Agent 在建连成功时立即读取本地授权，此后每 2 秒检查仍有�
 接管完成、端口不再需要或指纹失效后，Agent 将对应的 `requestId` 放入 `handledTakeoverIds`（最多 128 个非空、无控制字符且不重复的字符串，每项最多 128 个码点）。主控独立于快照时间，按节点和请求 ID 精确清除授权。重复回执不会撤销重新批准产生的新 ID。暂时性执行失败保留仍匹配的授权并重试。
 
 `state` 可为 `active`、`inactive`、`absent`、`error`。可选脱敏错误 `error` 最多 256 个码点。两个列表各最多 128 项，分别按端口（1–65535）与协议（tcp/udp）去重。备注和非空规则摘要各最多 128 个码点，文本均禁止控制字符。Agent 不发送 `takeoverPending`。非法报告返回 400，身份、在线状态或能力不符返回 403。
+
+### 落地机白名单防火墙（`firewall-whitelist-v1`）
+
+启用 `firewall-v1` 的托管 Agent 默认同时声明 `firewall-whitelist-v1`，主控确认后回显。`GET /v1/config` 在此能力生效时为所有已启用落地附带显式 `firewallPolicies` 数组（每项含 `port`、`protocol`、可选 `listenIp`、`restricted` 及规范化去重后的 `sources`，`/32` 与 `/128` 统一规范化为单 IP，拒绝 `0.0.0.0/0` 与 `::/0`）。主控同时通过 `X-Raydeck-Wake-Seq` 响应/请求头消除配置拉取与 `POST /v1/policies` 长轮询之间的唤醒空窗。
+
+- 对托管落地入站（`raydeck-exit-in:*`），仅当显式收到 `restricted: false` 时才放行 `Anywhere`；缺失策略（如发布失败、回滚或待清理）时一律保持 Fail-Closed，严禁退化为公网放行。
+- 对开启白名单（`restricted: true`）的落地端口，Agent 先核验 UFW 默认入站策略为 `deny`/`reject` 及受限 IPv6 监听的 `IPV6` 覆盖情况，再按地址族写入 `ufw allow proto <net> from <src> to <dest|any> port <port> comment raydeck-managed`；对账采用**先新增后删除**顺序，按编号删除前逐条重扫核对规则身份。
+- `POST /v1/firewall-status` 可选附带 `whitelistedPorts`（按 `(port, protocol, listenIp)` 去重并校验地址族），上报受白名单约束且实际在 UFW 中生效的来源列表。
+
+## 托管落地配置同步（`exit-v1`）
+
+托管 Agent 同时配置 `RAYDECK_CONFIG_DIR` 与 `-config-publisher` 时默认声明 `exit-v1`，主控回显后可通过 `GET /v1/config` 下发互斥的 `exitSync`（包含确定性 SHA-256 `hash` 与 `exits[]`，每项含 `id`、`tag`、`protocol`、`listenIp`、`listenPort`、`credential`、`ipStrategy`、`outboundIpv4`、`outboundIpv6`）。当离线或繁忙节点恢复后拉取 `/v1/config` 时，主控自动补排待同步的变更或空列表清理任务；仅调整白名单且 Xray 配置哈希不变时不触发多余的配置发布。
+
+- Agent 使用独立命名空间增量合并落地配置：入站 `raydeck-exit-in:<tag>`（`socks` 强制要求非空 `user:pass` 认证，拒绝降级无认证）、出站 `raydeck-exit-out:<tag>`（双栈同时指定 IPv4 与 IPv6 出站 IP 时拆为 `:v4` 与 `:v6` 两个带 `sendThrough` 的 `freedom` 出站，并启用 `routing.domainStrategy = "IPOnDemand"` 保证域名按解析结果精确走对应地址族）及 `raydeck-exit:*` 路由规则。
+- 路由规则分层固定为 **API → 默认拦截（`raydeck:default-block-*`）→ 落地专属（`raydeck-exit:*`）→ 普通线路机分流（其余 `raydeck:*`）→ 其他本地规则**，确保双角色节点上的全局分流规则不会截获落地流量。
+- 沿用主控预检 + Agent 端口冲突预检（支持同端口绑定在不同具体 IP 上）、`xray run -test` 校验、原子重载与失败回滚流程，完成后通过 `POST /v1/config` 回执确认。
 
 ## 全局出口与路由扩展（`routing-v1`）
 

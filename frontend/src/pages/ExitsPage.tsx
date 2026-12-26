@@ -1,15 +1,31 @@
 import type { CSSProperties } from "react";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowUpRight, KeyRound, Plus, Server, Shield, Trash2 } from "lucide-react";
+import {
+  ArrowUpRight,
+  Check,
+  Globe,
+  KeyRound,
+  Network,
+  Plus,
+  RefreshCw,
+  Server,
+  Shield,
+  ShieldOff,
+  Trash2,
+} from "lucide-react";
 import type {
   ManagedExit,
   ManagedExitIPStrategy,
   ManagedExitProtocol,
+  ManagedExitSyncState,
+  ManagedExitWhitelistMode,
   NodeInfo,
   Outbound,
+  Route,
   RoutingRule,
   ToastItem,
 } from "../types";
+import { formatHostPort, isIPv6Address, portMessage } from "../api";
 import { Modal } from "../components/Overlays";
 import { NavStrip } from "../components/Motion";
 import {
@@ -18,7 +34,24 @@ import {
   ServerChip,
 } from "../components/NodeTargetChips";
 
-export type ManagedExitDraft = Omit<ManagedExit, "id" | "updatedAt">;
+export type ManagedExitDraft = {
+  nodeId: string;
+  name: string;
+  tag: string;
+  protocol: ManagedExitProtocol;
+  listenIp: string;
+  listenPort: number;
+  address: string;
+  credential: string;
+  ipStrategy: ManagedExitIPStrategy;
+  outboundIpv4: string;
+  outboundIpv6: string;
+  whitelistEnabled: boolean;
+  whitelistMode: ManagedExitWhitelistMode;
+  whitelistExtraIps: string[];
+  allowOnlyDeployedEdges: boolean;
+  enabled: boolean;
+};
 
 const PROTOCOL_LABELS: Record<ManagedExitProtocol, string> = {
   ss2022: "SS-2022",
@@ -35,6 +68,14 @@ const IP_STRATEGY_LABELS: Record<ManagedExitIPStrategy, string> = {
   warp: "WARP",
 };
 
+const SYNC_STATE_LABELS: Record<Exclude<ManagedExitSyncState, "">, string> = {
+  applied: "已同步",
+  pending: "同步中",
+  dirty: "待同步",
+  failed: "同步失败",
+  unsupported: "需升级 Agent",
+};
+
 function genCredential(protocol: ManagedExitProtocol): string {
   if (protocol === "vless") {
     if (typeof crypto !== "undefined" && crypto.randomUUID)
@@ -45,14 +86,65 @@ function genCredential(protocol: ManagedExitProtocol): string {
   if (protocol === "socks") {
     const alphabet =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    const pass = Array.from(bytes.slice(0, 14), (b) => alphabet[b % alphabet.length]).join("");
+    const pass = Array.from(
+      bytes.slice(0, 14),
+      (b) => alphabet[b % alphabet.length],
+    ).join("");
     return `exit:${pass}`;
   }
   return btoa(String.fromCharCode(...bytes));
 }
 
+function parseExtraIpsText(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[\s,，;；]+/)) {
+    const clean = part.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function looksLikeIpLiteral(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) {
+    return s.split(".").every((part) => Number(part) <= 255);
+  }
+  return s.includes(":") && /^[0-9a-fA-F:]+$/.test(s);
+}
+
+function splitIpsByFamily(ips: string[]): { v4: string[]; v6: string[] } {
+  const v4: string[] = [];
+  const v6: string[] = [];
+  for (const ip of ips) {
+    if (isIPv6Address(ip)) v6.push(ip);
+    else v4.push(ip);
+  }
+  return { v4, v6 };
+}
+
+function mergeUniqueIps(...lists: (string[] | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of lists) {
+    for (const ip of list ?? []) {
+      const clean = ip.trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    }
+  }
+  return out;
+}
+
 export function ExitsPage({
   nodes,
+  routes,
   exits,
   outbounds,
   rules,
@@ -61,10 +153,12 @@ export function ExitsPage({
   onAddExit,
   onUpdateExit,
   onDeleteExit,
+  onSyncNodeExits,
   onGoRouting,
   onToast,
 }: {
   nodes: NodeInfo[];
+  routes: Route[];
   exits: ManagedExit[];
   outbounds: Outbound[];
   rules: RoutingRule[];
@@ -73,6 +167,7 @@ export function ExitsPage({
   onAddExit: (draft: ManagedExitDraft) => Promise<boolean>;
   onUpdateExit: (id: string, draft: ManagedExitDraft) => Promise<boolean>;
   onDeleteExit: (id: string) => Promise<boolean>;
+  onSyncNodeExits: (nodeId: string) => Promise<boolean>;
   onGoRouting: () => void;
   onToast: (msg: string, tone?: ToastItem["tone"]) => void;
 }) {
@@ -80,16 +175,34 @@ export function ExitsPage({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState<ManagedExitDraft | null>(null);
+  const [extraIpsText, setExtraIpsText] = useState("");
   const [saving, setSaving] = useState(false);
+  const [syncingNodeId, setSyncingNodeId] = useState<string | null>(null);
 
   const exitNodes = useMemo(
     () =>
-      nodes.filter((n) => n.status !== "waiting").sort((a, b) =>
-        Number((a.role ?? "edge") === "edge") - Number((b.role ?? "edge") === "edge"),
-      ),
+      nodes
+        .filter((n) => n.status !== "waiting")
+        .sort(
+          (a, b) =>
+            Number((a.role ?? "edge") === "edge") -
+            Number((b.role ?? "edge") === "edge"),
+        ),
     [nodes],
   );
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+
+  const fallbackIpsByNode = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const r of routes) {
+      const host = r.host?.trim() ?? "";
+      if (!looksLikeIpLiteral(host)) continue;
+      const list = map.get(r.nodeId) ?? [];
+      if (!list.includes(host)) list.push(host);
+      map.set(r.nodeId, list);
+    }
+    return map;
+  }, [routes]);
 
   const outboundByExitId = useMemo(() => {
     const m = new Map<string, Outbound>();
@@ -118,16 +231,23 @@ export function ExitsPage({
     const firstNode = exitNodes[0];
     setCreating(true);
     setEditingId(null);
+    setExtraIpsText("");
     setDraft({
       nodeId: firstNode?.id ?? "",
       name: "",
       tag: "",
       protocol: "ss2022",
+      listenIp: "",
       listenPort: 40000 + Math.floor(Math.random() * 900),
       address: "",
       credential: genCredential("ss2022"),
       ipStrategy: "auto",
-      allowOnlyDeployedEdges: true,
+      outboundIpv4: "",
+      outboundIpv6: "",
+      whitelistEnabled: true,
+      whitelistMode: "all_edges",
+      whitelistExtraIps: [],
+      allowOnlyDeployedEdges: false,
       enabled: true,
     });
   };
@@ -135,16 +255,28 @@ export function ExitsPage({
   const openEdit = (item: ManagedExit) => {
     setCreating(false);
     setEditingId(item.id);
+    const extra = item.whitelistExtraIps ?? [];
+    setExtraIpsText(extra.join("\n"));
+    const whitelistEnabled = item.whitelistEnabled ?? true;
+    const whitelistMode: ManagedExitWhitelistMode =
+      item.whitelistMode ||
+      (item.allowOnlyDeployedEdges ? "deployed_edges" : "all_edges");
     setDraft({
       nodeId: item.nodeId,
       name: item.name,
       tag: item.tag,
       protocol: item.protocol,
+      listenIp: item.listenIp ?? "",
       listenPort: item.listenPort,
       address: item.address,
       credential: item.credential,
       ipStrategy: item.ipStrategy,
-      allowOnlyDeployedEdges: item.allowOnlyDeployedEdges,
+      outboundIpv4: item.outboundIpv4 ?? "",
+      outboundIpv6: item.outboundIpv6 ?? "",
+      whitelistEnabled,
+      whitelistMode,
+      whitelistExtraIps: extra,
+      allowOnlyDeployedEdges: whitelistEnabled && whitelistMode === "deployed_edges",
       enabled: item.enabled,
     });
   };
@@ -156,9 +288,100 @@ export function ExitsPage({
     setDraft(null);
   };
 
+  const selectedNode = draft ? nodeMap.get(draft.nodeId) ?? null : null;
+  const selectedNodePublicIps = useMemo(
+    () => mergeUniqueIps(selectedNode?.publicIps, selectedNode?.localIps),
+    [selectedNode],
+  );
+  const selectedNodeLocalIps = useMemo(
+    () => mergeUniqueIps(selectedNode?.localIps),
+    [selectedNode],
+  );
+  const selectedNodeLocalSet = useMemo(
+    () => new Set(selectedNodeLocalIps),
+    [selectedNodeLocalIps],
+  );
+  const bindableByFamily = useMemo(
+    () => splitIpsByFamily(selectedNodeLocalIps),
+    [selectedNodeLocalIps],
+  );
+
+  const editingExit = editingId
+    ? exits.find((e) => e.id === editingId) ?? null
+    : null;
+
+  const whitelistPreview = useMemo(() => {
+    if (!draft) {
+      return {
+        nodeEntries: [] as { id: string; ips: string[] }[],
+        extraIps: [] as string[],
+        totalUniqueIps: 0,
+      };
+    }
+    const deployedIds = editingId
+      ? outboundByExitId.get(editingId)?.nodeIds ?? []
+      : [];
+    const candidateNodes =
+      draft.whitelistMode === "deployed_edges"
+        ? nodes.filter((n) => deployedIds.includes(n.id))
+        : nodes.filter((n) => (n.role ?? "edge") !== "exit");
+
+    const allSet = new Set<string>();
+    const nodeEntries = candidateNodes.map((n) => {
+      const ips =
+        (n.publicIps && n.publicIps.length > 0
+          ? n.publicIps
+          : fallbackIpsByNode.get(n.id)) ?? [];
+      for (const ip of ips) allSet.add(ip);
+      return { id: n.id, ips };
+    });
+    const extraIps = parseExtraIpsText(extraIpsText);
+    for (const ip of extraIps) allSet.add(ip);
+    return { nodeEntries, extraIps, totalUniqueIps: allSet.size };
+  }, [draft, editingId, outboundByExitId, nodes, fallbackIpsByNode, extraIpsText]);
+
+  const handleQuickApplyIp = (ip: string) => {
+    if (!draft) return;
+    const isV6 = isIPv6Address(ip);
+    const isBindable = selectedNodeLocalSet.has(ip);
+    const next: ManagedExitDraft = {
+      ...draft,
+      address: ip,
+    };
+    if (!isBindable) {
+      setDraft(next);
+      return;
+    }
+    if (isV6) {
+      if (draft.ipStrategy !== "ipv4_only" && draft.ipStrategy !== "warp") {
+        next.outboundIpv6 = ip;
+      }
+      if (
+        bindableByFamily.v4.length === 0 &&
+        bindableByFamily.v6.length > 1
+      ) {
+        next.listenIp = ip;
+      }
+    } else {
+      if (draft.ipStrategy !== "ipv6_only" && draft.ipStrategy !== "warp") {
+        next.outboundIpv4 = ip;
+      }
+      if (
+        bindableByFamily.v6.length === 0 &&
+        bindableByFamily.v4.length > 1
+      ) {
+        next.listenIp = ip;
+      }
+    }
+    setDraft(next);
+  };
+
   const handleSave = async () => {
     if (!draft) return;
-    const cleanTag = draft.tag.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+    const cleanTag = draft.tag
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, "-");
     const cleanName = draft.name.trim() || cleanTag;
     if (!draft.nodeId) {
       onToast("请选择落地服务器", "warning");
@@ -175,12 +398,54 @@ export function ExitsPage({
       onToast(`标签 ${cleanTag} 已被占用`, "warning");
       return;
     }
+    const cleanCredential = draft.credential.trim();
+    if (!cleanCredential || /\s/.test(cleanCredential)) {
+      onToast("请填写有效的密钥或凭据（不能留空或包含空格）", "warning");
+      return;
+    }
+    if (draft.protocol === "socks") {
+      const sep = cleanCredential.indexOf(":");
+      const user = sep >= 0 ? cleanCredential.slice(0, sep) : "";
+      const pass = sep >= 0 ? cleanCredential.slice(sep + 1) : "";
+      if (!user || !pass) {
+        onToast("SOCKS5 凭据必须为「用户名:密码」格式，禁止空认证", "warning");
+        return;
+      }
+    }
+    const cleanListenIp = draft.listenIp.trim();
+    const cleanAddress = draft.address.trim() || cleanListenIp;
+    const cleanOutV4 =
+      draft.ipStrategy === "ipv6_only" || draft.ipStrategy === "warp"
+        ? ""
+        : draft.outboundIpv4.trim();
+    const cleanOutV6 =
+      draft.ipStrategy === "ipv4_only" || draft.ipStrategy === "warp"
+        ? ""
+        : draft.outboundIpv6.trim();
+
+    if (cleanOutV4 && isIPv6Address(cleanOutV4)) {
+      onToast("指定出站 IPv4 必须填写有效的 IPv4 地址", "warning");
+      return;
+    }
+    if (cleanOutV6 && !isIPv6Address(cleanOutV6)) {
+      onToast("指定出站 IPv6 必须填写有效的 IPv6 地址", "warning");
+      return;
+    }
+
+    const extraIps = parseExtraIpsText(extraIpsText);
     const nextDraft: ManagedExitDraft = {
       ...draft,
       tag: cleanTag,
       name: cleanName,
-      address: draft.address.trim(),
+      credential: cleanCredential,
+      listenIp: cleanListenIp,
+      address: cleanAddress,
       listenPort: Number(draft.listenPort) || 40001,
+      outboundIpv4: cleanOutV4,
+      outboundIpv6: cleanOutV6,
+      whitelistExtraIps: extraIps,
+      allowOnlyDeployedEdges:
+        draft.whitelistEnabled && draft.whitelistMode === "deployed_edges",
     };
     setSaving(true);
     try {
@@ -201,7 +466,13 @@ export function ExitsPage({
 
   const handleDelete = async (item: ManagedExit) => {
     const usedBy = rules.filter((r) => r.outboundTag === item.tag);
-    if (usedBy.length && !confirm(`删除落地「${item.name}」及对应出口？关联的 ${usedBy.length} 条规则将改为 BLOCK，重新发布分流后生效。`)) return;
+    if (
+      usedBy.length &&
+      !confirm(
+        `删除落地「${item.name}」及对应出口？关联的 ${usedBy.length} 条规则将改为 BLOCK，重新发布分流后生效。`,
+      )
+    )
+      return;
     setSaving(true);
     try {
       const ok = await onDeleteExit(item.id);
@@ -215,9 +486,15 @@ export function ExitsPage({
     }
   };
 
-  const editingExit = editingId
-    ? exits.find((e) => e.id === editingId) ?? null
-    : null;
+  const handleSyncNode = async (nodeId: string) => {
+    if (syncingNodeId) return;
+    setSyncingNodeId(nodeId);
+    try {
+      await onSyncNodeExits(nodeId);
+    } finally {
+      setSyncingNodeId(null);
+    }
+  };
 
   return (
     <div className="hw-scroll">
@@ -231,7 +508,14 @@ export function ExitsPage({
             gap: 10,
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              flexWrap: "wrap",
+            }}
+          >
             <div className="hw-plate-title">
               <Server size={16} /> 落地节点 ({filteredExits.length})
             </div>
@@ -273,7 +557,11 @@ export function ExitsPage({
         {exitNodes.length === 0 ? (
           <div
             className="plate-card"
-            style={{ alignItems: "center", padding: "32px 20px", textAlign: "center" }}
+            style={{
+              alignItems: "center",
+              padding: "32px 20px",
+              textAlign: "center",
+            }}
           >
             <div style={{ fontWeight: 600 }}>暂无已接入服务器</div>
             <div style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
@@ -283,11 +571,15 @@ export function ExitsPage({
         ) : filteredExits.length === 0 ? (
           <div
             className="plate-card"
-            style={{ alignItems: "center", padding: "32px 20px", textAlign: "center" }}
+            style={{
+              alignItems: "center",
+              padding: "32px 20px",
+              textAlign: "center",
+            }}
           >
             <div style={{ fontWeight: 600 }}>暂无落地配置</div>
             <div style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
-              点击右上角「添加落地」创建并自动同步为出口。
+              点击右上角「添加落地」创建并自动同步到落地机与出口列表。
             </div>
           </div>
         ) : (
@@ -296,12 +588,26 @@ export function ExitsPage({
               const node = nodeMap.get(item.nodeId);
               const linkedOb = outboundByExitId.get(item.id);
               const deployedCount = linkedOb?.nodeIds.length ?? 0;
+              const whitelistOn = item.whitelistEnabled ?? true;
+              const whitelistMode =
+                item.whitelistMode ||
+                (item.allowOnlyDeployedEdges ? "deployed_edges" : "all_edges");
+              const effectiveCount = item.effectiveWhitelistIps?.length ?? 0;
+              const syncState = item.syncState ?? "";
+              const needsSync =
+                (syncState === "dirty" || syncState === "failed") &&
+                (item.exitCapable ?? node?.exitCapable);
 
               return (
                 <div
                   className="plate-card clickable hw-stagger-card"
                   key={item.id}
-                  style={{ "--stagger": idx, opacity: item.enabled ? 1 : 0.55 } as CSSProperties}
+                  style={
+                    {
+                      "--stagger": idx,
+                      opacity: item.enabled ? 1 : 0.55,
+                    } as CSSProperties
+                  }
                   onClick={() => openEdit(item)}
                 >
                   <div
@@ -312,10 +618,43 @@ export function ExitsPage({
                       gap: 8,
                     }}
                   >
-                    <strong style={{ fontSize: 15, minWidth: 0 }}>{item.name}</strong>
-                    <span className="spec-tag mono">
-                      {PROTOCOL_LABELS[item.protocol]}
-                    </span>
+                    <strong style={{ fontSize: 15, minWidth: 0 }}>
+                      {item.name}
+                    </strong>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 5,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <span className="spec-tag mono">
+                        {PROTOCOL_LABELS[item.protocol]}
+                      </span>
+                      {syncState && (
+                        <span
+                          className={`spec-tag${
+                            syncState === "failed"
+                              ? " spec-tag-fault"
+                              : syncState === "dirty" || syncState === "pending"
+                                ? " spec-tag-signal"
+                                : ""
+                          }`}
+                          title={
+                            item.lastError
+                              ? item.lastError.includes("/") ||
+                                item.lastError === "invalid" ||
+                                item.lastError === "unavailable"
+                                ? portMessage(item.lastError)
+                                : item.lastError
+                              : undefined
+                          }
+                        >
+                          {SYNC_STATE_LABELS[syncState]}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div
@@ -334,34 +673,121 @@ export function ExitsPage({
                     <ExitChip tag={item.tag} compact />
                   </div>
 
-                  <div className="mono" style={{ fontSize: 13.5, fontWeight: 600 }}>
-                    {item.address || item.nodeId}:{item.listenPort}
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 13,
+                      fontWeight: 600,
+                      wordBreak: "break-all",
+                    }}
+                  >
+                    {formatHostPort(
+                      item.address || item.nodeId,
+                      item.listenPort,
+                    )}
                   </div>
+
+                  {(item.listenIp || item.outboundIpv4 || item.outboundIpv6) && (
+                    <div className="exit-ip-bindings">
+                      {item.listenIp && (
+                        <span className="exit-ip-binding-pill mono">
+                          <span className="exit-ip-binding-label">监听</span>
+                          {item.listenIp}
+                        </span>
+                      )}
+                      {item.outboundIpv4 && (
+                        <span className="exit-ip-binding-pill mono">
+                          <span className="exit-ip-binding-label">出站 v4</span>
+                          {item.outboundIpv4}
+                        </span>
+                      )}
+                      {item.outboundIpv6 && (
+                        <span className="exit-ip-binding-pill mono">
+                          <span className="exit-ip-binding-label">出站 v6</span>
+                          {item.outboundIpv6}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <span className="spec-tag">
                       {IP_STRATEGY_LABELS[item.ipStrategy]}
                     </span>
-                    {item.allowOnlyDeployedEdges && (
-                      <span className="spec-tag">
-                        <Shield size={11} /> 仅放行已部署线路机
+                    {whitelistOn ? (
+                      <span
+                        className={`spec-tag${effectiveCount === 0 ? " spec-tag-signal" : ""}`}
+                        title={
+                          effectiveCount > 0
+                            ? `当前白名单放行：${item.effectiveWhitelistIps?.join(", ")}`
+                            : "白名单已开启，但暂无可放行的线路机 IP"
+                        }
+                      >
+                        <Shield size={11} />{" "}
+                        {whitelistMode === "deployed_edges"
+                          ? "仅已部署线路机"
+                          : "线路机白名单"}{" "}
+                        · {effectiveCount} IP
+                      </span>
+                    ) : (
+                      <span className="spec-tag spec-tag-signal">
+                        <ShieldOff size={11} /> 未启白名单
                       </span>
                     )}
+                    {whitelistOn &&
+                      node &&
+                      (node.firewallState === "inactive" ||
+                        node.firewallState === "absent" ||
+                        node.firewallState === "error") && (
+                        <span
+                          className="spec-tag spec-tag-fault"
+                          title={
+                            node.firewallState === "error"
+                              ? "落地机 UFW 防火墙对账异常（默认策略或 IPv6 覆盖异常），白名单未完整生效"
+                              : "落地机未启用 UFW，白名单暂无法在防火墙层生效"
+                          }
+                        >
+                          {node.firewallState === "error" ? "UFW 异常" : "UFW 未启用"}
+                        </span>
+                      )}
                   </div>
 
                   <div
                     className="num"
                     style={{
                       display: "flex",
+                      alignItems: "center",
                       justifyContent: "space-between",
+                      gap: 8,
                       fontSize: 12.5,
                       color: "var(--ink-2)",
                       paddingTop: 8,
                       borderTop: "1px solid var(--seam)",
                     }}
                   >
-                    <span>已同步为出口</span>
                     <span>已部署 {deployedCount} 台线路机</span>
+                    {needsSync ? (
+                      <button
+                        type="button"
+                        className="key key-sm key-signal"
+                        style={{ height: 24, padding: "0 8px", fontSize: 11.5 }}
+                        disabled={syncingNodeId === item.nodeId}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleSyncNode(item.nodeId);
+                        }}
+                      >
+                        <RefreshCw
+                          size={11}
+                          className={
+                            syncingNodeId === item.nodeId ? "hw-spin" : ""
+                          }
+                        />
+                        {syncingNodeId === item.nodeId ? "同步中…" : "立即同步"}
+                      </button>
+                    ) : (
+                      <span>已同步为出口</span>
+                    )}
                   </div>
                 </div>
               );
@@ -392,8 +818,8 @@ export function ExitsPage({
         }
         subtitle={
           editingExit
-            ? `${editingExit.name} · 保存后自动同步为「出口与分流」的可选出口`
-            : "保存后自动同步为「出口与分流」的可选出口"
+            ? `${editingExit.name} · 保存后自动同步落地机配置、白名单与可选出口`
+            : "保存后自动同步落地机配置、白名单与「出口与分流」的可选出口"
         }
         footer={
           <>
@@ -425,21 +851,30 @@ export function ExitsPage({
         }
       >
         {draft && (
-          <>
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div className="field-row">
               <div className="field">
                 <label>落地服务器</label>
                 <select
                   className="hw-select"
                   value={draft.nodeId}
-                  onChange={(e) =>
-                    setDraft({ ...draft, nodeId: e.target.value })
-                  }
+                  onChange={(e) => {
+                    const nextNodeId = e.target.value;
+                    setDraft({
+                      ...draft,
+                      nodeId: nextNodeId,
+                      listenIp: "",
+                      outboundIpv4: "",
+                      outboundIpv6: "",
+                    });
+                  }}
                 >
                   {exitNodes.map((n) => (
                     <option key={n.id} value={n.id}>
                       {n.id}
-                      {n.region ? ` (${n.region})` : ""}{(n.role ?? "edge") === "edge" ? " · 线路机" : ""}
+                      {n.region ? ` (${n.region})` : ""}
+                      {(n.role ?? "edge") === "edge" ? " · 线路机" : ""}
+                      {n.publicIps?.length ? ` · ${n.publicIps.length} IP` : ""}
                     </option>
                   ))}
                 </select>
@@ -464,6 +899,52 @@ export function ExitsPage({
                 </select>
               </div>
             </div>
+
+            {selectedNodePublicIps.length > 0 && (
+              <div className="exit-ip-bar">
+                <div className="exit-ip-bar-head">
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <Network size={13} />
+                    <strong>
+                      {selectedNode?.id} 已探测到 {selectedNodePublicIps.length} 个公网 IP
+                    </strong>
+                  </span>
+                  <span className="exit-ip-bar-hint">
+                    点选快速填入连接地址（网卡直绑 IP 同时填入对应出站 IP；NAT IP 仅填连接地址）
+                  </span>
+                </div>
+                <div className="exit-ip-chips">
+                  {selectedNodePublicIps.map((ip) => {
+                    const v6 = isIPv6Address(ip);
+                    const bindable = selectedNodeLocalSet.has(ip);
+                    const active =
+                      draft.address === ip ||
+                      (bindable &&
+                        (v6 ? draft.outboundIpv6 === ip : draft.outboundIpv4 === ip));
+                    return (
+                      <button
+                        key={ip}
+                        type="button"
+                        className={`exit-ip-chip mono${active ? " is-active" : ""}`}
+                        onClick={() => handleQuickApplyIp(ip)}
+                        title={
+                          bindable
+                            ? `网卡可绑定 IP：点击填入连接地址与出站 IP`
+                            : `NAT 公网出口 IP：仅用于连接地址，不绑定本机网卡`
+                        }
+                      >
+                        <span className="exit-ip-family">
+                          {v6 ? "IPv6" : "IPv4"}
+                          {!bindable ? " · NAT" : ""}
+                        </span>
+                        <span>{ip}</span>
+                        {active && <Check size={11} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="field-row">
               <div className="field">
@@ -516,18 +997,77 @@ export function ExitsPage({
               </div>
             </div>
 
+            <div className="field">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                }}
+              >
+                <label>监听 IP（可选）</label>
+                {draft.listenIp && (
+                  <button
+                    type="button"
+                    className="key key-sm"
+                    style={{ height: 21, padding: "0 7px", fontSize: 11 }}
+                    onClick={() => setDraft({ ...draft, listenIp: "" })}
+                  >
+                    改为全部接口
+                  </button>
+                )}
+              </div>
+              <input
+                className="hw-input mono"
+                placeholder="留空监听全部接口（推荐）；多 IP 隔离时可指定具体 IPv4 或 IPv6"
+                value={draft.listenIp}
+                onChange={(e) =>
+                  setDraft({ ...draft, listenIp: e.target.value })
+                }
+              />
+              {selectedNodeLocalIps.length > 0 && (
+                <div className="exit-ip-mini-row">
+                  {selectedNodeLocalIps.map((ip) => (
+                    <button
+                      key={`listen-${ip}`}
+                      type="button"
+                      className={`exit-ip-mini mono${draft.listenIp === ip ? " is-active" : ""}`}
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          listenIp: draft.listenIp === ip ? "" : ip,
+                        })
+                      }
+                    >
+                      {isIPv6Address(ip) ? "v6" : "v4"} · {ip}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="field-row">
               <div className="field">
                 <label>出站策略</label>
                 <select
                   className="hw-select"
                   value={draft.ipStrategy}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const ipStrategy = e.target.value as ManagedExitIPStrategy;
                     setDraft({
                       ...draft,
-                      ipStrategy: e.target.value as ManagedExitIPStrategy,
-                    })
-                  }
+                      ipStrategy,
+                      outboundIpv4:
+                        ipStrategy === "ipv6_only" || ipStrategy === "warp"
+                          ? ""
+                          : draft.outboundIpv4,
+                      outboundIpv6:
+                        ipStrategy === "ipv4_only" || ipStrategy === "warp"
+                          ? ""
+                          : draft.outboundIpv6,
+                    });
+                  }}
                 >
                   <option value="auto">自动</option>
                   <option value="ipv4_only">仅 IPv4</option>
@@ -551,6 +1091,85 @@ export function ExitsPage({
                 </select>
               </div>
             </div>
+
+            {draft.ipStrategy !== "warp" && (
+              <div className="field-row">
+                <div className="field">
+                  <label>指定出站 IPv4（可选）</label>
+                  <input
+                    className="hw-input mono"
+                    disabled={draft.ipStrategy === "ipv6_only"}
+                    placeholder={
+                      draft.ipStrategy === "ipv6_only"
+                        ? "仅 IPv6 模式下不使用"
+                        : "留空由系统自动选择"
+                    }
+                    value={draft.outboundIpv4}
+                    onChange={(e) =>
+                      setDraft({ ...draft, outboundIpv4: e.target.value })
+                    }
+                  />
+                  {draft.ipStrategy !== "ipv6_only" &&
+                    bindableByFamily.v4.length > 0 && (
+                      <div className="exit-ip-mini-row">
+                        {bindableByFamily.v4.map((ip) => (
+                          <button
+                            key={`outv4-${ip}`}
+                            type="button"
+                            className={`exit-ip-mini mono${draft.outboundIpv4 === ip ? " is-active" : ""}`}
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                outboundIpv4:
+                                  draft.outboundIpv4 === ip ? "" : ip,
+                              })
+                            }
+                          >
+                            {ip}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                </div>
+                <div className="field">
+                  <label>指定出站 IPv6（可选）</label>
+                  <input
+                    className="hw-input mono"
+                    disabled={draft.ipStrategy === "ipv4_only"}
+                    placeholder={
+                      draft.ipStrategy === "ipv4_only"
+                        ? "仅 IPv4 模式下不使用"
+                        : "多 IPv6 机器可指定出口 IPv6"
+                    }
+                    value={draft.outboundIpv6}
+                    onChange={(e) =>
+                      setDraft({ ...draft, outboundIpv6: e.target.value })
+                    }
+                  />
+                  {draft.ipStrategy !== "ipv4_only" &&
+                    bindableByFamily.v6.length > 0 && (
+                      <div className="exit-ip-mini-row">
+                        {bindableByFamily.v6.map((ip) => (
+                          <button
+                            key={`outv6-${ip}`}
+                            type="button"
+                            className={`exit-ip-mini mono${draft.outboundIpv6 === ip ? " is-active" : ""}`}
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                outboundIpv6:
+                                  draft.outboundIpv6 === ip ? "" : ip,
+                              })
+                            }
+                          >
+                            {ip}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                </div>
+              </div>
+            )}
 
             <div className="field">
               <div
@@ -584,28 +1203,158 @@ export function ExitsPage({
               />
             </div>
 
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                fontSize: 13,
-                cursor: "pointer",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={draft.allowOnlyDeployedEdges}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    allowOnlyDeployedEdges: e.target.checked,
-                  })
-                }
-              />
-              仅允许已部署该出口的线路机连接
-            </label>
-          </>
+            {/* 线路机白名单配置区块 */}
+            <div className="exit-whitelist-panel">
+              <label className="exit-whitelist-toggle">
+                <input
+                  type="checkbox"
+                  checked={draft.whitelistEnabled}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      whitelistEnabled: e.target.checked,
+                    })
+                  }
+                />
+                <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>
+                    仅允许白名单内的线路机连接
+                  </span>
+                  <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                    通过落地机 UFW 防火墙执行；线路机 IPv4 / IPv6 变动时自动跟随同步
+                  </span>
+                </div>
+              </label>
+
+              {draft.whitelistEnabled ? (
+                <div className="exit-whitelist-body">
+                  <div className="exit-whitelist-modes">
+                    <button
+                      type="button"
+                      className={`key key-sm${draft.whitelistMode === "all_edges" ? " key-signal" : ""}`}
+                      onClick={() =>
+                        setDraft({ ...draft, whitelistMode: "all_edges" })
+                      }
+                    >
+                      主控全部线路机（默认）
+                    </button>
+                    <button
+                      type="button"
+                      className={`key key-sm${draft.whitelistMode === "deployed_edges" ? " key-signal" : ""}`}
+                      onClick={() =>
+                        setDraft({ ...draft, whitelistMode: "deployed_edges" })
+                      }
+                    >
+                      仅已部署此落地的线路机
+                    </button>
+                  </div>
+
+                  <div className="field">
+                    <label>额外允许的 IP / CIDR（可选）</label>
+                    <textarea
+                      className="hw-input mono"
+                      rows={2}
+                      placeholder="每行一个或逗号分隔，如 1.2.3.4 或 2001:db8::/64"
+                      value={extraIpsText}
+                      onChange={(e) => setExtraIpsText(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="exit-whitelist-preview">
+                    <div className="exit-whitelist-preview-head">
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                        }}
+                      >
+                        <Globe size={12} />
+                        <strong>
+                          计划白名单来源（共 {whitelistPreview.totalUniqueIps} 个 IP / 网段，实际生效以落地机 UFW 上报为准）
+                        </strong>
+                      </span>
+                    </div>
+                    {whitelistPreview.nodeEntries.length === 0 &&
+                    whitelistPreview.extraIps.length === 0 ? (
+                      <div className="exit-whitelist-empty">
+                        {draft.whitelistMode === "deployed_edges"
+                          ? "该落地尚未部署到任何线路机；未添加额外 IP 前，端口将默认拒绝所有公网连接。"
+                          : "主控暂无线路机记录；接入线路机并上报 IP 后将自动放行。"}
+                      </div>
+                    ) : (
+                      <div className="exit-whitelist-list">
+                        {whitelistPreview.nodeEntries.map((entry) => (
+                          <div
+                            key={entry.id}
+                            className="exit-whitelist-node-row"
+                          >
+                            <span className="spec-tag mono">{entry.id}</span>
+                            {entry.ips.length > 0 ? (
+                              <div className="exit-whitelist-node-ips">
+                                {entry.ips.map((ip) => (
+                                  <span
+                                    key={`${entry.id}-${ip}`}
+                                    className="exit-ip-mini mono"
+                                  >
+                                    {ip}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span
+                                style={{
+                                  fontSize: 11.5,
+                                  color: "var(--ink-3)",
+                                }}
+                              >
+                                待上报 IP（升级线路机 Agent 后自动同步）
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                        {whitelistPreview.extraIps.length > 0 && (
+                          <div className="exit-whitelist-node-row">
+                            <span className="spec-tag">额外白名单</span>
+                            <div className="exit-whitelist-node-ips">
+                              {whitelistPreview.extraIps.map((ip) => (
+                                <span
+                                  key={`extra-${ip}`}
+                                  className="exit-ip-mini mono"
+                                >
+                                  {ip}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {selectedNode &&
+                      selectedNode.firewallWhitelistCapable === false && (
+                        <div className="exit-whitelist-warn">
+                          提示：{selectedNode.id} 当前 Agent 尚未支持 UFW 白名单跟随，请升级该落地机 Agent。
+                        </div>
+                      )}
+                    {selectedNode &&
+                      (selectedNode.firewallState === "inactive" ||
+                        selectedNode.firewallState === "absent" ||
+                        selectedNode.firewallState === "error") && (
+                        <div className="exit-whitelist-warn">
+                          {selectedNode.firewallState === "error"
+                            ? `警告：${selectedNode.id} 的 UFW 防火墙对账异常（例如默认入站非拒绝或 IPv6 未启用），白名单未完整生效，请在服务器详情中排查。`
+                            : `提示：${selectedNode.id} 的 UFW 当前未启用，启用 UFW 后白名单将自动生效。`}
+                        </div>
+                      )}
+                  </div>
+                </div>
+              ) : (
+                <div className="exit-whitelist-off-hint">
+                  已关闭白名单：该落地端口将对所有来源 IP 放行（存在被扫描风险，建议仅在排查时临时关闭）。
+                </div>
+              )}
+            </div>
+          </div>
         )}
       </Modal>
     </div>

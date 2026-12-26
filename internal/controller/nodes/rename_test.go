@@ -58,6 +58,9 @@ func TestRenameAndDetach(t *testing.T) {
  INSERT INTO managed_nodes VALUES('a',1),('b',1); INSERT INTO publishers VALUES('a'); INSERT INTO inbound_publishers VALUES('a');
  INSERT INTO firewall_publishers VALUES('a'); INSERT INTO node_firewall_status(node_id) VALUES('a'); INSERT INTO node_firewall_takeovers(node_id,port,protocol,requested_at) VALUES('a',443,'tcp',1);
  INSERT INTO agent_enrollment VALUES('a',NULL,0,zeroblob(32)); INSERT INTO releases VALUES('a',1,'','applied');
+ INSERT INTO exit_publishers VALUES('a'); INSERT INTO firewall_whitelist_publishers VALUES('a');
+ INSERT INTO node_ips(node_id) VALUES('a'); INSERT INTO node_exit_status(node_id) VALUES('a');
+ INSERT INTO exit_edits VALUES('a',1,'','hash');
  INSERT INTO routes VALUES('r','g','a','in'),('other','g','b','taken'); INSERT INTO members VALUES('m','first'),('second','second');`)
 	must(err)
 	_, err = db.Exec("UPDATE nodes SET last_seen=?", now.UnixMilli())
@@ -104,6 +107,8 @@ func TestRenameAndDetach(t *testing.T) {
 	}
 	ack(pull())
 	call("PATCH", "/routes/r", `{"nodeId":"b","groupId":"new","inboundTag":"taken"}`, 409)
+	check(`EXISTS(SELECT 1 FROM exit_publishers JOIN firewall_whitelist_publishers USING(node) JOIN exit_edits USING(node)
+ JOIN node_ips ON node_id=node JOIN node_exit_status USING(node_id) WHERE node='renamed')`)
 	check("EXISTS(SELECT 1 FROM current_assignments)")
 	call("PATCH", "/routes/r", `{"nodeId":"b","groupId":"new","inboundTag":"changed"}`, 204)
 	check(`NOT EXISTS(SELECT 1 FROM current_assignments) AND EXISTS(SELECT 1 FROM active_routes WHERE node_id='b' AND inbound_tag='changed' AND group_id='new')`)

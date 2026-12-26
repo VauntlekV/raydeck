@@ -415,14 +415,18 @@ function totp(key, offset = 0) {
     await click("收起");
     await page.getByText("managed-in", {exact:false}).first().waitFor();
 
-    // 6. Managed Exits: create exit and verify sync to Routing
+    // 6. Managed Exits: create exit with multi-IP & whitelist and verify sync to Routing
     await clickNav("落地");
     await click("添加落地");
     await page.locator('.modal-box input[placeholder="例如：美国 AT&T"]').fill("美国测试落地");
     await page.locator('.modal-box input[placeholder="例如：us-att"]').fill("us-test");
-    await page.locator('.modal-box input[placeholder="域名或 IP"]').fill("127.0.0.1");
+    await page.locator('.modal-box input[placeholder="域名或 IP"]').fill("2001:db8::10");
+    await page.locator('.modal-box input[placeholder="多 IPv6 机器可指定出口 IPv6"]').fill("2001:db8::10");
+    await page.locator('.modal-box textarea').fill("198.51.100.10\n2001:db8::20");
     await click("保存并同步");
     await wait("美国测试落地");
+    await wait("出站 v6");
+    await wait("线路机白名单 · 2 IP");
 
     await clickNav("服务器");
     await demoCard.getByRole("button", { name: "双角色" }).click();
@@ -556,6 +560,24 @@ function totp(key, offset = 0) {
     // 10. System page tabs
     await clickNav("系统");
     await wait("Xray 核心 (2)");
+    await page.getByRole("button", { name: /^数据备份/ }).click();
+    await wait("定时策略与保留轮转");
+    await wait("本地路径与异地拉取");
+    await page.locator("pre.code-box").filter({ hasText: "rsync -avz --delete" }).waitFor();
+    await click("离线恢复");
+    await page.locator("pre.code-box").filter({ hasText: "set -euo pipefail" }).waitFor();
+    await click("rsync 同步目录");
+    await click("5 份");
+    await click("保存策略");
+    await wait("备份策略已保存");
+    await wait("最多留 5 份");
+    await click("立即备份");
+    await page.getByText(/备份完成：raydeck-backup-/).first().waitFor();
+    await page.locator(".spec-row").filter({ hasText: "raydeck-backup-" }).first().waitFor();
+    await page.locator(".spec-row").filter({ hasText: "raydeck-backup-" }).first().getByRole("button", { name: "删除" }).click();
+    await wait("确认删除备份归档");
+    await click("确认删除");
+    await page.getByText(/已删除备份 raydeck-backup-/).first().waitFor();
     await click("管理员");
     await wait("两步验证（2FA）");
     await page.getByRole("button", { name: /^操作记录/ }).click();

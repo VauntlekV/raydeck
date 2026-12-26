@@ -202,9 +202,6 @@ export function ProbeLatencyPanel({
 
   const canScroll = rows.length > 3;
   const hasV6 = rows.some((r) => r.isV6);
-  const visibleRows = scrolledDown && canScroll ? rows.slice(3) : rows.slice(0, 3);
-  const visibleHasV6 = visibleRows.some((r) => r.isV6);
-  const visibleHasLoss = visibleRows.some((r) => r.loss > 0);
   const telemetryReady = Boolean(node.telemetryCapable);
   const busy = tracing || (telemetryReady && Boolean(carrierView?.probePending));
   const showTraceBtn = node.status === "online" && node.managed;
@@ -305,15 +302,9 @@ export function ProbeLatencyPanel({
       <div
         ref={listRef}
         className={`probe-ping-viewport${canScroll ? " is-scrollable" : ""}`}
-        style={
-          {
-            "--ping-col-l": visibleHasV6 ? "54px" : "33px",
-            "--ping-col-r": visibleHasLoss ? "44px" : "28px",
-          } as CSSProperties
-        }
         onScroll={(e) => {
           const el = e.currentTarget;
-          setScrolledDown(el.scrollTop > 18);
+          setScrolledDown(el.scrollTop > 40);
         }}
       >
         {rows.map((row) => {

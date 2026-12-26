@@ -23,12 +23,13 @@ const FirewallSQL = `EXISTS(SELECT 1 FROM firewall_publishers WHERE node=nodes.i
  THEN 'true' ELSE 'false' END))) FROM json_each(coalesce(f.payload_json,'{}'),'$.conflicts') c WHERE c.type='object') AS BLOB)`
 
 type firewallView struct {
-	Capable      bool            `json:"capable"`
-	State        string          `json:"state"`
-	ReportedAt   int64           `json:"reportedAt"`
-	Error        string          `json:"error"`
-	ManagedPorts json.RawMessage `json:"managedPorts"`
-	Conflicts    json.RawMessage `json:"conflicts"`
+	WhitelistedPorts json.RawMessage `json:"whitelistedPorts"`
+	Capable          bool            `json:"capable"`
+	State            string          `json:"state"`
+	ReportedAt       int64           `json:"reportedAt"`
+	Error            string          `json:"error"`
+	ManagedPorts     json.RawMessage `json:"managedPorts"`
+	Conflicts        json.RawMessage `json:"conflicts"`
 }
 
 func (s Service) takeoverFirewall(w http.ResponseWriter, r *http.Request) {

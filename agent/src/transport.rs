@@ -36,6 +36,14 @@ type Sender = http1::SendRequest<Full<Bytes>>;
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
+#[derive(Debug)]
+pub struct HelloTooLarge;
+impl std::fmt::Display for HelloTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("hello: 400")
+    }
+}
+impl std::error::Error for HelloTooLarge {}
 pub struct Client {
     pub id: String,
     pub enrolled: bool,
@@ -45,6 +53,7 @@ pub struct Client {
     key: PrivateKeyDer<'static>,
     identity: RefCell<Identity>,
     idle: RefCell<Vec<Sender>>,
+    wake_seq: std::cell::Cell<Option<u64>>,
 }
 struct Identity {
     tls: Arc<ClientConfig>,
@@ -242,6 +251,7 @@ impl Client {
             key,
             identity,
             idle: Default::default(),
+            wake_seq: Default::default(),
         })
     }
     async fn tls<S: Stream>(&self, s: S, outer: bool) -> Result<TlsStream<S>> {
@@ -333,6 +343,9 @@ impl Client {
                     .header("Content-Type", "application/json");
                 if wait {
                     req = req.header("X-Raydeck-Wait", "1");
+                    if let Some(seq) = self.wake_seq.get() {
+                        req = req.header("X-Raydeck-Wake-Seq", seq);
+                    }
                 }
                 req.body(Full::new(data.clone()))
             };
@@ -351,8 +364,18 @@ impl Client {
                 r => r?,
             };
             let status = resp.status();
+            if path == "hello" && status == 400 {
+                return Err(HelloTooLarge.into());
+            }
             let conflict = path == "hello" && status == 409;
             ensure!(status == expected || conflict, "{path}: {status}");
+            if get && path == "config" {
+                self.wake_seq.set(
+                    resp.headers()
+                        .get("X-Raydeck-Wake-Seq")
+                        .and_then(|v| v.to_str().ok()?.parse().ok()),
+                );
+            }
             let ports = resp
                 .headers()
                 .get("Raydeck-Port-Errors")
@@ -360,7 +383,8 @@ impl Client {
             let limit = if path == "core/jobs" {
                 64 << 10
             } else if get {
-                2 << 20
+                // One release plus up to 128 source lists and takeover requests.
+                6 << 20
             } else if matches!(path, "renew" | "enroll") {
                 8192
             } else {
@@ -443,6 +467,7 @@ pub async fn enroll() -> Result<()> {
         key,
         identity,
         idle: Default::default(),
+        wake_seq: Default::default(),
     };
     let (cert, _) = c
         .issue(
@@ -485,6 +510,7 @@ async fn retry_stale_sender() -> Result<()> {
         key,
         ca,
         idle: RefCell::new(vec![sender]),
+        wake_seq: Default::default(),
     };
     let server = async {
         let mut buf = [0; 1024];
@@ -503,6 +529,43 @@ async fn retry_stale_sender() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     };
     tokio::try_join!(client.post("usage", b"{}".to_vec(), 204), server)?;
+    client.idle.borrow_mut().clear();
+    let (io, mut peer) = tokio::io::duplex(4096);
+    let (mut sender, conn) = http1::handshake(TokioIo::new(io)).await?;
+    tokio::spawn(conn);
+    sender.ready().await?;
+    client.idle.borrow_mut().push(sender);
+    let server = async {
+        let mut buf = [0; 1024];
+        for echo in [true, false] {
+            let n = peer.read(&mut buf).await?;
+            assert!(buf[..n].starts_with(b"GET /v1/config "));
+            let header = if echo {
+                "X-Raydeck-Wake-Seq: 42\r\n"
+            } else {
+                ""
+            };
+            peer.write_all(
+                format!("HTTP/1.1 200 OK\r\n{header}Content-Length: 2\r\n\r\n{{}}").as_bytes(),
+            )
+            .await?;
+            let n = peer.read(&mut buf).await?;
+            assert!(buf[..n].starts_with(b"POST /v1/policies "));
+            let request = std::str::from_utf8(&buf[..n])?.to_ascii_lowercase();
+            assert_eq!(request.contains("x-raydeck-wake-seq: 42"), echo);
+            peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]")
+                .await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let agent = async {
+        for _ in 0..2 {
+            client.config().await?;
+            client.post("policies", b"{}".to_vec(), 200).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::try_join!(agent, server)?;
     Ok(())
 }
 

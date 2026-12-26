@@ -12,7 +12,19 @@ import (
 	"raydeck/internal/protocol"
 )
 
+type NodeNetwork struct {
+	PublicIPs                json.RawMessage `json:"publicIps"`
+	LocalIPs                 json.RawMessage `json:"localIps"`
+	ExitCapable              bool            `json:"exitCapable"`
+	FirewallWhitelistCapable bool            `json:"firewallWhitelistCapable"`
+}
+
+const NodeNetworkSQL = `CAST(coalesce((SELECT public_ips_json FROM node_ips WHERE node_id=nodes.id),'[]') AS BLOB),
+ CAST(coalesce((SELECT local_ips_json FROM node_ips WHERE node_id=nodes.id),'[]') AS BLOB),
+ EXISTS(SELECT 1 FROM exit_publishers WHERE node=nodes.id),EXISTS(SELECT 1 FROM firewall_whitelist_publishers WHERE node=nodes.id)`
+
 type nodeDetail struct {
+	NodeNetwork
 	Firewall firewallView `json:"firewall"`
 	AgentStatus
 	ID             string                 `json:"id"`
@@ -70,15 +82,18 @@ type nodeDetailOutbound struct {
 }
 
 type nodeDetailHostedExit struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	Tag             string   `json:"tag"`
-	Protocol        string   `json:"protocol"`
-	ListenPort      int      `json:"listenPort"`
-	Address         string   `json:"address"`
-	IPStrategy      string   `json:"ipStrategy"`
-	Enabled         bool     `json:"enabled"`
-	DeployedEdgeIDs []string `json:"deployedEdgeIds"`
+	exitNetwork
+	EffectiveWhitelistIPs []string `json:"effectiveWhitelistIps"`
+	SyncState             string   `json:"syncState"`
+	ID                    string   `json:"id"`
+	Name                  string   `json:"name"`
+	Tag                   string   `json:"tag"`
+	Protocol              string   `json:"protocol"`
+	ListenPort            int      `json:"listenPort"`
+	Address               string   `json:"address"`
+	IPStrategy            string   `json:"ipStrategy"`
+	Enabled               bool     `json:"enabled"`
+	DeployedEdgeIDs       []string `json:"deployedEdgeIds"`
 }
 
 type nodeDetailRouting struct {
@@ -127,9 +142,9 @@ func (s Service) nodeDetail(w http.ResponseWriter, r *http.Request) {
 func (d *nodeDetail) load(ctx context.Context, tx *sql.Tx, id string, now time.Time) error {
 	err := tx.QueryRowContext(ctx, `SELECT nodes.id,nodes.major,nodes.minor,nodes.last_seen,coalesce(m.ready,0),
  EXISTS(SELECT 1 FROM publishers WHERE node=nodes.id),EXISTS(SELECT 1 FROM core_publishers WHERE node=nodes.id),
- coalesce(meta.region,''),coalesce(meta.region_manual,0),coalesce(meta.role,'edge'),coalesce(c.cn,''),`+AgentStatusSQL+`,`+FirewallSQL+`,coalesce(f.reported_at,0),coalesce(f.error,''),CAST(coalesce(json_extract(f.payload_json,'$.managedPorts'),'[]') AS BLOB)
+ coalesce(meta.region,''),coalesce(meta.region_manual,0),coalesce(meta.role,'edge'),coalesce(c.cn,''),`+AgentStatusSQL+`,`+FirewallSQL+`,`+NodeNetworkSQL+`,CAST(coalesce(json_extract(f.payload_json,'$.whitelistedPorts'),'[]') AS BLOB),coalesce(f.reported_at,0),coalesce(f.error,''),CAST(coalesce(json_extract(f.payload_json,'$.managedPorts'),'[]') AS BLOB)
  FROM nodes LEFT JOIN node_firewall_status f ON f.node_id=nodes.id LEFT JOIN node_agent_updates u ON u.node_id=nodes.id LEFT JOIN managed_nodes m ON m.node_id=nodes.id LEFT JOIN node_meta meta ON meta.node_id=nodes.id
- LEFT JOIN node_certificates c ON c.node_id=nodes.id WHERE nodes.id=?`, id).Scan(&d.ID, &d.Major, &d.Minor, &d.LastSeen, &d.Managed, &d.Publisher, &d.CoreCapable, &d.Region, &d.RegionManual, &d.Role, &d.CertificateID, &d.TelemetryCapable, &d.AgentUpdateCapable, &d.AgentVersion, &d.AgentUpdateState, &d.AgentUpdateTarget, &d.AgentUpdateError, &d.AgentUpdateAt, &d.Firewall.Capable, &d.Firewall.State, &d.Firewall.Conflicts, &d.Firewall.ReportedAt, &d.Firewall.Error, &d.Firewall.ManagedPorts)
+ LEFT JOIN node_certificates c ON c.node_id=nodes.id WHERE nodes.id=?`, id).Scan(&d.ID, &d.Major, &d.Minor, &d.LastSeen, &d.Managed, &d.Publisher, &d.CoreCapable, &d.Region, &d.RegionManual, &d.Role, &d.CertificateID, &d.TelemetryCapable, &d.AgentUpdateCapable, &d.AgentVersion, &d.AgentUpdateState, &d.AgentUpdateTarget, &d.AgentUpdateError, &d.AgentUpdateAt, &d.Firewall.Capable, &d.Firewall.State, &d.Firewall.Conflicts, &d.PublicIPs, &d.LocalIPs, &d.ExitCapable, &d.FirewallWhitelistCapable, &d.Firewall.WhitelistedPorts, &d.Firewall.ReportedAt, &d.Firewall.Error, &d.Firewall.ManagedPorts)
 	if err != nil {
 		return err
 	}
@@ -157,17 +172,34 @@ func (d *nodeDetail) load(ctx context.Context, tx *sql.Tx, id string, now time.T
 	if err = d.loadOutbounds(ctx, tx, v); err != nil {
 		return err
 	}
-	d.HostedExits, err = query(ctx, tx, `SELECT e.id,e.name,e.tag,e.protocol,e.listen_port,e.address,e.ip_strategy,e.enabled,
+	d.HostedExits, err = query(ctx, tx, `SELECT e.id,e.name,e.tag,e.protocol,e.listen_port,e.address,e.ip_strategy,e.enabled,e.listen_ip,e.outbound_ipv4,e.outbound_ipv6,e.whitelist_enabled,e.whitelist_mode,e.whitelist_extra_ips_json,
  (SELECT json_group_array(n.node_id ORDER BY n.node_id) FROM outbound_meta m JOIN outbound_nodes n USING(outbound_id) WHERE m.managed_exit_id=e.id)
  FROM managed_exits e WHERE e.node_id=? ORDER BY e.tag`, func(r *sql.Rows, e *nodeDetailHostedExit) error {
-		var edges string
-		if err := r.Scan(&e.ID, &e.Name, &e.Tag, &e.Protocol, &e.ListenPort, &e.Address, &e.IPStrategy, &e.Enabled, &edges); err != nil {
+		var edges, extra string
+		if err := r.Scan(&e.ID, &e.Name, &e.Tag, &e.Protocol, &e.ListenPort, &e.Address, &e.IPStrategy, &e.Enabled, &e.ListenIP, &e.OutboundIPv4, &e.OutboundIPv6, &e.WhitelistEnabled, &e.WhitelistMode, &extra, &edges); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(extra), &e.WhitelistExtraIPs); err != nil {
 			return err
 		}
 		return json.Unmarshal([]byte(edges), &e.DeployedEdgeIDs)
 	}, id)
 	if err != nil {
 		return err
+	}
+	if len(d.HostedExits) > 0 {
+		status, err := exitState(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		for i := range d.HostedExits {
+			e := &d.HostedExits[i]
+			e.SyncState = status.SyncState
+			e.EffectiveWhitelistIPs, err = computeExitWhitelist(ctx, tx, e.ID, e.exitNetwork)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	d.Inbounds, err = query(ctx, tx, `SELECT r.id,r.group_id,r.inbound_tag,coalesce(e.host,''),coalesce(e.port,0),
  coalesce(a.listen,''),coalesce(a.server_port,0),coalesce(e.transport,''),coalesce(e.client_flow,''),coalesce(e.sni,''),

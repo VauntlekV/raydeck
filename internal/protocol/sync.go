@@ -51,16 +51,18 @@ const Publisher = "config-v1"
 const ConfigPath = "/v1/config"
 
 type Release struct {
-	FirewallTakeovers     []FirewallTakeover `json:"firewallTakeovers,omitempty"`
-	SNIProbeRequested     bool               `json:"sniProbeRequested,omitempty"`
-	SNIProbeRequestedAt   int64              `json:"sniProbeRequestedAt,omitempty"`
-	CarrierTraceRequested bool               `json:"carrierTraceRequested,omitempty"`
-	Routing               *RoutingSync       `json:"routing,omitempty"`
-	ProbeRequested        bool               `json:"probeRequested,omitempty"`
-	RemoveInbound         string             `json:"removeInbound,omitempty"`
-	Inbound               *InboundEdit       `json:"inbound,omitempty"`
-	Version               int                `json:"version"`
-	Body                  string             `json:"body"`
+	ExitSync              *ExitSync            `json:"exitSync,omitempty"`
+	FirewallPolicies      []FirewallPortPolicy `json:"firewallPolicies,omitempty"`
+	FirewallTakeovers     []FirewallTakeover   `json:"firewallTakeovers,omitempty"`
+	SNIProbeRequested     bool                 `json:"sniProbeRequested,omitempty"`
+	SNIProbeRequestedAt   int64                `json:"sniProbeRequestedAt,omitempty"`
+	CarrierTraceRequested bool                 `json:"carrierTraceRequested,omitempty"`
+	Routing               *RoutingSync         `json:"routing,omitempty"`
+	ProbeRequested        bool                 `json:"probeRequested,omitempty"`
+	RemoveInbound         string               `json:"removeInbound,omitempty"`
+	Inbound               *InboundEdit         `json:"inbound,omitempty"`
+	Version               int                  `json:"version"`
+	Body                  string               `json:"body"`
 }
 type ConfigResult struct {
 	PortError PortError `json:"portError,omitempty"`

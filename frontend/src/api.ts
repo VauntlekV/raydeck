@@ -1,5 +1,9 @@
 import type {
   AuditEvent,
+  BackupCreateResponse,
+  BackupListResponse,
+  BackupSettings,
+  BackupSettingsResponse,
   CarrierTraceTargets,
   CarrierTraceTargetsSettings,
   CoreJobView,
@@ -61,6 +65,8 @@ const errorMessages: Record<string, string> = {
     "当前主控运行非正式发布版本，无法下发 Agent 在线升级。",
   firewall_unsupported:
     "该服务器未启用 UFW 防火墙托管，请升级 Agent 或检查 RAYDECK_UFW_DISABLE 配置。",
+  exit_unsupported:
+    "该服务器 Agent 版本过旧或未启用配置发布，暂不支持落地配置同步，请先升级该节点 Agent。",
   sni_probe_unsupported:
     "该服务器 Agent 版本过旧，暂不支持 SNI 伪装域名自动筛选，请先升级该节点 Agent。",
   setup_expired: "设置已失效，请刷新后重新绑定",
@@ -79,6 +85,11 @@ const errorMessages: Record<string, string> = {
   route_publishing: "入站配置正在发布，请在发布完成后重试。",
   constraint: "记录已存在、仍被引用或关联对象不匹配",
   not_found: "记录不存在或当前没有有效周期",
+  backup_busy: "已有备份任务正在执行，请稍后再试",
+  backup_settings_corrupt:
+    "备份策略配置异常，请先核对并保存有效策略后再执行备份",
+  backup_unavailable:
+    "备份服务不可用，请检查本地备份目录权限或 systemd ReadWritePaths 配置",
 };
 
 export async function request<T = void>(
@@ -86,6 +97,7 @@ export async function request<T = void>(
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
+  timeoutMs = 10000,
 ): Promise<T> {
   const headers: Record<string, string> = { "X-Raydeck": "console" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -93,7 +105,7 @@ export async function request<T = void>(
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     redirect: "error",
   });
   if (res.status === 401) {
@@ -121,6 +133,16 @@ export async function request<T = void>(
     }
     if (path === "admin/nodes" && res.status === 409) {
       throw new ApiError("服务器名已存在，请检查服务器列表", res.status, code);
+    }
+    const invalidExitMatch = code.match(
+      /^invalid exit protocol or credential for "(.+)"$/,
+    );
+    if (invalidExitMatch) {
+      throw new ApiError(
+        `落地「${invalidExitMatch[1]}」的协议或凭据无效，请编辑补全后再同步`,
+        res.status,
+        code,
+      );
     }
     throw new ApiError(
       errorMessages[code] || "操作失败，请刷新后核对结果",
@@ -376,6 +398,14 @@ export function syncAllRouting() {
   );
 }
 
+export function syncNodeExits(nodeId: string) {
+  return request<{ version: number; hash: string }>(
+    "admin/nodes/" + encodeURIComponent(nodeId) + "/exits/sync",
+    "POST",
+    {},
+  );
+}
+
 export function probeNodeRouting(nodeId: string) {
   return request(
     "admin/nodes/" + encodeURIComponent(nodeId) + "/routing/probe",
@@ -478,9 +508,80 @@ export function savePublicOrigin(payload: {
   }>("admin/settings/public-origin", "PUT", payload);
 }
 
+export function loadBackups() {
+  return request<BackupListResponse>("admin/backups");
+}
+
+export function createBackup() {
+  return request<BackupCreateResponse>(
+    "admin/backups",
+    "POST",
+    undefined,
+    undefined,
+    60_000,
+  );
+}
+
+export function saveBackupSettings(settings: BackupSettings) {
+  return request<BackupSettingsResponse>(
+    "admin/backups/settings",
+    "PUT",
+    settings,
+  );
+}
+
+export function deleteBackup(name: string) {
+  return request("admin/backups/" + encodeURIComponent(name), "DELETE");
+}
+
+export async function downloadBackup(name: string) {
+  const res = await fetch(
+    "/api/admin/backups/" + encodeURIComponent(name) + "/download",
+    {
+      method: "GET",
+      headers: { "X-Raydeck": "console" },
+      signal: AbortSignal.timeout(60_000),
+      redirect: "error",
+    },
+  );
+  if (res.status === 401) {
+    throw new Unauthorized();
+  }
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    const code = String(errBody.error || "");
+    throw new ApiError(
+      errorMessages[code] || "下载备份失败，请刷新后重试",
+      res.status,
+      code,
+    );
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /* ========= Constants & Formatting Helpers (UTC+8) ========= */
 
 export const GiB = 1024 ** 3;
+
+export function isIPv6Address(value: string): boolean {
+  const s = value.trim();
+  return s.includes(":") && !s.startsWith("[");
+}
+
+export function formatHostPort(host: string, port: number): string {
+  const clean = host.trim();
+  if (!clean) return `:${port}`;
+  if (isIPv6Address(clean)) return `[${clean}]:${port}`;
+  return `${clean}:${port}`;
+}
 
 export function formatRevision(rev?: string): string {
   if (!rev) return "dev";
@@ -634,6 +735,7 @@ export const auditActionLabels: Record<string, string> = {
   template: "订阅模板",
   settings: "系统设置",
   "agent-update": "Agent 升级",
+  backup: "数据备份",
 };
 
 function flattenOutboundSettings(

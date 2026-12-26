@@ -22,12 +22,16 @@ func (s Service) extraRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /settings/public-origin", s.putOrigin)
 	mux.HandleFunc("GET /system", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		var backupDir string
+		if s.Backups != nil {
+			backupDir = s.Backups.dir
+		}
 		var owner string
 		var auto bool
 		err := s.DB.QueryRowContext(r.Context(), `SELECT coalesce((SELECT username FROM console_owner WHERE id=1),''),`+AgentAutoUpdateSQL).Scan(&owner, &auto)
 		o := s.origin()
 		result(w, map[string]any{"adminListen": s.AdminListen, "publicListen": s.PublicListen, "agentMode": s.AgentMode, "agentOrigin": s.AgentOrigin, "agentListen": s.AgentListen, "publicOriginSource": o.Source, "publicOriginEditable": o.Editable, "agentAutoUpdate": auto, "revision": s.Revision, "ownerUsername": owner, "publicOrigin": o.Origin,
-			"monitorConfigured": s.MonitorOrigin != "", "enrollmentEnabled": s.Invite != nil, "serverTime": s.Now().UnixMilli()}, err)
+			"backupDir": backupDir, "monitorConfigured": s.MonitorOrigin != "", "enrollmentEnabled": s.Invite != nil, "serverTime": s.Now().UnixMilli()}, err)
 	})
 	mux.HandleFunc("GET /links", func(w http.ResponseWriter, r *http.Request) {
 		origin := s.origin().Origin

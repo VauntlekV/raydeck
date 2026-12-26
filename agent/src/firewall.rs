@@ -1,4 +1,8 @@
 use crate::{Agent, now, ports};
+use std::net::IpAddr;
+mod policy;
+use policy::{Desired, Scope, Whitelisted};
+pub use policy::{PortPolicy, Work};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, io::ErrorKind, process::Stdio, time::Duration};
 use tokio::{process::Command, time::timeout};
@@ -42,22 +46,48 @@ struct Report {
     state: &'static str,
     error: &'static str,
     managed_ports: BTreeSet<Port>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    whitelisted_ports: Vec<Whitelisted>,
     conflicts: Vec<Conflict>,
     handled_takeover_ids: BTreeSet<String>,
 }
 
 trait Ufw {
+    fn host_ipv6(&self) -> bool {
+        false
+    }
     fn ipv6(&self) -> bool {
         true
     }
     async fn run(&mut self, args: &[&str]) -> Result<String>;
 }
-struct System<'a>(&'a tokio::sync::watch::Receiver<Option<Vec<Takeover>>>);
-impl Ufw for System<'_> {
-    fn ipv6(&self) -> bool {
-        !std::fs::read_to_string("/etc/default/ufw").is_ok_and(|s| {
-            s.lines().rev().find_map(|l| l.trim().strip_prefix("IPV6=")) == Some("no")
+fn ipv6_enabled(config: &str) -> bool {
+    config
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let (name, value) = line.split('#').next()?.split_once('=')?;
+            (name.trim() == "IPV6").then(|| {
+                value
+                    .trim()
+                    .trim_matches(['\'', '"'])
+                    .eq_ignore_ascii_case("yes")
+            })
         })
+        .unwrap_or(false)
+}
+struct System<'a>(&'a tokio::sync::watch::Receiver<Option<Work>>);
+impl Ufw for System<'_> {
+    fn host_ipv6(&self) -> bool {
+        match std::fs::read_to_string("/proc/net/if_inet6") {
+            Ok(data) => data
+                .lines()
+                .any(|l| l.split_whitespace().last() != Some("lo")),
+            Err(e) => e.kind() != ErrorKind::NotFound,
+        }
+    }
+    fn ipv6(&self) -> bool {
+        std::fs::read_to_string("/etc/default/ufw").is_ok_and(|s| ipv6_enabled(&s))
     }
     async fn run(&mut self, args: &[&str]) -> Result<String> {
         if self.0.has_changed().unwrap_or(true) {
@@ -123,6 +153,7 @@ fn words(line: &str) -> Option<Vec<String>> {
 
 #[derive(Debug, PartialEq, Clone)]
 struct Rule {
+    scope: Scope,
     port: u16,
     protocol: Option<String>,
     comment: String,
@@ -153,6 +184,7 @@ impl Rule {
             [log @ ("log" | "log-all"), rest @ ..] => (*log, rest),
             _ => ("", tail),
         };
+        let mut scope = Scope::default();
         let (number, proto) = match tail {
             [spec] => spec
                 .split_once('/')
@@ -162,12 +194,20 @@ impl Rule {
                     ["proto", p, rest @ ..] => (rest, Some(*p)),
                     _ => (tail, None),
                 };
-                let tail = tail.strip_prefix(&["from", "any"]).unwrap_or(tail);
-                match tail {
-                    ["to", "any", "port", n] => (*n, proto),
-                    ["to", "any", "port", n, "proto", p] if proto.is_none() => (*n, Some(*p)),
+                let (from, tail) = match tail {
+                    ["from", src, rest @ ..] => (*src, rest),
+                    _ => ("any", tail),
+                };
+                let (dest, num, proto) = match tail {
+                    ["to", dst, "port", n] => (*dst, *n, proto),
+                    ["to", dst, "port", n, "proto", p] if proto.is_none() => (*dst, *n, Some(*p)),
                     _ => return None,
+                };
+                scope = Scope::parse(from, dest)?;
+                if scope != Scope::default() && proto.is_none() {
+                    return None;
                 }
+                (num, proto)
             }
         };
         let port = number.parse::<u16>().ok()?;
@@ -176,11 +216,25 @@ impl Rule {
         }
         Some(Self {
             port,
+            scope,
             protocol: proto.map(str::to_owned),
             comment,
             action: action.into(),
             log: log.into(),
         })
+    }
+    fn matches_numbered(&self, v6: bool, body: &str, comment: &str) -> bool {
+        let action = format!(" {} IN ", self.action.to_uppercase());
+        let log = if self.log.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", self.log)
+        };
+        comment == self.comment
+            && body
+                .strip_suffix(&log)
+                .and_then(|s| s.split_once(&action))
+                .is_some_and(|(a, b)| self.scope.numbered(&self.spec(), v6, a, b))
     }
     fn covers(&self, p: &Port) -> bool {
         self.port == p.port && self.protocol.as_ref().is_none_or(|net| net == &p.protocol)
@@ -192,6 +246,23 @@ impl Rule {
         )
     }
     fn summary(&self) -> String {
+        if self.scope != Scope::default() {
+            return format!(
+                "{}{} {}",
+                self.action,
+                if self.log.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", self.log)
+                },
+                self.scope
+                    .args(&Port {
+                        port: self.port,
+                        protocol: self.protocol.clone().unwrap_or_default()
+                    })
+                    .join(" ")
+            );
+        }
         if self.log.is_empty() {
             format!("{} {}", self.action, self.spec())
         } else {
@@ -229,24 +300,45 @@ fn touches(line: &str, p: &Port) -> bool {
     {
         return false;
     }
-    body.split_whitespace().any(|token| {
-        if token == "(v6)" {
-            return false;
+    let (target, permit) = if body.starts_with("ufw ") {
+        let permit = matches!(body.split_whitespace().nth(1), Some("allow" | "limit"));
+        // A source port does not constrain the destination.
+        let target = body
+            .split_once(" to ")
+            .map_or_else(|| body.split(" from ").next().unwrap_or(body), |(_, to)| to);
+        (target, permit)
+    } else if let Some((to, _)) = body
+        .split_once(" ALLOW IN")
+        .or_else(|| body.split_once(" LIMIT IN"))
+    {
+        (to, true)
+    } else {
+        (body, false)
+    };
+    let mut explicit = false;
+    let mut tokens = target.split_whitespace();
+    while let Some(token) = tokens.next() {
+        if token == "on" {
+            tokens.next();
+            continue;
         }
         let (spec, net) = token.split_once('/').unwrap_or((token, ""));
-        if matches!(net, "tcp" | "udp") && net != p.protocol {
-            return false;
+        if spec.parse::<IpAddr>().is_ok() {
+            continue;
         }
-        spec.split(',').any(|n| {
-            if let Some((a, b)) = n.split_once(':')
-                && let (Ok(lo), Ok(hi)) = (a.parse::<u16>(), b.parse::<u16>())
-            {
-                return (lo..=hi).contains(&p.port);
+        for n in spec.split(',') {
+            let (a, b) = n.split_once(':').unwrap_or((n, n));
+            if let (Ok(lo), Ok(hi)) = (a.parse::<u16>(), b.parse::<u16>()) {
+                explicit = true;
+                if (lo..=hi).contains(&p.port)
+                    && (!matches!(net, "tcp" | "udp") || net == p.protocol)
+                {
+                    return true;
+                }
             }
-            n.split(|c: char| !c.is_ascii_digit())
-                .any(|s| s.parse::<u16>() == Ok(p.port))
-        })
-    }) || body.starts_with("Anywhere")
+        }
+    }
+    permit && !explicit
 }
 
 impl Snapshot {
@@ -287,7 +379,12 @@ impl Snapshot {
                 return Err("unexpected rule order");
             }
             let (body, comment) = raw.split_once(" # ").unwrap_or((raw, ""));
-            let v6 = body.contains("(v6)");
+            let v6 = body.contains("(v6)")
+                || body.split_whitespace().any(|s| {
+                    s.split('/')
+                        .next()
+                        .is_some_and(|a| a.parse::<std::net::Ipv6Addr>().is_ok())
+                });
             let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
             snapshot.numbered.push((id, v6, body, comment.into()));
         }
@@ -300,6 +397,10 @@ impl Snapshot {
         }
         let rules: Vec<_> = self.rules.iter().filter(|r| r.covers(p)).collect();
         for v6 in [false, true] {
+            let mut expected: Vec<_> = rules
+                .iter()
+                .filter(|r| r.scope.family().is_none_or(|f| f == v6))
+                .collect();
             let actual: Vec<_> = self
                 .numbered
                 .iter()
@@ -308,27 +409,20 @@ impl Snapshot {
             if v6 && !self.ipv6 && actual.is_empty() {
                 continue;
             }
-            if actual.len() != rules.len()
-                || actual.iter().zip(&rules).any(|((_, _, body, comment), r)| {
-                    let suffix = if v6 { " (v6)" } else { "" };
-                    let log = if r.log.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({})", r.log)
-                    };
-                    *body
-                        != format!(
-                            "{}{} {} IN Anywhere{}{}",
-                            r.spec(),
-                            suffix,
-                            r.action.to_uppercase(),
-                            suffix,
-                            log
-                        )
-                        || *comment != r.comment
-                })
-            {
+            if actual.len() != expected.len() {
                 return Err("inconsistent UFW rules or address families");
+            }
+            // show added merges dual-chain commands and may reorder scoped IPv6 rows.
+            let scoped = expected.iter().any(|r| r.scope != Scope::default());
+            for (_, _, body, comment) in actual {
+                let i = expected
+                    .iter()
+                    .position(|r| r.matches_numbered(v6, body, comment))
+                    .ok_or("inconsistent UFW rules or address families")?;
+                if !scoped && i != 0 {
+                    return Err("inconsistent UFW rule order");
+                }
+                expected.remove(i);
             }
         }
         Ok(rules)
@@ -386,58 +480,91 @@ fn safe_text(s: &str) -> bool {
     s.chars().count() <= 128 && !s.chars().any(char::is_control)
 }
 
+async fn delete_numbered(ufw: &mut impl Ufw, expected: &Snapshot, ids: Vec<usize>) -> Result<()> {
+    for id in ids.into_iter().rev() {
+        let live = scan(ufw).await?;
+        let row = expected.numbered.get(id - 1).ok_or("rule number missing")?;
+        if live.numbered.get(id - 1) != Some(row) {
+            return Err("rule changed during takeover");
+        }
+        ufw.run(&["--force", "delete", &id.to_string()]).await?;
+    }
+    Ok(())
+}
+
 async fn split(
     ufw: &mut impl Ufw,
     old: &Rule,
-    desired: &BTreeSet<Port>,
+    desired: &Desired,
     requests: &[Takeover],
 ) -> Result<()> {
-    if !old.plain_allow() || old.comment == OWNER {
+    if !old.plain_allow() || old.comment == OWNER || old.scope != Scope::default() {
         return Err("unsafe dual-protocol rule");
     }
     let pair = ["tcp", "udp"].map(|net| Port {
         port: old.port,
         protocol: net.into(),
     });
-    let check = |s: &Snapshot, p: &Port| -> Result<Option<Rule>> {
-        let rows = s.rows(p)?;
-        if !rows.contains(&old) || rows.len() > 2 || rows.iter().any(|r| !r.plain_allow()) {
+    let managed = |p: &Port| desired.ports.contains(p) && approved(requests, p, old).is_some();
+    let check = |s: &Snapshot, p: &Port| -> Result<Vec<Rule>> {
+        let mut rows = s.rows(p)?;
+        if !rows.contains(&old) || rows.iter().any(|r| !r.plain_allow()) {
             return Err("unsafe dual-protocol rule order");
         }
-        Ok(rows.into_iter().find(|r| r.protocol.is_some()).cloned())
+        rows.retain(|r| *r != old);
+        if managed(p) {
+            if rows.iter().any(|r| r.managed().is_none()) {
+                return Err("additional external rule");
+            }
+        } else if rows.len() > 1 || rows.iter().any(|r| r.scope != Scope::default()) {
+            return Err("unsafe dual-protocol rule order");
+        }
+        Ok(rows.into_iter().cloned().collect())
     };
     let initial = scan(ufw).await?;
     let mut replacements = vec![];
     for p in &pair {
         let current = check(&initial, p)?;
-        let manage = desired.contains(p) && approved(requests, p, old).is_some();
-        if manage && current.as_ref().is_some_and(|r| r.managed().is_none()) {
-            return Err("additional external rule");
-        }
-        let comment = if manage {
-            OWNER
-        } else if let Some(r) = &current
-            && (r.managed().is_none() || desired.contains(p))
-        {
-            &r.comment
+        let expected = if managed(p) {
+            desired.rules[p]
+                .iter()
+                .cloned()
+                .map(|scope| (scope, OWNER.to_owned()))
+                .collect::<Vec<_>>()
         } else {
-            &old.comment
+            let comment = current
+                .first()
+                .filter(|r| r.managed().is_none() || desired.ports.contains(p))
+                .unwrap_or(old)
+                .comment
+                .clone();
+            vec![(Scope::default(), comment)]
         };
-        replacements.push((p, current.clone(), comment.to_owned()));
+        replacements.push((p, current, expected));
     }
-    for (p, previous, comment) in &replacements {
-        if previous.as_ref().is_some_and(|r| r.comment == *comment) {
+    let present = |rows: &[Rule], (scope, comment): &(Scope, String)| {
+        rows.iter()
+            .any(|r| r.scope == *scope && r.comment == *comment)
+    };
+    for (p, previous, expected) in &replacements {
+        if expected.iter().all(|item| present(previous, item)) {
             continue;
         }
-        let live = scan(ufw).await?;
-        if check(&live, p)? != *previous {
+        if check(&scan(ufw).await?, p)? != *previous {
             return Err("rule changed during takeover");
         }
-        allow(ufw, p, comment).await?;
+        for (scope, comment) in expected.iter().filter(|item| !present(previous, item)) {
+            if scope == &Scope::default() {
+                allow(ufw, p, comment).await?
+            } else {
+                scoped_allow(ufw, p, scope).await?
+            }
+        }
     }
     let live = scan(ufw).await?;
-    for (p, _, comment) in &replacements {
-        if !check(&live, p)?.is_some_and(|r| r.comment == *comment) {
+    for (p, _, expected) in &replacements {
+        let rows = check(&live, p)?;
+        if !expected.iter().all(|item| present(&rows, item)) {
             return Err("replacement rule missing");
         }
     }
@@ -457,9 +584,7 @@ async fn split(
         if ids.len() != if live.ipv6 { 2 } else { 1 } {
             return Err("ambiguous rule numbers");
         }
-        for id in ids.into_iter().rev() {
-            ufw.run(&["--force", "delete", &id.to_string()]).await?;
-        }
+        delete_numbered(ufw, &live, ids).await?;
     } else {
         ufw.run(&[
             "--force",
@@ -474,69 +599,136 @@ async fn split(
     Ok(())
 }
 
+async fn scoped_allow(ufw: &mut impl Ufw, p: &Port, scope: &Scope) -> Result<()> {
+    let spec = scope.args(p);
+    let mut args = vec!["allow"];
+    args.extend(spec.iter().map(String::as_str));
+    args.extend(["comment", OWNER]);
+    ufw.run(&args).await?;
+    Ok(())
+}
+
+async fn remove_rule(ufw: &mut impl Ufw, live: &Snapshot, p: &Port, rule: &Rule) -> Result<()> {
+    if rule.managed().is_some() {
+        let spec = rule.scope.args(p);
+        let mut args = vec!["--force", "delete", "allow"];
+        args.extend(spec.iter().map(String::as_str));
+        args.extend(["comment", OWNER]);
+        ufw.run(&args).await?;
+    } else {
+        // Delete only the freshly verified, explicitly approved external rows.
+        let mut ids = vec![];
+        for v6 in [false, true] {
+            if rule.scope.family().is_some_and(|f| f != v6) || v6 && !live.ipv6 {
+                continue;
+            }
+            let id = live
+                .numbered
+                .iter()
+                .find(|(_, family, body, comment)| {
+                    *family == v6 && rule.matches_numbered(v6, body, comment)
+                })
+                .ok_or("rule number missing")?
+                .0;
+            ids.push(id);
+        }
+        ids.sort_unstable();
+        delete_numbered(ufw, live, ids).await?;
+    }
+    Ok(())
+}
+
 async fn apply(
     ufw: &mut impl Ufw,
     initial: &Snapshot,
-    desired: &BTreeSet<Port>,
+    desired: &Desired,
     requests: &[Takeover],
 ) -> Result<()> {
-    let mut failure = None;
-    for p in desired {
+    let mut cleanup = vec![];
+    let mut split_ports = BTreeSet::new();
+    for (p, wanted) in &desired.rules {
         let Ok(before) = initial.rows(p) else {
             continue;
         };
-        if !before.is_empty()
-            && !before
-                .iter()
-                .any(|r| r.managed().is_none() && approved(requests, p, r).is_some())
-        {
-            continue;
-        }
-        let live = scan(ufw).await?;
-        let Ok(rows) = live.rows(p) else { continue };
-        if rows != before {
-            continue;
-        }
-        let external: Vec<_> = rows
+        let external: Vec<_> = before
             .iter()
-            .filter(|r| r.managed().is_none())
             .copied()
+            .filter(|r| r.managed().is_none())
             .collect();
-        match external.as_slice() {
-            [] if rows.is_empty() => allow(ufw, p, OWNER).await?,
-            [r] if approved(requests, p, r).is_some() && safe_text(&r.comment) => {
-                if r.protocol.is_none() {
-                    if let Err(e) = split(ufw, r, desired, requests).await {
-                        failure = Some(e);
-                    }
-                } else if rows.len() == 1 {
-                    allow(ufw, p, OWNER).await?;
-                }
+        let takeover = match external.as_slice() {
+            [] => None,
+            [r] if approved(requests, p, r).is_some() && safe_text(&r.comment) => Some(*r),
+            _ => continue,
+        };
+        if let Some(old) = takeover
+            && old.protocol.is_none()
+        {
+            if !split_ports.insert(p.port) {
+                continue;
             }
-            _ => {}
+            if scan(ufw).await?.rows(p)? != before {
+                return Err("rule changed during takeover");
+            }
+            split(ufw, old, desired, requests).await?;
+            continue;
+        }
+        let missing: Vec<_> = wanted
+            .iter()
+            .filter(|scope| {
+                !before
+                    .iter()
+                    .any(|r| r.managed().is_some() && r.scope == **scope)
+            })
+            .collect();
+        if !missing.is_empty() {
+            let live = scan(ufw).await?;
+            if live.rows(p)? != before {
+                return Err("rule changed during reconciliation");
+            }
+            for scope in missing {
+                scoped_allow(ufw, p, scope).await?;
+            }
+        }
+        if let Some(old) = takeover
+            && !wanted.contains(&old.scope)
+        {
+            cleanup.push((p.clone(), old))
         }
     }
-    for p in initial
-        .rules
-        .iter()
-        .filter_map(Rule::managed)
-        .filter(|p| !desired.contains(p))
-    {
+    for old in &initial.rules {
+        if let Some(p) = old.managed()
+            && !desired
+                .rules
+                .get(&p)
+                .is_some_and(|w| w.contains(&old.scope))
+        {
+            cleanup.push((p, old));
+        }
+    }
+    for (p, old) in cleanup {
         let live = scan(ufw).await?;
-        match live.rows(&p) {
-            Ok(rows) if matches!(rows.as_slice(),[r] if r.managed().is_some()) => {
-                ufw.run(&["--force", "delete", "allow", &p.spec(), "comment", OWNER])
-                    .await?;
-            }
-            _ => failure = Some("ownership changed or ambiguous during cleanup"),
+        let rows = live.rows(&p)?;
+        if rows.iter().filter(|r| ***r == *old).count() != 1
+            || rows.iter().any(|r| r.managed().is_none() && **r != *old)
+        {
+            return Err("ownership changed or ambiguous during cleanup");
         }
+        if let Some(wanted) = desired.rules.get(&p)
+            && !wanted.iter().all(|scope| {
+                rows.iter()
+                    .any(|r| r.managed().is_some() && r.scope == *scope)
+            })
+        {
+            return Err("replacement rule missing");
+        }
+        remove_rule(ufw, &live, &p, old).await?;
     }
-    failure.map_or(Ok(()), Err)
+    Ok(())
 }
 
-fn describe(snapshot: &Snapshot, desired: &BTreeSet<Port>, report: &mut Report) -> Result<()> {
+fn describe(snapshot: &Snapshot, desired: Desired, report: &mut Report) -> Result<()> {
     let mut failure = None;
-    let mut inspect = desired.clone();
+    let mut inspect = desired.ports.clone();
     inspect.extend(snapshot.rules.iter().filter_map(Rule::managed));
     for p in inspect {
         let rows = match snapshot.rows(&p) {
@@ -556,7 +748,7 @@ fn describe(snapshot: &Snapshot, desired: &BTreeSet<Port>, report: &mut Report) 
         }
         let external: Vec<_> = rows.iter().filter(|r| r.managed().is_none()).collect();
         if let Some(r) = external.first() {
-            let known = external.len() == 1 && safe_text(&r.comment);
+            let known = external.len() == 1 && safe_text(&r.comment) && safe_text(&r.summary());
             if !known {
                 failure = Some("ambiguous or unrepresentable UFW rules")
             }
@@ -573,21 +765,53 @@ fn describe(snapshot: &Snapshot, desired: &BTreeSet<Port>, report: &mut Report) 
                 },
                 port: p,
             });
-        } else if rows.is_empty() || !desired.contains(&p) {
+        } else if !desired.rules.get(&p).is_some_and(|wanted| {
+            rows.len() == wanted.len()
+                && wanted
+                    .iter()
+                    .all(|scope| rows.iter().any(|r| r.scope == *scope))
+        }) {
             failure = Some("unexpected managed rule state")
+        } else {
+            report.managed_ports.insert(p);
         }
+    }
+    if failure.is_none() {
+        report.whitelisted_ports = desired
+            .restricted
+            .into_iter()
+            .filter(|w| !report.conflicts.iter().any(|c| c.port == w.port))
+            .collect();
     }
     failure.map_or(Ok(()), Err)
 }
 
+async fn coverage(ufw: &mut impl Ufw, desired: &Desired) -> Result<()> {
+    if desired.restricted.is_empty() {
+        return Ok(());
+    }
+    let verbose = ufw.run(&["status", "verbose"]).await?;
+    let incoming = verbose
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Default:"))
+        .and_then(|s| s.split(',').next())
+        .map(str::trim);
+    if !matches!(incoming, Some("deny (incoming)" | "reject (incoming)")) {
+        return Err("ufw default incoming policy must be deny or reject");
+    }
+    if !ufw.ipv6() && (desired.requires_ipv6 || desired.wildcard && ufw.host_ipv6()) {
+        return Err("ufw ipv6 disabled for restricted listener");
+    }
+    Ok(())
+}
 async fn reconcile(
     ufw: &mut impl Ufw,
-    desired: &BTreeSet<Port>,
+    desired: Desired,
     requests: &[Takeover],
     report: &mut Report,
 ) -> Result<()> {
     for a in requests {
-        if !desired.contains(&a.port) {
+        if !desired.ports.contains(&a.port) {
             report.handled_takeover_ids.insert(a.request_id.clone());
         }
     }
@@ -616,7 +840,13 @@ async fn reconcile(
             report.handled_takeover_ids.insert(a.request_id.clone());
         }
     }
-    let result = apply(ufw, &initial, desired, requests).await;
+    if let Err(e) = coverage(ufw, &desired).await {
+        report.whitelisted_ports.clear();
+        report.state = "error";
+        report.error = e;
+        return Err(e);
+    }
+    let result = apply(ufw, &initial, &desired, requests).await;
     let live = scan(ufw).await?;
     let verified = describe(&live, desired, report);
     for a in requests {
@@ -633,14 +863,18 @@ async fn reconcile(
 
 use tokio::sync::watch;
 
-pub struct Trigger(watch::Sender<Option<Vec<Takeover>>>);
+pub struct Trigger(watch::Sender<Option<Work>>);
 impl Default for Trigger {
     fn default() -> Self {
         Self(watch::channel(None).0)
     }
 }
 impl Trigger {
-    pub fn set(&self, requests: Option<Vec<Takeover>>) {
+    pub fn pause(&self) -> Option<Work> {
+        self.0.send_replace(None)
+    }
+
+    pub fn set(&self, requests: Option<Work>) {
         self.0.send_replace(requests);
     }
 }
@@ -668,14 +902,38 @@ impl Journal {
     }
 }
 
+fn cache_ttl(state: &str) -> Duration {
+    Duration::from_secs(if state == "active" { 300 } else { 60 })
+}
+type LastSync = (
+    BTreeSet<ports::ExternalEndpoint>,
+    Work,
+    tokio::time::Instant,
+);
+fn unchanged(
+    last: &Option<LastSync>,
+    endpoints: &Option<BTreeSet<ports::ExternalEndpoint>>,
+    work: &Work,
+) -> bool {
+    let (Some((old, prior, expires)), Some(next)) = (last, endpoints) else {
+        return false;
+    };
+    tokio::time::Instant::now() < *expires
+        && old == next
+        && prior.policies == work.policies
+        && (work.takeovers.is_empty() || work.takeovers == prior.takeovers)
+}
+
 impl Agent {
     pub async fn firewall_loop(&self) {
         let mut rx = self.firewall.0.subscribe();
         let path = std::path::Path::new("local/firewall.json");
         let mut journal = None;
+        let mut last = None;
         loop {
             let work = rx.borrow_and_update().clone();
-            let Some(requests) = work else {
+            let Some(work) = work else {
+                last = None;
                 if rx.changed().await.is_err() {
                     return;
                 }
@@ -685,12 +943,16 @@ impl Agent {
                 journal = Journal::load(path).ok();
             }
             let success = if let Some(journal) = &mut journal {
-                self.firewall_round(&rx, &requests, journal, path).await
+                self.firewall_round(&rx, work, journal, path, &mut last)
+                    .await
             } else {
                 false
             };
-            if success {
-                if rx.changed().await.is_err() {
+            if success && let Some((_, _, expires)) = &last {
+                if matches!(
+                    tokio::time::timeout_at(*expires, rx.changed()).await,
+                    Ok(Err(_))
+                ) {
                     return;
                 }
             } else {
@@ -701,12 +963,14 @@ impl Agent {
 
     async fn firewall_round(
         &self,
-        rx: &watch::Receiver<Option<Vec<Takeover>>>,
-        requests: &[Takeover],
+        rx: &watch::Receiver<Option<Work>>,
+        work: Work,
         journal: &mut Journal,
         path: &std::path::Path,
+        last: &mut Option<LastSync>,
     ) -> bool {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let requests = &work.takeovers;
         let mut report = Report::default();
         if !requests.is_empty() {
             journal
@@ -721,15 +985,23 @@ impl Agent {
             .collect();
         let desired = std::fs::read(self.dir.join("config.json"))
             .ok()
-            .and_then(|b| ports::external(&b).ok());
-        let result = match desired {
-            Some(ports) => timeout(
+            .and_then(|b| ports::external_endpoints(&b).ok());
+        if unchanged(last, &desired, &work) {
+            return true;
+        }
+        *last = None;
+        let result = match desired
+            .as_ref()
+            .ok_or("invalid inbound configuration")
+            .and_then(|e| Desired::build(e, &work.policies, System(rx).ipv6()))
+        {
+            Ok(ports) => timeout(
                 Duration::from_secs(25),
-                reconcile(&mut System(rx), &ports, &pending, &mut report),
+                reconcile(&mut System(rx), ports, &pending, &mut report),
             )
             .await
             .unwrap_or(Err("ufw reconciliation timeout")),
-            None => Err("invalid inbound configuration"),
+            Err(e) => Err(e),
         };
         if let Err(e) = result {
             report.state = "error";
@@ -744,18 +1016,31 @@ impl Agent {
         let mut data = serde_json::to_vec(&report).unwrap();
         if report.conflicts.len() > 128
             || report.managed_ports.len() > 128
-            || data.len() > 64 * 1024
+            || report.whitelisted_ports.len() > 128
+            || data.len() > 4 << 20
         {
             report.conflicts.clear();
             report.managed_ports.clear();
+            report.whitelisted_ports.clear();
             report.state = "error";
             report.error = "firewall report too large";
             data = serde_json::to_vec(&report).unwrap();
         }
-        matches!(
+        let success = matches!(
             tokio::time::timeout_at(deadline, self.client.post("firewall-status", data, 204)).await,
             Ok(Ok(_))
         ) && result.is_ok()
+            && report.state != "error";
+        if success {
+            *last = desired.map(|d| {
+                (
+                    d,
+                    work,
+                    tokio::time::Instant::now() + cache_ttl(report.state),
+                )
+            });
+        }
+        success
     }
 }
 
@@ -763,6 +1048,19 @@ impl Agent {
 mod tests {
     use super::*;
 
+    fn ordinary(want: bool) -> Desired {
+        let endpoints = if want {
+            BTreeSet::from([ports::ExternalEndpoint {
+                port: 443,
+                protocol: "tcp".into(),
+                listen_ip: None,
+                managed_exit: false,
+            }])
+        } else {
+            BTreeSet::new()
+        };
+        Desired::build(&endpoints, &[], true).unwrap()
+    }
     fn tcp() -> Port {
         Port {
             port: 443,
@@ -836,12 +1134,15 @@ mod tests {
     }
 
     struct Fake {
+        verbose: &'static str,
+        host_v6: bool,
         status: Result<&'static str>,
         chains: [Vec<Rule>; 2],
         writes: Vec<String>,
         scans: usize,
         change: Option<(usize, usize, Rule)>,
         fail_udp: bool,
+        ipv6: bool,
     }
     impl Fake {
         fn new(lines: &str) -> Self {
@@ -850,22 +1151,21 @@ mod tests {
                 .map(|s| Rule::parse(&format!("ufw {s}")).unwrap())
                 .collect();
             Self {
+                verbose: "Status: active\nDefault: deny (incoming), allow (outgoing)",
+                host_v6: false,
                 status: Ok("Status: active"),
                 chains: [rules.clone(), rules],
                 writes: vec![],
                 scans: 0,
                 change: None,
                 fail_udp: false,
+                ipv6: true,
             }
         }
         async fn sync(&mut self, want: bool, requests: &[Takeover]) -> (Result<()>, Report) {
-            let desired = if want {
-                BTreeSet::from([tcp()])
-            } else {
-                BTreeSet::new()
-            };
+            let desired = ordinary(want);
             let mut report = Report::default();
-            let result = reconcile(self, &desired, requests, &mut report).await;
+            let result = reconcile(self, desired, requests, &mut report).await;
             (result, report)
         }
         fn numbered(&self) -> String {
@@ -888,10 +1188,12 @@ mod tests {
                         format!(" # {}", r.comment)
                     };
                     lines.push(format!(
-                        "[{:2}] {}{v}    {} IN      Anywhere{v}{log}{comment}",
+                        "[{:2}] {}{}{v}    {} IN      {}{v}{log}{comment}",
                         lines.len() - 2,
+                        r.scope.to.map(|ip| format!("{ip} ")).unwrap_or_default(),
                         r.spec(),
-                        r.action.to_uppercase()
+                        r.action.to_uppercase(),
+                        r.scope.from.as_deref().unwrap_or("Anywhere")
                     ));
                 }
             }
@@ -899,9 +1201,16 @@ mod tests {
         }
     }
     impl Ufw for Fake {
+        fn host_ipv6(&self) -> bool {
+            self.host_v6
+        }
+        fn ipv6(&self) -> bool {
+            self.ipv6
+        }
         async fn run(&mut self, args: &[&str]) -> Result<String> {
             match args {
                 ["status"] => return self.status.map(str::to_owned),
+                ["status", "verbose"] => return Ok(self.verbose.into()),
                 ["status", "numbered"] => return Ok(self.numbered()),
                 ["show", "added"] => {
                     self.scans += 1;
@@ -922,16 +1231,28 @@ mod tests {
                 _ => self.writes.push(args.join(" ")),
             }
             match args {
-                ["allow", spec, rest @ ..] => {
+                ["allow", spec, ..] => {
                     if self.fail_udp && *spec == "443/udp" {
                         return Err("ufw command failed");
                     }
-                    let mut rule = Rule::parse(&format!("ufw allow {spec}")).unwrap();
-                    if let ["comment", c] = rest {
-                        rule.comment = (*c).into()
+                    let mut args = args;
+                    let mut comment = "";
+                    if let [head @ .., "comment", c] = args {
+                        args = head;
+                        comment = c;
                     }
-                    for chain in &mut self.chains {
-                        if let Some(old) = chain.iter_mut().find(|r| r.spec() == *spec) {
+                    let mut rule = Rule::parse(&format!("ufw {}", args.join(" "))).unwrap();
+                    rule.comment = comment.to_string();
+                    for (i, chain) in self.chains.iter_mut().enumerate() {
+                        if i == 1 && !self.ipv6
+                            || rule.scope.family().is_some_and(|v| v != (i == 1))
+                        {
+                            continue;
+                        }
+                        if let Some(old) = chain
+                            .iter_mut()
+                            .find(|r| r.spec() == rule.spec() && r.scope == rule.scope)
+                        {
                             *old = rule.clone()
                         } else {
                             chain.push(rule.clone())
@@ -947,10 +1268,17 @@ mod tests {
                         self.chains[1].remove(i - n);
                     }
                 }
+                ["--force", "delete", "allow", "proto", ..] => {
+                    let rule = Rule::parse(&format!("ufw {}", args[2..].join(" "))).unwrap();
+                    for chain in &mut self.chains {
+                        chain.retain(|r| r != &rule);
+                    }
+                }
                 ["--force", "delete", "allow", spec, rest @ ..] => {
                     for chain in &mut self.chains {
                         chain.retain(|r| {
                             !(r.spec() == *spec
+                                && r.scope == Scope::default()
                                 && r.plain_allow()
                                 && (rest.is_empty() || rest == ["comment", &r.comment]))
                         });
@@ -962,6 +1290,308 @@ mod tests {
         }
     }
 
+    fn restricted(listen: &str, sources: &[&str], ipv6: bool) -> Desired {
+        let endpoints = BTreeSet::from([ports::ExternalEndpoint {
+            port: 443,
+            protocol: "tcp".into(),
+            listen_ip: listen.parse().ok(),
+            managed_exit: true,
+        }]);
+        let p: PortPolicy = serde_json::from_value(
+            serde_json::json!({"port":443,"protocol":"tcp","restricted":true,"sources":sources}),
+        )
+        .unwrap();
+        Desired::build(&endpoints, &[p], ipv6).unwrap()
+    }
+    #[test]
+    fn exact_listener_and_cached_work() {
+        let endpoints = ports::external_endpoints(
+            br#"{"inbounds":[{"port":443,"listen":"1.1.1.1"},{"port":443,"listen":"1.1.1.2"}]}"#,
+        )
+        .unwrap();
+        let policies = serde_json::from_value(serde_json::json!([
+        {"port":443,"protocol":"tcp","restricted":true,"sources":["2.2.2.2","2600::2"]},
+        {"port":443,"protocol":"tcp","restricted":true,"listenIp":"1.1.1.1","sources":["3.3.3.3"]}
+        ]))
+        .unwrap();
+        let mut work = Work {
+            policies,
+            takeovers: vec![],
+        };
+        let d = Desired::build(&endpoints, &work.policies, true).unwrap();
+        let rules = &d.rules[&tcp()];
+        assert_eq!(rules.len(), 2);
+        assert!(rules.contains(&Scope::parse("3.3.3.3", "1.1.1.1").unwrap()));
+        assert!(rules.contains(&Scope::parse("2.2.2.2", "1.1.1.2").unwrap()));
+        let now = tokio::time::Instant::now();
+        for (state, ttl) in [("active", 300), ("absent", 60), ("inactive", 60)] {
+            assert_eq!(cache_ttl(state).as_secs(), ttl)
+        }
+        let expired = Some((endpoints.clone(), work.clone(), now));
+        assert!(!unchanged(&expired, &Some(endpoints.clone()), &work));
+        let last = Some((endpoints.clone(), work.clone(), now + cache_ttl("active")));
+        let next = Some(endpoints);
+        assert!(unchanged(&last, &next, &work));
+        assert!(!unchanged(&None, &next, &work));
+        assert!(!unchanged(&last, &Some(BTreeSet::new()), &work));
+        work.takeovers.push(request("allow 443", "external"));
+        assert!(!unchanged(&last, &next, &work));
+        work.takeovers.clear();
+        work.policies.clear();
+        assert!(!unchanged(&last, &next, &work));
+    }
+    #[test]
+    fn parse_families() {
+        let s=Snapshot::parse("ufw allow proto tcp from 2001:db8::1 to 2600::1 port 443 comment 'raydeck-managed'\nufw allow from 10.0.2.7/24 to any port 443 proto tcp comment 'raydeck-managed'",
+ "Status: active\n[ 1] 443/tcp ALLOW IN 10.0.2.0/24 # raydeck-managed\n[ 2] 2600::1 443/tcp ALLOW IN 2001:0db8::1 # raydeck-managed",true).unwrap();
+        assert_eq!(s.rows(&tcp()).unwrap().len(), 2);
+        for bad in ["::/0", "0.0.0.0/0", "::1", "fe80::1%eth0"] {
+            assert!(Scope::parse(bad, "any").is_none())
+        }
+    }
+    #[tokio::test]
+    async fn whitelist_changes() {
+        let mut f = Fake::new("allow 443/tcp comment 'raydeck-managed'");
+        for sources in [
+            vec!["1.2.3.4", "2600::1"],
+            vec!["5.6.7.8", "2600::2"],
+            vec![],
+        ] {
+            f.writes.clear();
+            let mut report = Report::default();
+            reconcile(&mut f, restricted("", &sources, true), &[], &mut report)
+                .await
+                .unwrap();
+            assert_eq!(report.whitelisted_ports.len(), 1);
+            assert_eq!(
+                serde_json::to_value(&report).unwrap()["whitelistedPorts"][0]["sources"],
+                serde_json::json!(sources)
+            );
+            assert!(report.managed_ports.contains(&tcp()));
+            assert_eq!(f.chains[0].len() + f.chains[1].len(), sources.len());
+            assert!(
+                f.writes[..sources.len()]
+                    .iter()
+                    .all(|s| s.starts_with("allow proto"))
+            );
+            assert!(
+                f.writes[sources.len()..]
+                    .iter()
+                    .all(|s| s.starts_with("--force delete"))
+            );
+        }
+        assert!(f.chains.iter().all(Vec::is_empty));
+        reconcile(
+            &mut f,
+            restricted("2600::8", &["1.1.1.1", "2600::1"], true),
+            &[],
+            &mut Report::default(),
+        )
+        .await
+        .unwrap();
+        assert!(f.chains[0].is_empty());
+        assert_eq!(f.chains[1][0].scope.to, Some("2600::8".parse().unwrap()));
+        f.writes.clear();
+        f.sync(true, &[]).await.0.unwrap();
+        assert_eq!(f.writes[0], "allow 443/tcp comment raydeck-managed");
+        assert!(f.writes[1].starts_with("--force delete"));
+        assert!(
+            f.chains
+                .iter()
+                .all(|c| c.len() == 1 && c[0].scope == Scope::default())
+        );
+    }
+    #[tokio::test]
+    async fn split_whitelist_takeover() {
+        let mut f = Fake::new("allow 443 comment 'shared'");
+        let mut report = Report::default();
+        reconcile(
+            &mut f,
+            restricted("", &["8.8.8.8", "2600::1"], true),
+            &[request("allow 443", "shared")],
+            &mut report,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.whitelisted_ports.len(), 1);
+        assert!(f.chains.iter().all(|chain| {
+            chain.len() == 2
+                && chain
+                    .iter()
+                    .any(|r| r.spec() == "443/udp" && r.comment == "shared")
+                && chain
+                    .iter()
+                    .any(|r| r.managed() == Some(tcp()) && r.scope.from.is_some())
+        }));
+        assert!(f.writes.last().unwrap().contains("delete"));
+    }
+    #[tokio::test]
+    async fn whitelist_takeover() {
+        let mut f = Fake::new("allow 443/tcp comment 'other'");
+        let mut report = Report::default();
+        reconcile(&mut f, restricted("", &["1.1.1.1"], true), &[], &mut report)
+            .await
+            .unwrap();
+        assert!(
+            f.writes.is_empty()
+                && report.whitelisted_ports.is_empty()
+                && report.conflicts.len() == 1
+        );
+        reconcile(
+            &mut f,
+            restricted("", &["1.1.1.1"], true),
+            &[request("allow 443/tcp", "other")],
+            &mut Report::default(),
+        )
+        .await
+        .unwrap();
+        assert!(f.writes[0].starts_with("allow proto tcp from 1.1.1.1"));
+        assert_eq!(f.chains[0].len(), 1);
+        assert!(f.chains[1].is_empty());
+        f.ipv6 = false;
+        let mut report = Report::default();
+        let result = reconcile(
+            &mut f,
+            restricted("", &["2600::1", "1.1.1.1"], false),
+            &[],
+            &mut report,
+        )
+        .await;
+        assert_eq!(result, Err("ufw ipv6 disabled for restricted listener"));
+        assert!(report.whitelisted_ports.is_empty());
+        assert_eq!(report.state, "error");
+    }
+    #[tokio::test]
+    async fn drift_between_numbered_deletes() {
+        for replacement in [
+            "ufw allow 22/tcp comment ssh",
+            "ufw allow 443/tcp comment changed",
+        ] {
+            let mut f = Fake::new("allow 443/tcp comment old");
+            let snapshot = scan(&mut f).await.unwrap();
+            f.change = Some((3, 0, Rule::parse(replacement).unwrap()));
+            assert_eq!(
+                delete_numbered(&mut f, &snapshot, vec![1, 2]).await,
+                Err("rule changed during takeover")
+            );
+            assert_eq!(f.writes, ["--force delete 2"]);
+            assert_eq!(f.chains[0][0], Rule::parse(replacement).unwrap());
+        }
+    }
+    #[test]
+    fn broad_inbound_permits_conflict() {
+        for line in [
+            "ufw allow from 0.0.0.0/0",
+            "ufw allow from 10.0.0.0/8 to any",
+            "ufw allow in on eth0",
+            "ufw allow in on 22",
+            "ufw allow to 10.0.0.1",
+            "ufw limit from 2001:db8::/64",
+            "ufw allow from any port 22 to any",
+            "10.0.0.1 ALLOW IN Anywhere",
+            "2001:db8::1 ALLOW IN Anywhere (v6)",
+            "Anywhere on eth0 ALLOW IN Anywhere",
+            "Anywhere (v6) LIMIT IN Anywhere (v6)",
+        ] {
+            let numbered = if line.starts_with("ufw ") {
+                String::new()
+            } else {
+                format!("\n[1] {line}")
+            };
+            let snapshot =
+                Snapshot::parse(line, &format!("Status: active{numbered}"), true).unwrap();
+            let mut report = Report::default();
+            assert!(
+                describe(&snapshot, restricted("", &[], true), &mut report).is_err(),
+                "{line}"
+            );
+            assert!(!report.conflicts.is_empty() && report.whitelisted_ports.is_empty());
+        }
+        for line in [
+            "22/tcp ALLOW IN Anywhere",
+            "10.0.0.1 22/tcp ALLOW IN Anywhere",
+            "22:80/tcp LIMIT IN Anywhere",
+            "ufw allow in on eth0 to any port 22",
+            "ufw allow out on eth0",
+            "ufw route allow from any",
+            "ufw deny from any",
+        ] {
+            assert!(!touches(line, &tcp()), "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn restricted_coverage() {
+        assert!(ipv6_enabled("IPV6=no\nIPV6=\"yes\" # enabled"));
+        assert!(!ipv6_enabled("IPV6=yes\nIPV6='no'"));
+        assert!(!ipv6_enabled(""));
+        let mut f = Fake::new("");
+        for verbose in [
+            "Status: active",
+            "Default: allow (incoming), deny (outgoing)",
+            "Default: deny (outgoing)",
+        ] {
+            f.verbose = verbose;
+            let mut report = Report::default();
+            let err = reconcile(&mut f, restricted("", &["1.1.1.1"], true), &[], &mut report)
+                .await
+                .unwrap_err();
+            assert!(f.writes.is_empty());
+            assert_eq!(err, "ufw default incoming policy must be deny or reject");
+            assert_eq!(report.state, "error");
+            assert!(report.whitelisted_ports.is_empty());
+        }
+        f.verbose = "Status: active\nDefault: reject (incoming), allow (outgoing)";
+        f.ipv6 = false;
+        for (host, listen, fail) in [
+            (false, "2600::1", true),
+            (true, "", true),
+            (false, "", false),
+            (true, "1.1.1.1", false),
+        ] {
+            f.host_v6 = host;
+            let mut report = Report::default();
+            let result = reconcile(&mut f, restricted(listen, &[], false), &[], &mut report).await;
+            assert_eq!(result.is_err(), fail);
+            assert_eq!(report.whitelisted_ports.is_empty(), fail);
+            if fail {
+                assert_eq!(report.error, "ufw ipv6 disabled for restricted listener")
+            }
+        }
+    }
+    #[tokio::test]
+    async fn orphan_exit_never_opens() {
+        let endpoints = ports::external_endpoints(
+            br#"{"inbounds":[{"tag":"raydeck-exit-in:old","port":443},{"tag":"edge","port":80}]}"#,
+        )
+        .unwrap();
+        let mut f = Fake::new("allow 443/tcp comment raydeck-managed");
+        for policies in [
+            serde_json::json!([]),
+            serde_json::json!([{"port":444,"protocol":"tcp","restricted":false}]),
+            serde_json::json!([{"port":443,"protocol":"tcp","listenIp":"1.2.3.4","restricted":false}]),
+            serde_json::json!([{"port":443,"protocol":"tcp","restricted":false}]),
+        ] {
+            let rules: Vec<PortPolicy> = serde_json::from_value(policies.clone()).unwrap();
+            let mut report = Report::default();
+            reconcile(
+                &mut f,
+                Desired::build(&endpoints, &rules, true).unwrap(),
+                &[],
+                &mut report,
+            )
+            .await
+            .unwrap();
+            let open = policies[0]["port"] == 443 && policies[0]["listenIp"].is_null();
+            assert_eq!(report.whitelisted_ports.is_empty(), open);
+            assert!(
+                f.chains
+                    .iter()
+                    .all(|c| c.iter().any(|r| r.port == 80)
+                        && c.iter().any(|r| r.port == 443) == open)
+            );
+        }
+    }
     #[tokio::test]
     async fn unavailable_and_inactive() {
         let mut f = Fake::new("");
@@ -1140,7 +1770,7 @@ mod tests {
         assert!(
             reconcile(
                 &mut Profile,
-                &BTreeSet::from([tcp()]),
+                ordinary(true),
                 &[request("unknown 443/tcp", "")],
                 &mut report
             )
@@ -1155,9 +1785,12 @@ mod tests {
     async fn latest_trigger_and_persistent_clock() {
         let t = Trigger::default();
         let mut rx = t.0.subscribe();
-        t.set(Some(vec![]));
-        t.set(Some(vec![request("allow 443", "")]));
-        assert_eq!(rx.borrow_and_update().as_ref().unwrap().len(), 1);
+        t.set(Some(Work::default()));
+        t.set(Some(Work {
+            takeovers: vec![request("allow 443", "")],
+            policies: vec![],
+        }));
+        assert_eq!(rx.borrow_and_update().as_ref().unwrap().takeovers.len(), 1);
         t.set(None);
         assert!(rx.has_changed().unwrap());
         let dir = tempfile::tempdir().unwrap();

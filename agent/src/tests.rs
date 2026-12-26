@@ -4,6 +4,7 @@ use ledger::Sample;
 #[test]
 fn hello_region_is_optional() {
     let mut hello = Hello {
+        ips: None,
         agent_version: VERSION,
         major: 1,
         minor: 4,

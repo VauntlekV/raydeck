@@ -47,8 +47,14 @@ func TestBrowserM2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	backups, err := admin.NewBackupManager(db, "dev", filepath.Join(t.TempDir(), "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backups.Close()
+	backups.LocalDir = t.TempDir()
 	srv := httptest.NewUnstartedServer(nil)
-	api := admin.Service{Origin: origin, DB: db, Now: time.Now, Invite: authority.Invite,
+	api := admin.Service{Backups: backups, Origin: origin, DB: db, Now: time.Now, Invite: authority.Invite,
 		Runtime: admin.Runtime{AdminListen: srv.Listener.Addr().String(), PublicListen: "127.0.0.1:18081", AgentMode: "direct", AgentOrigin: "https://127.0.0.1:18444", AgentListen: ":18444"}}
 	srv.Config.Handler = consoleHandler(ui, nodes.Service{DB: db, Now: time.Now}, api.Handler(), "fixture", setupToken, newUpdateChecker(t.TempDir()+"/missing.sock"))
 	srv.Start()

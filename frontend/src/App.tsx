@@ -60,6 +60,7 @@ import {
   request,
   setAgentAutoUpdate,
   syncAllRouting,
+  syncNodeExits,
   takeoverNodeFirewall,
   triggerBatchAgentUpdate,
   triggerNodeAgentUpdate,
@@ -129,7 +130,7 @@ export function App() {
 
   const [page, setPage] = useState<NavPageId>("overview");
   const [opsInitialTab, setOpsInitialTab] = useState<
-    "xray" | "admin" | "audit" | "system"
+    "xray" | "backup" | "admin" | "audit" | "system"
   >("xray");
   const [navDir, setNavDir] = useState<1 | -1>(1);
   const [memberInitialFilter, setMemberInitialFilter] = useState<string>("all");
@@ -866,11 +867,38 @@ export function App() {
 
   /* ========= Managed Exits Handlers ========= */
 
+  const describeExitSyncToast = (
+    actionLabel: string,
+    name: string,
+    saved?: ManagedExit,
+  ) => {
+    switch (saved?.syncState) {
+      case "pending":
+        return `${actionLabel}落地「${name}」，已同步出口并排队下发至落地机`;
+      case "applied":
+        return `${actionLabel}落地「${name}」，配置已是最新并已通知更新白名单`;
+      case "dirty":
+        return `${actionLabel}落地「${name}」，已同步出口，落地机当前离线或繁忙，恢复后将自动同步`;
+      case "unsupported":
+        return `${actionLabel}落地「${name}」，已同步为出口（该节点 Agent 暂不支持落地配置同步）`;
+      case "failed":
+        return `${actionLabel}落地「${name}」，落地机同步失败，请在落地页查看错误并重试`;
+      default:
+        return `${actionLabel}落地「${name}」并已同步出口`;
+    }
+  };
+
   const handleAddExit = async (draft: ManagedExitDraft) => {
     try {
-      await request("admin/exits", "POST", draft);
-      await refreshAll();
-      toast(`已添加落地「${draft.name}」并同步到出口列表`, "success");
+      const res = await request<{ id: string }>("admin/exits", "POST", draft);
+      const data = await loadAndApplyAll();
+      const saved = data?.exits.find((e) => e.id === res.id);
+      toast(
+        describeExitSyncToast("已添加", draft.name, saved),
+        saved?.syncState === "dirty" || saved?.syncState === "unsupported"
+          ? "info"
+          : "success",
+      );
       return true;
     } catch (err) {
       handleApiError(err);
@@ -881,8 +909,14 @@ export function App() {
   const handleUpdateExit = async (id: string, draft: ManagedExitDraft) => {
     try {
       await request("admin/exits/" + encodeURIComponent(id), "PUT", draft);
-      await refreshAll();
-      toast(`已保存落地「${draft.name}」并同步出口`, "success");
+      const data = await loadAndApplyAll();
+      const saved = data?.exits.find((e) => e.id === id);
+      toast(
+        describeExitSyncToast("已保存", draft.name, saved),
+        saved?.syncState === "dirty" || saved?.syncState === "unsupported"
+          ? "info"
+          : "success",
+      );
       return true;
     } catch (err) {
       handleApiError(err);
@@ -894,7 +928,19 @@ export function App() {
     try {
       await request("admin/exits/" + encodeURIComponent(id), "DELETE");
       await refreshAll();
-      toast("已删除落地", "info");
+      toast("已删除落地，受影响的落地机将在空闲或上线后自动清理旧配置", "info");
+      return true;
+    } catch (err) {
+      handleApiError(err);
+      return false;
+    }
+  };
+
+  const handleSyncNodeExits = async (nodeId: string) => {
+    try {
+      const res = await syncNodeExits(nodeId);
+      await refreshAll();
+      toast(`已向 ${nodeId} 排队同步落地配置（v${res.version}）`, "success");
       return true;
     } catch (err) {
       handleApiError(err);
@@ -1398,6 +1444,15 @@ export function App() {
         title: `检查主控更新 (${currentVersionLabel})`,
         run: () => setUpdateModalOpen(true),
       },
+      {
+        id: "cmd-backup",
+        group: "系统",
+        title: "数据备份与异地拉取",
+        run: () => {
+          setOpsInitialTab("backup");
+          navigateTo("ops");
+        },
+      },
       ...navItems.map((n) => ({
         id: `nav-${n.id}`,
         group: "页面",
@@ -1661,6 +1716,7 @@ export function App() {
           {page === "exits" && (
             <ExitsPage
               nodes={nodes}
+              routes={routes}
               exits={managedExits}
               outbounds={outbounds}
               rules={rules}
@@ -1669,6 +1725,7 @@ export function App() {
               onAddExit={handleAddExit}
               onUpdateExit={handleUpdateExit}
               onDeleteExit={handleDeleteExit}
+              onSyncNodeExits={handleSyncNodeExits}
               onGoRouting={() => navigateTo("routing")}
               onToast={toast}
             />

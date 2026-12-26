@@ -63,9 +63,10 @@ raydeck-ops stage controller.db node-d snapshots/d.db
 
 ## 备份与回滚原则
 
-1. 主控与每台 Agent 分别做 SQLite 一致性备份，同步记录程序修订、数据库版本、配置版本与采样时间；敏感备份禁止入库。
-2. 升级前在隔离目录验证恢复可用性，核对完整性、活跃分配唯一性、累计用量与待办任务。已发布 SQL 迁移只能追加修正。
-3. 数据库回滚后先核对各节点实际授权、未确认计量与切换记录再恢复写入，禁止盲目重放旧配置。仅配置发布失败时保留上一可用版本并核对实际客户端。
+1. **主控在线定时热备（面板「系统 → 数据备份」）**：主控默认在本地 `local/backups`（生产部署即 `/var/lib/raydeck/local/backups`，可通过 `RAYDECK_BACKUP_DIR` 覆盖；目录 `0700`、文件 `0600`）生成 `.tar.gz` 压缩归档。若生产环境启用了 `ProtectSystem=strict` 且将 `RAYDECK_BACKUP_DIR` 指向 `/var/lib/raydeck/local` 之外的路径，需同步在 systemd drop-in 中追加 `ReadWritePaths=<自定义目录>`；备份目录不可用时主控仍会正常启动，仅在面板中提示备份功能不可用。每次备份通过独立数据库连接执行 SQLite `VACUUM INTO` 与 `integrity_check` / `foreign_key_check`，按配置一并打包 `local/agent-ca`（及本地 `pki/`）与首条目 `manifest.json`，写临时文件原子落盘后再按最大保留份数（默认 10 份）轮转清理最旧归档，并原子维护 `SHA256SUMS` 与 `latest.tar.gz` 软链，方便异地服务器通过 `rsync` 直接拉取并用 `sha256sum -c SHA256SUMS` 校验。
+2. 主控与每台 Agent 亦可按需用 `raydeck-ops` 分别做 SQLite 离线一致性备份，同步记录程序修订、数据库版本、配置版本与采样时间；敏感备份禁止入库。
+3. 升级前在隔离目录验证恢复可用性，核对完整性、活跃分配唯一性、累计用量与待办任务。已发布 SQL 迁移只能追加修正。
+4. 数据库回滚必须先停止主控服务、清理旧 `-wal`/`-shm` 后离线替换并修正属主权限（`raydeck:raydeck`，`0600`），启动后先核对各节点实际授权、未确认计量与切换记录再恢复写入，禁止热覆盖运行库或盲目重放旧配置。仅配置发布失败时保留上一可用版本并核对实际客户端。
 
 ## 从 3x-ui 迁移
 

@@ -25,6 +25,8 @@ const (
 )
 
 type Hello struct {
+	PublicIPs     []string `json:"publicIps,omitempty"`
+	LocalIPs      []string `json:"localIps,omitempty"`
 	AgentVersion  string   `json:"agentVersion,omitempty"`
 	Region        string   `json:"region,omitempty"`
 	Major         int      `json:"major"`

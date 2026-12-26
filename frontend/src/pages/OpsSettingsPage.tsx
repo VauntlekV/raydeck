@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpCircle,
   Check,
@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type {
   AuditEvent,
+  BackupListResponse,
   CarrierTraceTargets,
   CoreJobView,
   CoreNodeSummary,
@@ -43,6 +44,7 @@ import {
   formatUptime,
   hasAvailableUpdate,
   loadAudit,
+  loadBackups,
   loadCarrierTraceTargets,
   loadCoreJob,
   loadCoreNodes,
@@ -68,6 +70,7 @@ import {
 } from "../carrierPresets";
 import { Drawer, Modal } from "../components/Overlays";
 import { NavStrip } from "../components/Motion";
+import { BackupPanel } from "../components/BackupPanel";
 
 const CORE_ACTION_LABELS: Record<string, string> = {
   inspect: "状态检查",
@@ -121,13 +124,13 @@ export function OpsSettingsPage({
   owner: OwnerInfo | null;
   system: SystemInfo | null;
   updateState: UpdateState | null;
-  initialTab?: "xray" | "admin" | "audit" | "system";
+  initialTab?: "xray" | "backup" | "admin" | "audit" | "system";
   onOpenUpdateModal: () => void;
   onOwnerChanged: () => Promise<void>;
   onLogout: () => Promise<void>;
   onToast: (msg: string, tone?: ToastItem["tone"]) => void;
 }) {
-  const [tab, setTab] = useState<"xray" | "admin" | "audit" | "system">(initialTab);
+  const [tab, setTab] = useState<"xray" | "backup" | "admin" | "audit" | "system">(initialTab);
 
   useEffect(() => {
     setTab(initialTab);
@@ -146,6 +149,12 @@ export function OpsSettingsPage({
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [auditAction, setAuditAction] = useState("");
   const [auditLoading, setAuditLoading] = useState(false);
+
+  // Backup state
+  const [backupData, setBackupData] = useState<BackupListResponse | null>(null);
+  const [backupLoading, setBackupLoading] = useState(false);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const backupReqRef = useRef(0);
 
   // Admin account form state
   const [nextUser, setNextUser] = useState(
@@ -227,8 +236,31 @@ export function OpsSettingsPage({
     }
   };
 
+  const refreshBackups = async (): Promise<boolean> => {
+    const reqId = ++backupReqRef.current;
+    setBackupLoading(true);
+    try {
+      const res = await loadBackups();
+      if (reqId !== backupReqRef.current) return true;
+      setBackupData(res);
+      setBackupError(null);
+      return true;
+    } catch (e) {
+      if (reqId !== backupReqRef.current) return false;
+      setBackupError(
+        e instanceof Error ? e.message : "备份列表加载失败，服务可能暂不可用",
+      );
+      return false;
+    } finally {
+      if (reqId === backupReqRef.current) {
+        setBackupLoading(false);
+      }
+    }
+  };
+
   useEffect(() => {
     void refreshCore();
+    void refreshBackups();
     loadXrayReleases()
       .then((res) => setReleases(res.releases || []))
       .catch(() => {});
@@ -471,6 +503,16 @@ export function OpsSettingsPage({
             {coreNodes.length})
           </button>
           <button
+            className={`hw-nav-key${tab === "backup" ? " active" : ""}`}
+            onClick={() => {
+              setTab("backup");
+              void refreshBackups();
+            }}
+          >
+            {tab === "backup" && <span className="nav-dot" />} 数据备份
+            {backupData ? ` (${backupData.items.length})` : ""}
+          </button>
+          <button
             className={`hw-nav-key${tab === "admin" ? " active" : ""}`}
             onClick={() => setTab("admin")}
           >
@@ -659,6 +701,16 @@ export function OpsSettingsPage({
               </div>
             )}
           </>
+        )}
+
+        {tab === "backup" && (
+          <BackupPanel
+            data={backupData}
+            loading={backupLoading}
+            error={backupError}
+            onRefresh={refreshBackups}
+            onToast={onToast}
+          />
         )}
 
         {tab === "admin" && (
@@ -928,6 +980,24 @@ export function OpsSettingsPage({
                 <span className="mono">
                   {system?.enrollmentEnabled ? "已启用" : "未启用"}
                 </span>
+              </div>
+              <div className="spec-row" style={{ flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <strong>本地备份</strong>
+                  <div className="mono" style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                    {backupData?.dir || system?.backupDir || "/var/lib/raydeck/local/backups"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="key key-sm"
+                  onClick={() => {
+                    setTab("backup");
+                    void refreshBackups();
+                  }}
+                >
+                  管理备份
+                </button>
               </div>
             </section>
 

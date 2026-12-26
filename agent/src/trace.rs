@@ -131,7 +131,7 @@ fn targets(value: &serde_json::Value) -> [(&'static str, TraceTarget); 6] {
     })
 }
 
-fn public_address(slot: &str, addr: IpAddr) -> bool {
+pub(crate) fn public_address(slot: &str, addr: IpAddr) -> bool {
     match addr {
         IpAddr::V4(ip) => {
             slot.ends_with('4')

@@ -76,7 +76,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	api := management.Service{Runtime: c, Revision: revision, Origin: origin, MonitorOrigin: monitor, DB: db, Now: time.Now, Notify: s.Signal.Notify}
+	backups, err := management.NewBackupManager(db, revision, os.Getenv("RAYDECK_BACKUP_DIR"))
+	if err != nil {
+		log.Printf("warning: backup manager disabled: %v", err)
+	}
+	if backups != nil {
+		defer backups.Close()
+	}
+	api := management.Service{Backups: backups, Runtime: c, Revision: revision, Origin: origin, MonitorOrigin: monitor, DB: db, Now: time.Now, Notify: s.Signal.Notify}
 	mux := s.Handler()
 	var cfg *tls.Config
 	if remote := c.AgentOrigin; remote != "" {
@@ -117,6 +124,9 @@ func main() {
 	}
 	go func() { log.Fatal(public.Serve(pub)) }()
 	updater := newUpdateChecker("/run/raydeck-update.sock")
+	if backups != nil {
+		backups.Start(context.Background())
+	}
 	updater.Start(context.Background(), updateCheckInterval)
 	handler := consoleHandler(ui, s, api.Handler(), token, "", updater)
 	console := http.Server{Handler: handler, WriteTimeout: 10 * time.Second, ReadTimeout: 5 * time.Second}

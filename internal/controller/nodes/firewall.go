@@ -26,8 +26,8 @@ func pendingFirewall(tx *sql.Tx, node string) ([]protocol.FirewallTakeover, erro
 }
 
 func firewallStatus(w http.ResponseWriter, r *http.Request, tx *sql.Tx, node string) {
-	var capable bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM firewall_publishers WHERE node=?)", node).Scan(&capable); err != nil {
+	var capable, whitelist bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM firewall_publishers WHERE node=?1),EXISTS(SELECT 1 FROM firewall_whitelist_publishers WHERE node=?1)", node).Scan(&capable, &whitelist); err != nil {
 		w.WriteHeader(500)
 		return
 	}
@@ -36,9 +36,13 @@ func firewallStatus(w http.ResponseWriter, r *http.Request, tx *sql.Tx, node str
 		return
 	}
 	var report protocol.FirewallStatusReport
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	limit := int64(64 << 10)
+	if whitelist {
+		limit = 4 << 20
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
-	if d.Decode(&report) != nil || d.Decode(new(any)) != io.EOF || !report.Valid() {
+	if d.Decode(&report) != nil || d.Decode(new(any)) != io.EOF || !report.Valid() || !whitelist && len(report.WhitelistedPorts) > 0 {
 		w.WriteHeader(400)
 		return
 	}

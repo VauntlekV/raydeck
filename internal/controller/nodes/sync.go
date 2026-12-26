@@ -10,14 +10,17 @@ import (
 	"raydeck/internal/controller/admin"
 	"raydeck/internal/controller/usage"
 	"raydeck/internal/protocol"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // Signal wakes waiting agents only after an administrative transaction commits.
 type Signal struct {
-	mu sync.Mutex
-	ch chan struct{}
+	seq atomic.Uint64
+	mu  sync.Mutex
+	ch  chan struct{}
 }
 
 func (s *Signal) watch() <-chan struct{} {
@@ -31,9 +34,19 @@ func (s *Signal) watch() <-chan struct{} {
 	}
 	return s.ch
 }
+
+const wakeHeader = "X-Raydeck-Wake-Seq"
+
+func (s *Signal) Seq() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.seq.Load()
+}
 func (s *Signal) Notify() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.seq.Add(1)
 	if s.ch != nil {
 		close(s.ch)
 		s.ch = nil
@@ -111,7 +124,8 @@ func (s Service) exchange(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(204)
 			return
 		}
-		if len(policies) > 0 || attempt > 0 || wake == nil {
+		seq := r.Header.Get(wakeHeader)
+		if len(policies) > 0 || attempt > 0 || wake == nil || seq != "" && seq != strconv.FormatUint(s.Signal.Seq(), 10) {
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(policies)
 			return

@@ -28,8 +28,10 @@ import type {
 import {
   formatBytes,
   formatDate,
+  formatHostPort,
   formatRate,
   formatRelative,
+  isIPv6Address,
   loadNodeDetail,
   portMessage,
 } from "../api";
@@ -329,10 +331,17 @@ export function NodeDetailModal({
           {node.publisher && <span className="spec-tag">入站同步</span>}
           {node.routingCapable && <span className="spec-tag">路由同步</span>}
           {node.coreCapable && <span className="spec-tag">核心管理</span>}
+          {(detail.exitCapable ?? node.exitCapable) && (
+            <span className="spec-tag">落地托管</span>
+          )}
           {mergedNode.telemetryCapable && <span className="spec-tag">回程探测</span>}
           {mergedNode.agentUpdateCapable && <span className="spec-tag">自动更新</span>}
           {(detail.firewall?.capable ?? node.firewallCapable) && (
-            <span className="spec-tag">UFW 托管</span>
+            <span className="spec-tag">
+              {(detail.firewallWhitelistCapable ?? node.firewallWhitelistCapable)
+                ? "UFW 托管 · 白名单"
+                : "UFW 托管"}
+            </span>
           )}
           {node.certificateId && node.certificateId !== node.id && (
             <span className="spec-tag mono" title="原 mTLS 证书 CN">
@@ -468,6 +477,20 @@ export function NodeDetailModal({
         <div className="node-detail-hint">
           手动填写地区会锁定并不被 Agent 自动探测覆盖；清空保存恢复自动探测。改名保留原证书身份。
         </div>
+        {((detail.publicIps?.length ?? 0) > 0 || (node.publicIps?.length ?? 0) > 0) && (
+          <div className="node-ips-strip">
+            <span className="node-ips-label">节点公网 IP</span>
+            <div className="exit-whitelist-node-ips">
+              {(detail.publicIps?.length ? detail.publicIps : node.publicIps ?? []).map(
+                (ip) => (
+                  <span key={ip} className="exit-ip-mini mono">
+                    {isIPv6Address(ip) ? "v6" : "v4"} · {ip}
+                  </span>
+                ),
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Controller Configuration Summary Bar + Tabs */}
@@ -546,6 +569,36 @@ export function NodeDetailModal({
                 {detail.firewall?.error && (
                   <div className="node-detail-err">
                     UFW 对账失败：{detail.firewall.error}
+                  </div>
+                )}
+
+                {(detail.firewall?.whitelistedPorts?.length ?? 0) > 0 && (
+                  <div className="node-firewall-wl-list">
+                    {detail.firewall!.whitelistedPorts!.map((wp) => (
+                      <div
+                        key={`${wp.listenIp || "any"}-${wp.port}/${wp.protocol}`}
+                        className="node-firewall-wl-row"
+                      >
+                        <span className="spec-tag spec-tag-signal mono num">
+                          {wp.listenIp ? `${wp.listenIp} ` : ""}
+                          {wp.port}/{wp.protocol}
+                        </span>
+                        <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                          {wp.sources.length > 0
+                            ? `白名单仅放行 ${wp.sources.length} 个来源：`
+                            : "白名单已启用（当前无放行来源，拒绝公网访问）"}
+                        </span>
+                        {wp.sources.length > 0 && (
+                          <div className="exit-whitelist-node-ips">
+                            {wp.sources.map((src) => (
+                              <span key={src} className="exit-ip-mini mono">
+                                {src}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
                   </div>
                 )}
 
@@ -650,12 +703,26 @@ export function NodeDetailModal({
                           <strong style={{ fontSize: 13 }}>{ex.name}</strong>
                           <span className="spec-tag mono">{ex.protocol.toUpperCase()}</span>
                           <span className="spec-tag">{IP_STRATEGY_LABELS[ex.ipStrategy] || ex.ipStrategy}</span>
+                          {ex.whitelistEnabled !== false ? (
+                            <span className="spec-tag">
+                              白名单 · {ex.effectiveWhitelistIps?.length ?? 0} IP
+                            </span>
+                          ) : (
+                            <span className="spec-tag spec-tag-signal">未启白名单</span>
+                          )}
                           {!ex.enabled && <span className="spec-tag spec-tag-fault">已停用</span>}
                         </div>
                         <span className="mono num" style={{ fontSize: 12, color: "var(--ink-2)" }}>
-                          {ex.address || node.id}:{ex.listenPort}
+                          {formatHostPort(ex.address || node.id, ex.listenPort)}
                         </span>
                       </div>
+                      {(ex.listenIp || ex.outboundIpv4 || ex.outboundIpv6) && (
+                        <div className="node-detail-row-meta mono num">
+                          {ex.listenIp && <span>监听 {ex.listenIp}</span>}
+                          {ex.outboundIpv4 && <span>出站 v4 {ex.outboundIpv4}</span>}
+                          {ex.outboundIpv6 && <span>出站 v6 {ex.outboundIpv6}</span>}
+                        </div>
+                      )}
                       <div className="node-detail-row-meta">
                         <span>
                           已部署前置：

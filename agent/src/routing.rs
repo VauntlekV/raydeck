@@ -20,7 +20,7 @@ struct Outbound {
     protocol: String,
     raw: Value,
 }
-fn custom_tag(tag: &str) -> bool {
+pub(crate) fn custom_tag(tag: &str) -> bool {
     !matches!(tag, "direct" | "block" | "api")
         && tag.len() <= 48
         && tag
@@ -69,7 +69,7 @@ fn flatten(v: &mut Value) {
     }
     v["settings"] = peer;
 }
-fn rows(v: &Value) -> Result<&[Value]> {
+pub(crate) fn rows(v: &Value) -> Result<&[Value]> {
     if v.is_null() {
         return Ok(&[]);
     }
@@ -77,8 +77,24 @@ fn rows(v: &Value) -> Result<&[Value]> {
     ensure!(rows.iter().all(Value::is_object));
     Ok(rows)
 }
-fn string(v: &Value) -> &str {
+pub(crate) fn string(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
+}
+pub(crate) fn order_rules(rules: &mut [Value], api: &str) {
+    rules.sort_by_key(|r| {
+        let tag = string(&r["ruleTag"]);
+        if r["outboundTag"] == "api" || !api.is_empty() && r["outboundTag"] == api {
+            0
+        } else if tag.starts_with("raydeck:default-block-") {
+            1
+        } else if tag.starts_with("raydeck-exit:") {
+            2
+        } else if tag.starts_with("raydeck:") {
+            3
+        } else {
+            4
+        }
+    });
 }
 // Only forward fields shared by RoutingRuleSpec and ActiveRuleReport.
 fn rule_fields(v: &Value, report: bool) -> Result<Value> {
@@ -149,6 +165,7 @@ impl Sync {
                     ensure!(v["protocol"] == out[index]["protocol"]);
                     out[index] = v.clone();
                 }
+                _ if tag.starts_with("raydeck-exit-out:") => out.push(v.clone()),
                 _ if previous.iter().any(|s| s == tag) => (),
                 _ => {
                     if let Some(next) = custom.get(tag) {
@@ -175,24 +192,11 @@ impl Sync {
         if routing["domainStrategy"].is_null() {
             routing["domainStrategy"] = json!("IPIfNonMatch");
         }
-        let (mut rules, mut head, mut tail) = (vec![], vec![], vec![]);
-        let mut managed = false;
-        for r in rows(&routing["rules"])? {
-            if string(&r["ruleTag"]).starts_with("raydeck:") {
-                managed = true;
-            } else if is_api(&r["outboundTag"]) {
-                rules.push(r.clone());
-            } else if managed {
-                tail.push(r.clone());
-            } else {
-                head.push(r.clone());
-            }
-        }
-        if managed {
-            rules.extend(head)
-        } else {
-            tail = head
-        }
+        let mut rules: Vec<_> = rows(&routing["rules"])?
+            .iter()
+            .filter(|r| is_api(&r["outboundTag"]) || !string(&r["ruleTag"]).starts_with("raydeck:"))
+            .cloned()
+            .collect();
         let mut sniff = false;
         for r in self.rules.iter().flatten() {
             let tag = string(&r["outboundTag"]);
@@ -214,7 +218,7 @@ impl Sync {
             }
             rules.push(v);
         }
-        rules.extend(tail);
+        order_rules(&mut rules, &api);
         routing["rules"] = Value::Array(rules);
         if sniff && let Some(entries) = root.get_mut("inbounds").and_then(Value::as_array_mut) {
             for v in entries {
@@ -252,9 +256,10 @@ fn destination(v: &Value) -> (&str, i64) {
     )
 }
 pub fn has_custom(root: &Value) -> Result<bool> {
-    Ok(rows(&root["outbounds"])?
-        .iter()
-        .any(|v| !matches!(string(&v["tag"]), "" | "direct" | "block" | "api")))
+    Ok(rows(&root["outbounds"])?.iter().any(|v| {
+        !string(&v["tag"]).starts_with("raydeck-exit-out:")
+            && !matches!(string(&v["tag"]), "" | "direct" | "block" | "api")
+    }))
 }
 
 #[derive(Default)]
@@ -536,13 +541,13 @@ mod tests {
         assert!(report["outbounds"][0].get("samples").is_none());
         let r = &report["rules"];
         assert_eq!(r[0]["outboundTag"], "rpc");
-        assert_eq!(r[1]["network"], "tcp,udp");
-        assert_eq!(r[1]["port"], "80");
-        assert_eq!(r[1]["domain"], json!(["fixture"]));
-        assert_eq!(r[2]["ruleTag"], "raydeck:default-block-private:domain");
-        assert!(r[2].get("ip").is_none());
-        assert!(r[3].get("domain").is_none());
-        assert_eq!(r[4]["ruleTag"], "raydeck:a");
+        assert_eq!(r[1]["ruleTag"], "raydeck:default-block-private:domain");
+        assert!(r[1].get("ip").is_none());
+        assert!(r[2].get("domain").is_none());
+        assert_eq!(r[3]["ruleTag"], "raydeck:a");
+        assert_eq!(r[4]["network"], "tcp,udp");
+        assert_eq!(r[4]["port"], "80");
+        assert_eq!(r[4]["domain"], json!(["fixture"]));
         assert_eq!(r[5]["outboundTag"], "local");
         assert_eq!(r[5]["index"], 6);
         assert_eq!(report["outbounds"][3]["reachable"], true);

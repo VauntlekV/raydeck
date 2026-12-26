@@ -19,6 +19,7 @@ pub fn valid(reason: &str) -> bool {
 }
 #[derive(Debug)]
 struct Socket {
+    managed_exit: bool,
     net: String,
     ip: IpAddr,
     port: u16,
@@ -82,7 +83,26 @@ fn candidates(body: &[u8]) -> Result<Vec<Socket>, String> {
     sockets(cfg)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ExternalEndpoint {
+    pub managed_exit: bool,
+    pub port: u16,
+    pub protocol: String,
+    pub listen_ip: Option<IpAddr>,
+}
+#[cfg(test)]
 pub fn external(body: &[u8]) -> Result<std::collections::BTreeSet<crate::firewall::Port>, String> {
+    Ok(external_endpoints(body)?
+        .into_iter()
+        .map(|e| crate::firewall::Port {
+            port: e.port,
+            protocol: e.protocol,
+        })
+        .collect())
+}
+pub fn external_endpoints(
+    body: &[u8],
+) -> Result<std::collections::BTreeSet<ExternalEndpoint>, String> {
     let mut cfg: Candidate = serde_json::from_slice(body).map_err(|_| "invalid")?;
     let api = cfg.api.take().unwrap_or_default();
     if let Some(list) = &mut cfg.inbounds {
@@ -91,7 +111,9 @@ pub fn external(body: &[u8]) -> Result<std::collections::BTreeSet<crate::firewal
     Ok(sockets(cfg)?
         .into_iter()
         .filter(|s| !s.ip.is_loopback())
-        .map(|s| crate::firewall::Port {
+        .map(|s| ExternalEndpoint {
+            managed_exit: s.managed_exit,
+            listen_ip: (!s.ip.is_unspecified()).then_some(s.ip),
             port: s.port,
             protocol: s.net,
         })
@@ -103,6 +125,7 @@ fn sockets(cfg: Candidate) -> Result<Vec<Socket>, String> {
     if let Some(api) = cfg.api.filter(|a| !a.listen.is_empty()) {
         let addr: SocketAddr = api.listen.parse().map_err(|_| "invalid")?;
         list.push(Socket {
+            managed_exit: false,
             net: "tcp".into(),
             ip: addr.ip().to_canonical(),
             port: addr.port(),
@@ -152,6 +175,7 @@ fn sockets(cfg: Candidate) -> Result<Vec<Socket>, String> {
                 return Err("invalid".into());
             }
             let sock = Socket {
+                managed_exit: i.tag.starts_with("raydeck-exit-in:"),
                 net,
                 ip,
                 port,
@@ -196,6 +220,7 @@ fn listeners(want: &[Socket], listing: &str) -> Result<(), String> {
             host.parse().map_err(|_| "unavailable")?
         };
         let mut actual = Socket {
+            managed_exit: false,
             net: f[0].into(),
             ip: addr.to_canonical(),
             port: p.parse().map_err(|_| "unavailable")?,

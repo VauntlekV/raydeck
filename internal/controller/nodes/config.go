@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"raydeck/internal/controller/admin"
 	"raydeck/internal/protocol"
+	"strconv"
 	"time"
 )
 
@@ -16,6 +17,7 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	wakeSeq := s.Signal.Seq()
 	tx, e := s.DB.BeginTx(ctx, nil)
 	if e != nil {
 		w.WriteHeader(500)
@@ -98,6 +100,11 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "GET" {
+		if admin.EnsurePendingExitSync(ctx, tx, node) != nil {
+			w.WriteHeader(500)
+			return
+		}
+		w.Header().Set(wakeHeader, strconv.FormatUint(wakeSeq, 10))
 		w.Header().Set("Raydeck-Port-Errors", "1")
 		var v protocol.Release
 		v.ProbeRequested = capable && probe
@@ -109,9 +116,17 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(500)
 			return
 		}
-		var data, routing string
-		e = tx.QueryRowContext(ctx, `SELECT version,body,coalesce(i.payload,''),coalesce(r.payload,''),coalesce(d.tag,'') FROM releases LEFT JOIN inbound_removals d USING(node,version) LEFT JOIN inbound_edits i USING(node,version) LEFT JOIN routing_edits r USING(node,version)
- WHERE node=?1 AND state='pending' AND (d.node IS NULL OR EXISTS(SELECT 1 FROM inbound_removers WHERE node=?1)) AND (r.node IS NULL OR ?2) AND (route IS NULL OR EXISTS(SELECT 1 FROM inbound_publishers WHERE node=?1))`, node, capable).Scan(&v.Version, &v.Body, &data, &routing, &v.RemoveInbound)
+		var whitelist bool
+		if tx.QueryRow("SELECT EXISTS(SELECT 1 FROM firewall_whitelist_publishers WHERE node=?)", node).Scan(&whitelist) != nil {
+			w.WriteHeader(500)
+			return
+		}
+		var data, routing, exits string
+		e = tx.QueryRowContext(ctx, `SELECT version,body,coalesce(i.payload,''),coalesce(r.payload,''),coalesce(d.tag,''),coalesce(x.payload,'') FROM releases LEFT JOIN exit_edits x USING(node,version) LEFT JOIN inbound_removals d USING(node,version) LEFT JOIN inbound_edits i USING(node,version) LEFT JOIN routing_edits r USING(node,version)
+ WHERE node=?1 AND state='pending' AND (x.node IS NULL OR EXISTS(SELECT 1 FROM exit_publishers WHERE node=?1)) AND (d.node IS NULL OR EXISTS(SELECT 1 FROM inbound_removers WHERE node=?1)) AND (r.node IS NULL OR ?2) AND (route IS NULL OR EXISTS(SELECT 1 FROM inbound_publishers WHERE node=?1))`, node, capable).Scan(&v.Version, &v.Body, &data, &routing, &v.RemoveInbound, &exits)
+		if e == nil && exits != "" {
+			e = json.Unmarshal([]byte(exits), &v.ExitSync)
+		}
 		if e == nil && routing != "" {
 			e = json.Unmarshal([]byte(routing), &v.Routing)
 		}
@@ -122,8 +137,26 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(500)
 			return
 		}
+		if whitelist {
+			v.FirewallPolicies, e = admin.NodeFirewallPolicies(ctx, tx, node, v.ExitSync != nil)
+			if e != nil {
+				w.WriteHeader(500)
+				return
+			}
+		}
+		if tx.Commit() != nil {
+			w.WriteHeader(500)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(v)
+		if whitelist && len(v.FirewallPolicies) == 0 {
+			json.NewEncoder(w).Encode(struct {
+				protocol.Release
+				Policies []protocol.FirewallPortPolicy `json:"firewallPolicies"`
+			}{v, v.FirewallPolicies})
+		} else {
+			json.NewEncoder(w).Encode(v)
+		}
 		return
 	}
 	var v protocol.ConfigResult
@@ -138,6 +171,7 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 		state = "applied"
 	}
 	res, e := tx.ExecContext(ctx, `UPDATE releases SET state=? WHERE node=? AND version=? AND state IN ('pending',?)
+ AND (EXISTS(SELECT 1 FROM exit_publishers WHERE node=releases.node) OR NOT EXISTS(SELECT 1 FROM exit_edits x WHERE x.node=releases.node AND x.version=releases.version))
  AND (EXISTS(SELECT 1 FROM inbound_removers WHERE node=releases.node)
  OR NOT EXISTS(SELECT 1 FROM inbound_removals d WHERE d.node=releases.node AND d.version=releases.version))`, state, node, v.Version, state)
 	if e != nil {
@@ -154,7 +188,7 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if admin.FinishInbound(ctx, tx, node, v.Version, v.Applied) != nil || admin.FinishRouting(ctx, tx, node, v.Version, v.Applied) != nil || tx.Commit() != nil {
+	if admin.FinishExitSync(ctx, tx, node, v.Version, v.Applied) != nil || admin.FinishInbound(ctx, tx, node, v.Version, v.Applied) != nil || admin.FinishRouting(ctx, tx, node, v.Version, v.Applied) != nil || tx.Commit() != nil {
 		w.WriteHeader(500)
 		return
 	}
