@@ -62,6 +62,11 @@ SERVICES = UNITS[:2]
 SHORTCUT = Path("/usr/local/bin/raydeck")
 AGENT = "raydeck-agent.service"
 XRAY = "raydeck-xray.service"
+NGINX_CONF = Path("/etc/nginx/conf.d/raydeck.conf")
+CADDY_CONF = Path("/etc/caddy/conf.d/raydeck.caddy")
+CADDYFILE = Path("/etc/caddy/Caddyfile")
+ACME_WEBROOT = Path("/var/www/raydeck-acme")
+LETSENCRYPT_LIVE = Path("/etc/letsencrypt/live")
 
 
 def ensure_shortcut():
@@ -198,7 +203,7 @@ def origin(value, kind):
     return value.rstrip("/")
 
 
-def proxy(caddy, public, agent, upstream):
+def proxy_sites(public, agent):
     sites = {}
     if public:
         sites[public] = ["/sub/*", "/mihomo/*", "/lookup/*"]
@@ -206,9 +211,15 @@ def proxy(caddy, public, agent, upstream):
         sites.setdefault(agent[:-6], []).append("/agent")
     if not sites:
         sys.exit("尚未配置订阅域名或 WebSocket Agent 地址，请先配置订阅域名或指定 --public-origin")
+    return sites
+
+
+def render_proxy(caddy, public, agent, upstream, certs=None, include_acme=False, ipv6=False):
+    sites = proxy_sites(public, agent)
+    chunks = []
     for site, paths in sites.items():
         if caddy:
-            print(f"""{site} {{
+            chunks.append(f"""{site} {{
     log {{
         output discard
     }}
@@ -227,29 +238,252 @@ def proxy(caddy, public, agent, upstream):
 }}""")
         else:
             u = urlsplit(site)
-            print(f"""server {{
-    listen {u.port or 443} ssl;
-    server_name {u.hostname};
-    # 在这里添加 ssl_certificate 和 ssl_certificate_key
+            host = u.hostname
+            port = u.port or 443
+            if include_acme:
+                v6_80 = "\n    listen [::]:80;" if ipv6 else ""
+                chunks.append(f"""server {{
+    listen 80;{v6_80}
+    server_name {host};
     access_log off;
     error_log /dev/null;
-    location / {{ return 404; }}""")
+    location ^~ /.well-known/acme-challenge/ {{
+        root {ACME_WEBROOT};
+    }}
+    location / {{ return 404; }}
+}}""")
+            v6_ssl = f"\n    listen [::]:{port} ssl;" if ipv6 else ""
+            if certs and host in certs:
+                cert_path, key_path = certs[host]
+                ssl_lines = f"    ssl_certificate {cert_path};\n    ssl_certificate_key {key_path};"
+            else:
+                ssl_lines = "    # 在这里添加 ssl_certificate 和 ssl_certificate_key"
+            lines = [f"""server {{
+    listen {port} ssl;{v6_ssl}
+    server_name {host};
+{ssl_lines}
+    access_log off;
+    error_log /dev/null;
+    location / {{ return 404; }}"""]
             for path in paths:
                 match = "= /agent" if path == "/agent" else "^~ " + path[:-1]
-                print(f"""    location {match} {{
+                block = [f"""    location {match} {{
         proxy_pass http://{upstream};
         proxy_http_version 1.1;
         proxy_cache off;
         add_header Cache-Control "no-store" always;
         proxy_set_header Cookie "";
         proxy_set_header Authorization "";
-        proxy_set_header X-Real-IP $remote_addr;""")
+        proxy_set_header X-Real-IP $remote_addr;"""]
                 if path == "/agent":
-                    print("""        proxy_set_header Upgrade $http_upgrade;
+                    block.append("""        proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_read_timeout 130s;""")
-                print("    }")
-            print("}")
+                block.append("    }")
+                lines.append("\n".join(block))
+            lines.append("}")
+            chunks.append("\n".join(lines))
+    return "\n".join(chunks) + "\n"
+
+
+def proxy(caddy, public, agent, upstream):
+    print(render_proxy(caddy, public, agent, upstream), end="")
+
+
+def has_ipv6():
+    try:
+        return Path("/proc/net/if_inet6").exists() and Path("/proc/sys/net/ipv6/conf/all/disable_ipv6").read_text().strip() == "0"
+    except OSError:
+        return False
+
+
+def managed_proxy_kind():
+    if CADDY_CONF.is_file():
+        return "caddy"
+    if NGINX_CONF.is_file():
+        return "nginx"
+    return ""
+
+
+def install_packages(*pkgs):
+    if shutil.which("apt-get"):
+        ui_info(f"正在安装依赖：{' '.join(pkgs)} …")
+        run("apt-get", "update", "-qq")
+        run("apt-get", "install", "-y", "-qq", *pkgs)
+        return
+    for mgr in ("dnf", "yum"):
+        if shutil.which(mgr):
+            ui_info(f"正在安装依赖：{' '.join(pkgs)} …")
+            run(mgr, "install", "-y", "-q", *pkgs)
+            return
+    sys.exit(f"未检测到受支持的包管理器，请先手动安装：{' '.join(pkgs)}")
+
+
+def reload_or_start_unit(unit):
+    run("systemctl", "enable", unit)
+    if service_state("is-active", unit):
+        run("systemctl", "reload", unit)
+    else:
+        run("systemctl", "start", unit)
+
+
+def existing_nginx_certs():
+    certs = {}
+    if not NGINX_CONF.is_file():
+        return certs
+    text = NGINX_CONF.read_text(errors="replace")
+    for block in text.split("server {")[1:]:
+        name = re.search(r"\bserver_name\s+([^;]+);", block)
+        cert = re.search(r"\bssl_certificate\s+([^;]+);", block)
+        key = re.search(r"\bssl_certificate_key\s+([^;]+);", block)
+        if name and cert and key:
+            c_path, k_path = cert.group(1).strip(), key.group(1).strip()
+            if Path(c_path).is_file() and Path(k_path).is_file():
+                for host in name.group(1).split():
+                    certs[host.strip()] = (c_path, k_path)
+    return certs
+
+
+def issue_le_cert(host, ipv6):
+    if not shutil.which("certbot"):
+        install_packages("certbot")
+    ACME_WEBROOT.mkdir(parents=True, exist_ok=True)
+    NGINX_CONF.parent.mkdir(parents=True, exist_ok=True)
+    backup = NGINX_CONF.read_bytes() if NGINX_CONF.exists() else None
+    v6_80 = "\n    listen [::]:80;" if ipv6 else ""
+    temp_conf = f"""server {{
+    listen 80;{v6_80}
+    server_name {host};
+    access_log off;
+    error_log /dev/null;
+    location ^~ /.well-known/acme-challenge/ {{
+        root {ACME_WEBROOT};
+    }}
+    location / {{ return 404; }}
+}}
+"""
+    try:
+        atomic(NGINX_CONF, temp_conf.encode(), 0o644)
+        run("nginx", "-t")
+        reload_or_start_unit("nginx")
+        ui_info(f"正在通过 Let's Encrypt 为 {host} 申请证书（需 80 端口可达）…")
+        run("certbot", "certonly", "--webroot", "-w", str(ACME_WEBROOT), "-d", host,
+            "--cert-name", host, "--non-interactive", "--agree-tos",
+            "--register-unsafely-without-email", "--deploy-hook", "systemctl reload nginx")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        if backup is None:
+            NGINX_CONF.unlink(missing_ok=True)
+        else:
+            atomic(NGINX_CONF, backup, 0o644)
+        if service_state("is-active", "nginx"):
+            try:
+                run("systemctl", "reload", "nginx")
+            except (OSError, subprocess.CalledProcessError):
+                pass
+        detail = ""
+        if isinstance(exc, subprocess.CalledProcessError) and exc.output:
+            detail = exc.output.decode(errors="replace").strip().splitlines()[-1]
+        sys.exit(f"证书申请失败（请检查 {host} 解析到本机且 80 端口放行）" + (f"：{detail}" if detail else ""))
+    cert = LETSENCRYPT_LIVE / host / "fullchain.pem"
+    key = LETSENCRYPT_LIVE / host / "privkey.pem"
+    if not (cert.is_file() and key.is_file()):
+        sys.exit(f"未找到签发后的证书文件：{cert}")
+    return str(cert), str(key)
+
+
+def deploy_caddy(s):
+    if not shutil.which("caddy"):
+        install_packages("caddy")
+    CADDY_CONF.parent.mkdir(parents=True, exist_ok=True)
+    CADDYFILE.parent.mkdir(parents=True, exist_ok=True)
+    import_line = f"import {CADDY_CONF.parent}/*.caddy"
+    old_caddyfile = CADDYFILE.read_bytes() if CADDYFILE.exists() else None
+    old_conf = CADDY_CONF.read_bytes() if CADDY_CONF.exists() else None
+    content = render_proxy(True, s["publicOrigin"], s["agentOrigin"], s["publicListen"])
+    try:
+        if old_caddyfile is None:
+            atomic(CADDYFILE, (import_line + "\n").encode(), 0o644)
+        else:
+            text = old_caddyfile.decode(errors="replace")
+            if import_line not in text:
+                sep = "" if text.endswith("\n") or not text else "\n"
+                atomic(CADDYFILE, (text + sep + import_line + "\n").encode(), 0o644)
+        atomic(CADDY_CONF, content.encode(), 0o644)
+        run("caddy", "validate", "--config", str(CADDYFILE))
+        reload_or_start_unit("caddy")
+    except BaseException:
+        if old_conf is None:
+            CADDY_CONF.unlink(missing_ok=True)
+        else:
+            atomic(CADDY_CONF, old_conf, 0o644)
+        if old_caddyfile is None:
+            CADDYFILE.unlink(missing_ok=True)
+        else:
+            atomic(CADDYFILE, old_caddyfile, 0o644)
+        raise
+
+
+def deploy_nginx(s, ask=None, custom_certs=False):
+    if not shutil.which("nginx"):
+        install_packages("nginx")
+    sites = proxy_sites(s["publicOrigin"], s["agentOrigin"])
+    ipv6 = has_ipv6()
+    cached = existing_nginx_certs()
+    certs = {}
+    used_le = False
+    for site in sites:
+        host = urlsplit(site).hostname
+        if not custom_certs and host in cached:
+            certs[host] = cached[host]
+            if str(LETSENCRYPT_LIVE) in cached[host][0]:
+                used_le = True
+            continue
+        le_cert = LETSENCRYPT_LIVE / host / "fullchain.pem"
+        le_key = LETSENCRYPT_LIVE / host / "privkey.pem"
+        if not custom_certs and le_cert.is_file() and le_key.is_file():
+            certs[host] = (str(le_cert), str(le_key))
+            used_le = True
+            continue
+        if custom_certs and ask is not None:
+            c_path = ask(f"{host} 证书路径（fullchain.pem）").strip()
+            k_path = ask(f"{host} 私钥路径（privkey.pem）").strip()
+            if not (c_path and k_path and Path(c_path).is_file() and Path(k_path).is_file()):
+                sys.exit("证书或私钥文件不存在，请检查路径")
+            certs[host] = (c_path, k_path)
+            continue
+        certs[host] = issue_le_cert(host, ipv6)
+        used_le = True
+    NGINX_CONF.parent.mkdir(parents=True, exist_ok=True)
+    old_conf = NGINX_CONF.read_bytes() if NGINX_CONF.exists() else None
+    content = render_proxy(False, s["publicOrigin"], s["agentOrigin"], s["publicListen"],
+                           certs=certs, include_acme=used_le, ipv6=ipv6)
+    try:
+        atomic(NGINX_CONF, content.encode(), 0o644)
+        run("nginx", "-t")
+        reload_or_start_unit("nginx")
+    except BaseException:
+        if old_conf is None:
+            NGINX_CONF.unlink(missing_ok=True)
+        else:
+            atomic(NGINX_CONF, old_conf, 0o644)
+        raise
+
+
+def remove_managed_proxy(kind=None, silent=False):
+    targets = [kind] if kind else ["caddy", "nginx"]
+    removed = False
+    for name, path in (("caddy", CADDY_CONF), ("nginx", NGINX_CONF)):
+        if name in targets and path.is_file():
+            path.unlink(missing_ok=True)
+            if service_state("is-active", name):
+                try:
+                    run("systemctl", "reload", name)
+                except (OSError, subprocess.CalledProcessError):
+                    pass
+            removed = True
+            if not silent:
+                ui_ok(f"已移除本机 {name.capitalize()} 反代配置并重载")
+    return removed
 
 
 # Only the service user opens the database or reads a setup credential.
@@ -405,6 +639,7 @@ def installed():
 
 
 def uninstall(purge):
+    remove_managed_proxy(silent=True)
     if SHORTCUT.is_symlink() and os.readlink(SHORTCUT) == str(APP / "install-controller.sh"):
         SHORTCUT.unlink()
     for unit in SERVICES:
@@ -742,27 +977,111 @@ def has_proxy_target(s):
     return bool(s["publicOrigin"] or s["agentOrigin"].endswith("/agent"))
 
 
-def prompt_proxy(ask, pause, s=None, heading="反代配置"):
+def proxy_status_text(s=None):
+    kind = managed_proxy_kind()
+    if kind == "caddy":
+        return f"Caddy（{ui_state_badge(service_state('is-active', 'caddy'))}）"
+    if kind == "nginx":
+        return f"Nginx（{ui_state_badge(service_state('is-active', 'nginx'))}）"
+    _, _, c_y, _, _, c_d, c_0 = _colors()
+    if s and has_proxy_target(s):
+        return f"{c_y}未配置{c_0}"
+    return f"{c_d}未配置{c_0}"
+
+
+def _all_nginx_certs_ready(s):
+    cached = existing_nginx_certs()
+    for site in proxy_sites(s["publicOrigin"], s["agentOrigin"]):
+        host = urlsplit(site).hostname
+        le_cert = LETSENCRYPT_LIVE / host / "fullchain.pem"
+        le_key = LETSENCRYPT_LIVE / host / "privkey.pem"
+        if host not in cached and not (le_cert.is_file() and le_key.is_file()):
+            return False
+    return True
+
+
+def setup_proxy_interactive(ask, pause, s=None, heading="配置本机反代"):
     s = s or status()
     if not has_proxy_target(s):
+        ui_warn("尚未设置订阅域名或 WebSocket Agent 地址，请先配置域名")
+        pause()
         return False
+    sites_label = "、".join(proxy_sites(s["publicOrigin"], s["agentOrigin"]).keys())
+    has_caddy = bool(shutil.which("caddy"))
+    has_nginx = bool(shutil.which("nginx"))
     print()
-    ui_title(heading, f"上游监听 {s['publicListen']}")
+    ui_title(heading, f"{sites_label} → {s['publicListen']}")
     print()
-    ui_item("1", "生成 Caddy 配置")
-    ui_item("2", "生成 Nginx 配置")
-    action = ask("生成反代配置（1 Caddy / 2 Nginx，回车跳过）").strip()
-    if action not in ("1", "2"):
+    ui_item("1", "自动配置本机 Caddy", "已安装 · 自动管理 HTTPS 证书" if has_caddy else "自动安装 · 全自动管理 HTTPS 证书")
+    ui_item("2", "自动配置本机 Nginx", "已安装 · 自动签证书或用已有证书" if has_nginx else "自动安装 Nginx + Certbot 签证书")
+    ui_item("3", "仅查看配置片段", "反代在独立服务器时复制使用")
+    action = ask("选择反代方式（1 Caddy / 2 Nginx / 3 仅查看，回车跳过）").strip()
+    if action not in ("1", "2", "3"):
         return False
-    ui_clear()
-    ui_title("Caddy 反代配置" if action == "1" else "Nginx 反代配置", "复制到反代服务器并重载即可生效")
-    print()
     try:
-        proxy(action == "1", s["publicOrigin"], s["agentOrigin"], s["publicListen"])
+        if action == "1":
+            if managed_proxy_kind() == "nginx":
+                remove_managed_proxy("nginx", silent=True)
+            deploy_caddy(s)
+            ui_ok(f"本机 Caddy 反代已生效：{sites_label}")
+            ui_info(f"配置文件：{CADDY_CONF}")
+        elif action == "2":
+            custom = False
+            if not _all_nginx_certs_ready(s):
+                print()
+                ui_item("1", "自动申请 Let's Encrypt 证书", "需域名解析到本机且 80 端口可达")
+                ui_item("2", "指定已有证书文件路径", "如 Cloudflare 源站证书 / acme.sh")
+                cert_choice = ask("选择证书方式 [1]").strip() or "1"
+                if cert_choice not in ("1", "2"):
+                    return False
+                custom = cert_choice == "2"
+            if managed_proxy_kind() == "caddy":
+                remove_managed_proxy("caddy", silent=True)
+            deploy_nginx(s, ask=ask, custom_certs=custom)
+            ui_ok(f"本机 Nginx 反代已生效：{sites_label}")
+            ui_info(f"配置文件：{NGINX_CONF}")
+        else:
+            fmt = ask("查看配置模板（1 Caddy / 2 Nginx，回车取消）").strip()
+            if fmt not in ("1", "2"):
+                return False
+            ui_clear()
+            ui_title("Caddy 反代配置片段" if fmt == "1" else "Nginx 反代配置片段", "适用于独立反代服务器")
+            print()
+            proxy(fmt == "1", s["publicOrigin"], s["agentOrigin"], s["publicListen"])
     except SystemExit as exc:
         ui_err(str(exc))
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = exc.output.decode(errors="replace").strip().splitlines()[-1] if isinstance(exc, subprocess.CalledProcessError) and exc.output else str(exc)
+        ui_err(f"反代配置失败：{detail}")
     pause()
     return True
+
+
+def sync_or_prompt_proxy(ask, pause, s=None, heading="配置本机反代"):
+    s = s or status()
+    kind = managed_proxy_kind()
+    if not has_proxy_target(s):
+        if kind:
+            remove_managed_proxy(kind)
+            pause()
+            return True
+        return False
+    if kind:
+        try:
+            if kind == "caddy":
+                deploy_caddy(s)
+                ui_ok("已自动同步更新本机 Caddy 反代并重载")
+            else:
+                deploy_nginx(s, ask=ask)
+                ui_ok("已自动同步更新本机 Nginx 反代并重载")
+        except SystemExit as exc:
+            ui_err(f"自动同步本机反代失败：{exc}")
+        except (OSError, subprocess.CalledProcessError) as exc:
+            detail = exc.output.decode(errors="replace").strip().splitlines()[-1] if isinstance(exc, subprocess.CalledProcessError) and exc.output else str(exc)
+            ui_err(f"自动同步本机反代失败：{detail}")
+        pause()
+        return True
+    return setup_proxy_interactive(ask, pause, s, heading=heading)
 
 
 def access_info(s=None, show_setup_token=True):
@@ -786,6 +1105,7 @@ def access_info(s=None, show_setup_token=True):
     if s["agentMode"] != "disabled":
         ui_kv("Agent 监听", s["agentListen"])
     ui_kv("探针地址", s["monitorOrigin"] or f"{c_d}未设置{c_0}")
+    ui_kv("本机反代", proxy_status_text(s))
     setup_label = SETUP[s["setupState"]]
     if s["setupState"] == "initialized":
         setup_text = f"{c_g}{setup_label}{c_0}"
@@ -898,7 +1218,7 @@ def install_menu(ask, confirm, pause, present, retained):
     s = status()
     ui_ok(f"Raydeck {s['version'] or version} 安装完成")
     access_info(s)
-    if not prompt_proxy(ask, pause, s, heading="反代配置引导"):
+    if not sync_or_prompt_proxy(ask, pause, s, heading="配置本机反代"):
         pause()
 
 
@@ -927,8 +1247,8 @@ def ports_menu(ask, confirm, pause):
                 print()
                 ui_ok("已随机更换管理与订阅端口")
                 tunnel(s["adminListen"], styled=True)
-                ui_warn(f"反代上游端口已变为 {s['publicListen']}")
-                if not prompt_proxy(ask, pause, s, heading="更新反代配置"):
+                if not sync_or_prompt_proxy(ask, pause, s, heading="更新本机反代"):
+                    ui_warn(f"若反代在其他服务器，请将上游端口更新为 {s['publicListen']}")
                     pause()
             elif choice in ("1", "2", "3"):
                 if choice == "3":
@@ -948,8 +1268,8 @@ def ports_menu(ask, confirm, pause):
                     tunnel(s["adminListen"], styled=True)
                     pause()
                 elif choice == "2":
-                    ui_warn(f"反代上游端口已变为 {s['publicListen']}")
-                    if not prompt_proxy(ask, pause, s, heading="更新反代配置"):
+                    if not sync_or_prompt_proxy(ask, pause, s, heading="更新本机反代"):
+                        ui_warn(f"若反代在其他服务器，请将上游端口更新为 {s['publicListen']}")
                         pause()
                 elif choice == "3":
                     ui_info(f"当前 Agent 监听：{s['agentListen']}")
@@ -967,6 +1287,7 @@ def origins_menu(ask, confirm, pause):
         ui_clear()
         s = status()
         locked = s["publicOriginLocked"]
+        kind = managed_proxy_kind()
         ui_title("域名与反代配置", f"订阅上游监听 {s['publicListen']}")
         print()
         pub_desc = s["publicOrigin"] + ("（已锁定）" if locked else "") if s["publicOrigin"] else "未设置"
@@ -976,10 +1297,12 @@ def origins_menu(ask, confirm, pause):
         ui_item("1", "订阅域名", pub_desc)
         ui_item("2", "Agent 接入", agent_desc)
         ui_item("3", "探针域名", mon_desc)
-        ui_item("4", "生成 Caddy 反代配置", "复制到 Caddyfile 即可生效")
-        ui_item("5", "生成 Nginx 反代配置", "复制到站点配置并补证书")
+        ui_item("4", "配置本机反代", f"当前 {kind.upper()}（点击可重新配置或切换）" if kind else "自动配置 Caddy 或 Nginx + 证书")
+        ui_item("5", "仅查看反代配置片段", "反代在独立服务器时复制使用")
+        if kind:
+            ui_item("6", "移除本机反代配置", f"删除 {kind.upper()} 托管配置并重载")
         if locked:
-            ui_item("6", "解锁订阅域名", "允许在管理面板自由修改")
+            ui_item("7", "解锁订阅域名", "允许在管理面板自由修改")
         print()
         ui_rule()
         ui_item("0", "返回 Raydeck 主页")
@@ -1006,7 +1329,7 @@ def origins_menu(ask, confirm, pause):
                             opts["agent_origin"] = new_agent
                 s = change(**opts)
                 ui_ok("订阅域名已更新")
-                if not prompt_proxy(ask, pause, s, heading="反代配置引导"):
+                if not sync_or_prompt_proxy(ask, pause, s, heading="配置本机反代"):
                     pause()
             elif choice == "2":
                 pub = s["publicOrigin"]
@@ -1026,7 +1349,7 @@ def origins_menu(ask, confirm, pause):
                     value = "" if raw == "-" else normalize_origin_input(raw, "agent")
                 s = change(agent_origin=value)
                 ui_ok("Agent 接入已更新")
-                if not prompt_proxy(ask, pause, s, heading="反代配置引导"):
+                if not sync_or_prompt_proxy(ask, pause, s, heading="配置本机反代"):
                     pause()
             elif choice == "3":
                 raw = ask("探针域名（tz.example.com，回车不改，- 清空）")
@@ -1036,13 +1359,21 @@ def origins_menu(ask, confirm, pause):
                 change(monitor_origin="" if value == "-" else value)
                 ui_ok("探针域名已更新")
                 pause()
-            elif choice in ("4", "5"):
-                ui_clear()
-                ui_title("Caddy 反代配置" if choice == "4" else "Nginx 反代配置", "复制到反代服务器并重载即可生效")
-                print()
-                proxy(choice == "4", s["publicOrigin"], s["agentOrigin"], s["publicListen"])
-                pause()
-            elif choice == "6" and locked:
+            elif choice == "4":
+                setup_proxy_interactive(ask, pause, s, heading="配置本机反代")
+            elif choice == "5":
+                fmt = ask("查看配置模板（1 Caddy / 2 Nginx，回车取消）").strip()
+                if fmt in ("1", "2"):
+                    ui_clear()
+                    ui_title("Caddy 反代配置片段" if fmt == "1" else "Nginx 反代配置片段", "适用于独立反代服务器")
+                    print()
+                    proxy(fmt == "1", s["publicOrigin"], s["agentOrigin"], s["publicListen"])
+                    pause()
+            elif choice == "6" and kind:
+                if confirm(f"移除本机 {kind.upper()} 托管反代配置", default=False):
+                    remove_managed_proxy(kind)
+                    pause()
+            elif choice == "7" and locked:
                 change(unlock_public_origin=True)
                 ui_ok("已解锁订阅域名")
                 pause()
@@ -1204,7 +1535,7 @@ def _menu_summary(present, retained):
     else:
         sub_text = f"{c_d}未设置{c_0}"
     agent_text = AGENT_MODES.get(s["agentMode"], s["agentMode"])
-    ui_info(f"订阅  {sub_text}  ·  Agent {agent_text}")
+    ui_info(f"订阅  {sub_text}  ·  Agent {agent_text}  ·  反代 {proxy_status_text(s)}")
     if s["setupState"] == "pending":
         ui_warn("管理员尚未完成首次绑定，选 1 查看接入信息与令牌")
     elif s["setupState"] in ("expired", "missing"):

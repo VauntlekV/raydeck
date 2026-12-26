@@ -161,7 +161,12 @@ class ManagementTest(unittest.TestCase):
         self.ns = ns = {}
         exec(compile(script.replace("/var/lib/raydeck/local", str(root / "data/local")), str(SCRIPT), "exec"), ns)
         ns.update(APP=root / "app", SHORTCUT=root / "bin/raydeck", SYSTEM=root / "system", ENV=root / "etc/env",
-                  BIN=root / "app/raydeck-controller", MARKER=root / "app/installed")
+                  BIN=root / "app/raydeck-controller", MARKER=root / "app/installed",
+                  NGINX_CONF=root / "nginx/conf.d/raydeck.conf",
+                  CADDY_CONF=root / "caddy/conf.d/raydeck.caddy",
+                  CADDYFILE=root / "caddy/Caddyfile",
+                  ACME_WEBROOT=root / "www/raydeck-acme",
+                  LETSENCRYPT_LIVE=root / "letsencrypt/live")
         self.env = ns["ENV"]
         for path in (ns["APP"], ns["SYSTEM"], self.env.parent, ns["DATA"]):
             path.mkdir(parents=True)
@@ -241,8 +246,8 @@ class ManagementTest(unittest.TestCase):
             self.cli("menu", tty=True)
         self.ns["open"].reset_mock()
         self.sql("INSERT INTO console_owner VALUES(1)")
-        # 1 查看接入信息 -> 回车返回 -> 2 域名与反代 -> 4 Caddy -> 回车继续 -> 回车返回主页 -> 0 退出
-        raw = self.menu("1\n\n2\n4\n\n\n0\n")
+        # 1 查看接入信息 -> 回车返回 -> 2 域名与反代 -> 5 仅查看模板 -> 1 Caddy -> 回车继续 -> 回车返回主页 -> 0 退出
+        raw = self.menu("1\n\n2\n5\n1\n\n\n0\n")
         self.assertIn("\x1b[2J\x1b[H", raw)
         out = self.strip_ansi(raw)
         self.assertIn("当前版本", out)
@@ -257,40 +262,89 @@ class ManagementTest(unittest.TestCase):
         self.assertEqual(self.ns["open"].call_count, 1)
 
     def test_menu_configuration(self):
-        # 进菜单 3 改管理端口和订阅端口（改完订阅端口跳过反代引导）-> 回车返回主页
-        # 再进菜单 2 改订阅域名（裸域名），回车默认同步 Agent 为 sub.example/agent，再选 1 当场生成 Caddy 反代配置 -> 回车返回退出
-        raw = self.menu(
-            "3\n"
-            "1\n23001\n\n"
-            "2\n23002\n\n\n"
-            "\n"
-            "2\n"
-            "1\nsub.example\n\n1\n\n"
-            "\n"
-            "\n"
-        )
+        # 进菜单 3 改管理端口和订阅端口（改完订阅端口跳过反代配置）-> 回车返回主页
+        # 再进菜单 2 改订阅域名（裸域名），回车默认同步 Agent 为 sub.example/agent，再选 1 自动配置本机 Caddy -> 回车返回退出
+        with patch.object(self.ns["shutil"], "which", return_value="/usr/bin/caddy"):
+            raw = self.menu(
+                "3\n"
+                "1\n23001\n\n"
+                "2\n23002\n\n\n"
+                "\n"
+                "2\n"
+                "1\nsub.example\n\n1\n\n"
+                "\n"
+                "\n"
+            )
         out = self.strip_ansi(raw)
         self.assertIn("127.0.0.1:23001:127.0.0.1:23001", out)
-        self.assertIn("反代上游端口已变为 [::1]:23002", out)
+        self.assertIn("本机 Caddy 反代已生效", out)
         self.assertNotIn("已自动补全协议", out)
-        self.assertIn("reverse_proxy [::1]:23002", out)
+        self.assertTrue(self.ns["CADDY_CONF"].is_file())
+        self.assertIn("reverse_proxy [::1]:23002", self.ns["CADDY_CONF"].read_text())
+        self.assertIn("import ", self.ns["CADDYFILE"].read_text())
+        # 已有托管 Caddy 后，改订阅端口自动热同步更新反代配置（无需再次选反代方式）
+        with patch.object(self.ns["shutil"], "which", return_value="/usr/bin/caddy"):
+            raw_sync = self.menu("3\n2\n23099\n\n\n0\n")
+        self.assertIn("已自动同步更新本机 Caddy 反代并重载", self.strip_ansi(raw_sync))
+        self.assertIn("reverse_proxy [::1]:23099", self.ns["CADDY_CONF"].read_text())
         state = self.status()
         self.assertEqual(state["publicOrigin"], "https://sub.example")
         self.assertEqual(state["agentMode"], "websocket")
         self.assertEqual(state["agentOrigin"], "https://sub.example/agent")
-        # 菜单 2：修改探针回环地址 -> 清空订阅域名 -> 禁用 Agent -> 返回退出
-        self.menu(
-            "2\n"
-            "3\n127.0.0.1:8080\n\n"
-            "1\n-\n\n\n"
-            "2\n-\n\n"
-            "\n"
-            "0\n"
-        )
+        # 菜单 2：修改探针回环地址 -> 清空订阅域名 -> 禁用 Agent（清空所有反代目标后自动清理托管 Caddy）-> 返回退出
+        with patch.object(self.ns["shutil"], "which", return_value="/usr/bin/caddy"):
+            self.menu(
+                "2\n"
+                "3\n127.0.0.1:8080\n\n"
+                "1\n-\n\n"
+                "2\n-\n\n"
+                "\n"
+                "0\n"
+            )
+        self.assertFalse(self.ns["CADDY_CONF"].exists())
         state = self.status()
         self.assertEqual(state["publicOrigin"], "")
         self.assertEqual(state["agentMode"], "disabled")
         self.assertEqual(state["monitorOrigin"], "http://127.0.0.1:8080")
+
+    def test_auto_nginx_and_rollback(self):
+        # 1. 自动 Nginx + Certbot 签发（模拟 certbot 签发后生成证书文件）
+        live = self.ns["LETSENCRYPT_LIVE"] / "default.example"
+        orig_run = self.ns["run"].side_effect
+
+        def nginx_run(*args):
+            if args[0] == "certbot":
+                live.mkdir(parents=True, exist_ok=True)
+                (live / "fullchain.pem").write_text("CERT")
+                (live / "privkey.pem").write_text("KEY")
+                return b"ok"
+            return orig_run(*args)
+
+        self.ns["run"].side_effect = nginx_run
+        with patch.object(self.ns["shutil"], "which", return_value="/usr/bin/nginx"):
+            self.ns["deploy_nginx"](self.status())
+        conf = self.ns["NGINX_CONF"].read_text()
+        self.assertIn("server_name default.example;", conf)
+        self.assertIn(f"ssl_certificate {live / 'fullchain.pem'};", conf)
+        self.assertIn("acme-challenge", conf)
+        self.assertIn("proxy_pass http://[::1]:22002;", conf)
+        # 2. nginx -t 校验失败时完整回滚原配置
+        before = self.ns["NGINX_CONF"].read_bytes()
+
+        def fail_test(*args):
+            if args == ("nginx", "-t"):
+                raise subprocess.CalledProcessError(1, args, b"bad config")
+            return orig_run(*args)
+
+        self.ns["run"].side_effect = fail_test
+        with patch.object(self.ns["shutil"], "which", return_value="/usr/bin/nginx"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.ns["deploy_nginx"](dict(self.status(), publicListen="127.0.0.1:29999"))
+        self.assertEqual(self.ns["NGINX_CONF"].read_bytes(), before)
+        # 3. 卸载主控时自动清理托管反代配置
+        self.ns["run"].side_effect = orig_run
+        self.cli("uninstall")
+        self.assertFalse(self.ns["NGINX_CONF"].exists())
 
     def test_menu_services_and_logs(self):
         run = self.ns["run"] = Mock(return_value=b"ok\n/Sub/x\n/MIHOMO/x\n/lookup/x\nToken\nAuthorization\nINVITE\n")
@@ -386,14 +440,16 @@ class ManagementTest(unittest.TestCase):
             setupState="pending"))
         self.ns["setup"] = Mock(return_value="A" * 32)
         # 菜单 1 安装 -> 版本回车(latest) -> 订阅 sub.example -> Agent 回车(默认 sub.example/agent)
-        # -> 探针 mon.example -> 确认安装回车(默认 Y) -> 装完当场选 1 生成 Caddy 配置 -> 回车继续 -> 退出
-        raw = self.menu("1\n\nsub.example\n\nmon.example\n\n1\n\n0\n")
+        # -> 探针 mon.example -> 确认安装回车(默认 Y) -> 装完当场选 1 自动部署本机 Caddy -> 回车继续 -> 退出
+        with patch.object(self.ns["shutil"], "which", return_value="/usr/bin/caddy"):
+            raw = self.menu("1\n\nsub.example\n\nmon.example\n\n1\n\n0\n")
         self.ns["configure"].assert_called_once_with("install", minimum="", quiet=True, version="latest",
             admin_port="random", public_port="random", public_origin="https://sub.example",
             agent_origin="https://sub.example/agent", monitor_origin="https://mon.example")
         out = self.strip_ansi(raw)
         self.assertIn("A" * 32, out)
-        self.assertIn("reverse_proxy 127.0.0.1:22002", out)
+        self.assertIn("本机 Caddy 反代已生效", out)
+        self.assertIn("reverse_proxy 127.0.0.1:22002", self.ns["CADDY_CONF"].read_text())
 
     def test_tunnel(self):
         for connection, expected in (("x 1 8.8.8.8 2222", "2222 root@8.8.8.8"),
