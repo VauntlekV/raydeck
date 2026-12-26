@@ -71,12 +71,18 @@ jobs:
           cargo clippy --locked --target x86_64-unknown-linux-musl --all-targets -- -D warnings
           cargo test --locked --target x86_64-unknown-linux-musl
 
-  build-release:
+  build-agent:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Validate release tag
         run: |
@@ -86,26 +92,64 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: agent
-          prefix-key: v1-rust-release
+          prefix-key: v1-rust-release-${{ matrix.arch }}
           add-job-id-key: false
 
       - uses: mlugg/setup-zig@v2
+        if: matrix.arch == 'arm64'
         with:
           version: 0.14.1
 
       - name: Install musl compiler
+        if: matrix.arch == 'amd64'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build static Agent (${{ matrix.arch }})
+        env:
+          RAYDECK_GITHUB_REPO: ${{ github.repository }}
+          RAYDECK_AGENT_VERSION: ${{ github.ref_name }}
+        run: |
+          agent=$(sh deploy/build-agent.sh "${{ matrix.arch }}")
+          mkdir -p local/prebuilt-agents
+          gzip -cn "$agent" > "local/prebuilt-agents/agent-${{ matrix.arch }}.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-agent-${{ matrix.arch }}
+          path: local/prebuilt-agents/agent-${{ matrix.arch }}.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [test-go, test-frontend-deploy, test-rust, build-agent]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-agent-amd64
+          path: local/prebuilt-agents
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-agent-arm64
+          path: local/prebuilt-agents
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
       - uses: actions/setup-node@v4
         with:
@@ -121,6 +165,8 @@ jobs:
           RAYDECK_COMMIT: ${{ github.sha }}
           RAYDECK_WRITE_FRONTEND: "1"
           RAYDECK_BUILD_RELEASE: "1"
+          RAYDECK_PREBUILT_AGENT_AMD64: local/prebuilt-agents/agent-amd64.gz
+          RAYDECK_PREBUILT_AGENT_ARM64: local/prebuilt-agents/agent-arm64.gz
         run: sh deploy/build-distribution.sh
 
       - name: Verify release artifacts
@@ -159,33 +205,6 @@ jobs:
               assert sums[asset["file"]] == asset["sha256"], (arch, asset)
           print("Release artifact self-check passed for", manifest["version"])
           PY
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-artifacts
-          path: local/release/
-          if-no-files-found: error
-          retention-days: 1
-
-  publish:
-    needs: [test-go, test-frontend-deploy, test-rust, build-release]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-artifacts
-          path: local/release
-
-      - name: Verify downloaded artifacts
-        run: |
-          cd local/release
-          sha256sum -c SHA256SUMS
 
       - name: Publish immutable GitHub Release
         shell: bash

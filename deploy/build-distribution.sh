@@ -34,8 +34,19 @@ if [ "$tag" != latest ] || [ -n "${RAYDECK_REVISION:-}" ]; then
   export RAYDECK_AGENT_VERSION="${RAYDECK_REVISION:-$tag}"
 fi
 for arch in amd64 arm64; do
-  agent=$(sh deploy/build-agent.sh "$arch")
-  gzip -cn "$agent" >"$stage/agent-$arch.gz"
+  prebuilt=""
+  case "$arch" in
+    amd64) prebuilt="${RAYDECK_PREBUILT_AGENT_AMD64:-}" ;;
+    arm64) prebuilt="${RAYDECK_PREBUILT_AGENT_ARM64:-}" ;;
+  esac
+  if [ -n "$prebuilt" ]; then
+    [ -s "$prebuilt" ] || { echo "Missing prebuilt agent archive: $prebuilt" >&2; exit 1; }
+    gzip -t "$prebuilt"
+    cp "$prebuilt" "$stage/agent-$arch.gz"
+  else
+    agent=$(sh deploy/build-agent.sh "$arch")
+    gzip -cn "$agent" >"$stage/agent-$arch.gz"
+  fi
 done
 
 sed \
@@ -68,17 +79,26 @@ if [ "${RAYDECK_BUILD_RELEASE:-0}" = 1 ]; then
   rev="${RAYDECK_REVISION:-$tag}"
   commit="${RAYDECK_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
   published_at="${RAYDECK_PUBLISHED_AT:-$(date +%s)}"
-  for arch in amd64 arm64; do
-    GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -buildvcs=false \
-      -ldflags="-s -w -X main.revision=$rev" -o "$stage/raydeck-controller" ./cmd/controller
-    gzip -cn "$stage/raydeck-controller" >"$stage/raydeck-controller-linux-$arch.gz"
-    rm -f "$stage/raydeck-controller"
+  build_go_arch() {
+    arch="$1"
+    GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+      -ldflags="-s -w -X main.revision=$rev" -o "$stage/raydeck-controller-$arch" ./cmd/controller
+    gzip -cn "$stage/raydeck-controller-$arch" >"$stage/raydeck-controller-linux-$arch.gz"
+    rm -f "$stage/raydeck-controller-$arch"
 
-    GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -buildvcs=false \
-      -ldflags="-s -w" -o "$stage/raydeck-ops" ./cmd/raydeck-ops
-    gzip -cn "$stage/raydeck-ops" >"$stage/raydeck-ops-linux-$arch.gz"
-    rm -f "$stage/raydeck-ops"
-  done
+    GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+      -ldflags="-s -w" -o "$stage/raydeck-ops-$arch" ./cmd/raydeck-ops
+    gzip -cn "$stage/raydeck-ops-$arch" >"$stage/raydeck-ops-linux-$arch.gz"
+    rm -f "$stage/raydeck-ops-$arch"
+  }
+  build_go_arch amd64 &
+  pid_amd64=$!
+  build_go_arch arm64 &
+  pid_arm64=$!
+  status=0
+  wait "$pid_amd64" || status=$?
+  wait "$pid_arm64" || status=$?
+  [ "$status" -eq 0 ] || exit "$status"
 
   amd64_sha=$(digest "$stage/raydeck-controller-linux-amd64.gz")
   arm64_sha=$(digest "$stage/raydeck-controller-linux-arm64.gz")

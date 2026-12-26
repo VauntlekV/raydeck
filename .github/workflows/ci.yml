@@ -132,27 +132,70 @@ jobs:
     needs: plan
     if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.build_agents == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: agent
-          prefix-key: v1-rust-release
+          prefix-key: v1-rust-release-${{ matrix.arch }}
           add-job-id-key: false
 
       - uses: mlugg/setup-zig@v2
+        if: matrix.arch == 'arm64'
         with:
           version: 0.14.1
 
       - name: Install musl compiler
+        if: matrix.arch == 'amd64'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - name: Build static Agents
+      - name: Build static Agent (${{ matrix.arch }})
+        run: |
+          agent=$(sh deploy/build-agent.sh "${{ matrix.arch }}")
+          mkdir -p local/prebuilt-agents
+          gzip -cn "$agent" > "local/prebuilt-agents/agent-${{ matrix.arch }}.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-agent-${{ matrix.arch }}
+          path: local/prebuilt-agents/agent-${{ matrix.arch }}.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  verify-distribution:
+    needs: [plan, build-agents]
+    if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.build_agents == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-agent-amd64
+          path: local/prebuilt-agents
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-agent-arm64
+          path: local/prebuilt-agents
+
+      - name: Verify distribution scripts
+        env:
+          RAYDECK_PREBUILT_AGENT_AMD64: local/prebuilt-agents/agent-amd64.gz
+          RAYDECK_PREBUILT_AGENT_ARM64: local/prebuilt-agents/agent-arm64.gz
         run: |
           sh deploy/build-distribution.sh
           for script in local/release/install.sh local/release/install-controller.sh; do
