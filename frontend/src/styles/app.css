@@ -522,6 +522,102 @@ select:focus-visible {
   border-color: var(--ink);
 }
 
+.hw-input:disabled,
+.hw-select:disabled {
+  background: var(--recess);
+  color: var(--ink-2);
+  border-color: var(--seam);
+  cursor: not-allowed;
+  opacity: 0.78;
+}
+
+.hw-input-addon-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.hw-input-addon-wrap .hw-input {
+  padding-right: 74px;
+}
+
+.hw-input-addon-wrap.hw-input-addon-single .hw-input {
+  padding-right: 54px;
+}
+
+.hw-input-addons {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hw-input-chip-text {
+  font-family: var(--font-sans);
+  min-width: 38px;
+  padding: 0 7px;
+  letter-spacing: 0.01em;
+}
+
+.hw-input-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  min-width: 28px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--seam-strong);
+  background: var(--plate-alt);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast),
+    background-color var(--dur-fast),
+    color var(--dur-fast),
+    transform 90ms var(--ease-press);
+}
+
+.hw-input-chip:hover:not(:disabled) {
+  border-color: var(--signal);
+  background: var(--plate-hover);
+  color: var(--ink);
+}
+
+.hw-input-chip:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.hw-input-chip.is-active {
+  border-color: var(--key-active-border);
+  background: var(--key-active-bg);
+  color: var(--key-active-fg);
+}
+
+.hw-input-chip.is-active:hover:not(:disabled) {
+  background: var(--key-active-hover);
+  border-color: var(--signal);
+  color: var(--key-active-fg);
+}
+
+.hw-input-chip:disabled {
+  background: var(--recess);
+  border-color: var(--seam);
+  color: var(--ink-3);
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
 .yaml-editor {
   width: 100%;
   min-height: 300px;
@@ -3628,7 +3724,6 @@ html.theme-animating .hw-select {
   height: 78px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scroll-snap-type: y proximity;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -3655,7 +3750,6 @@ html.theme-animating .hw-select {
 .probe-ping-row {
   height: 24px;
   flex-shrink: 0;
-  scroll-snap-align: start;
   display: grid;
   grid-template-columns: 54px minmax(0, 1fr) 62px;
   align-items: center;
@@ -5193,6 +5287,13 @@ button.exit-ip-mini.is-active {
   color: var(--signal);
 }
 
+.exit-strategy-hint {
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
 .exit-whitelist-panel {
   display: flex;
   flex-direction: column;
@@ -5307,4 +5408,100 @@ button.exit-ip-mini.is-active {
   border-radius: var(--radius-xs);
   border: 1px solid var(--seam);
   background: var(--recess);
+}
+
+/* Route Multi-Protocol Editor */
+.route-proto-bar {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  width: 100%;
+  padding: 3px;
+  gap: 3px;
+}
+
+.route-proto-bar .seg-switch-btn {
+  height: 31px;
+  padding: 0 8px;
+  font-size: 12.5px;
+}
+
+.route-proto-bar .seg-switch-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.route-proto-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--seam-strong);
+  background: var(--recess);
+}
+
+.route-proto-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.route-proto-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: 0.02em;
+}
+
+.route-port-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: var(--recess);
+  border: 1px solid var(--seam-strong);
+  color: var(--ink-2);
+}
+
+.route-port-badge.is-udp {
+  color: var(--signal);
+  border-color: var(--signal);
+}
+
+.route-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+
+.route-inline-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--signal);
+  cursor: pointer;
+}
+
+.route-field-hint {
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+@media (max-width: 600px) {
+  .route-proto-bar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }

@@ -437,6 +437,8 @@ async function seedDemoData(token) {
       db.prepare("INSERT INTO managed_nodes(node_id, ready) VALUES (?, ?)").run(n.id, n.ready);
       db.prepare("INSERT INTO publishers(node) VALUES (?)").run(n.id);
       db.prepare("INSERT INTO inbound_publishers(node) VALUES (?)").run(n.id);
+      db.prepare("INSERT INTO inbound_v2_publishers(node) VALUES (?)").run(n.id);
+      db.prepare("INSERT INTO unlimited_publishers(node) VALUES (?)").run(n.id);
       db.prepare("INSERT INTO routing_publishers(node) VALUES (?)").run(n.id);
       db.prepare("INSERT INTO core_publishers(node) VALUES (?)").run(n.id);
       if (n.telemetry) db.prepare("INSERT INTO telemetry_publishers(node) VALUES (?)").run(n.id);

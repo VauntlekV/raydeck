@@ -26,16 +26,23 @@ import type {
   Seat,
 } from "../types";
 import {
+  protocolDisplayLabel,
+  transportDisplayLabel,
+} from "../routeProtocol";
+import {
   formatBytes,
-  formatDate,
+  formatExpiry,
   formatHostPort,
   formatRate,
   formatRelative,
   isIPv6Address,
+  isUnlimitedExpiry,
+  isUnlimitedQuota,
   loadNodeDetail,
   portMessage,
 } from "../api";
 import { getAgentVersionView } from "../agentVersion";
+import { resolveEffectiveExitStrategy } from "../exitStrategy";
 import { Modal } from "./Overlays";
 import { NavStrip } from "./Motion";
 import { ExitChip, InboundChip } from "./NodeTargetChips";
@@ -638,7 +645,7 @@ export function NodeDetailModal({
                         <InboundChip inboundTag={inb.inboundTag} compact />
                         <span className="spec-tag mono">{inb.groupId}</span>
                         <span className="spec-tag mono">
-                          {(inb.transport || "tcp").toUpperCase()}
+                          {protocolDisplayLabel(inb.protocol)} · {transportDisplayLabel(inb.transport)}
                           {inb.clientFlow && inb.clientFlow !== "none" ? ` · ${inb.clientFlow}` : ""}
                         </span>
                         {inb.publishState && (
@@ -702,7 +709,15 @@ export function NodeDetailModal({
                           <ExitChip tag={ex.tag} compact />
                           <strong style={{ fontSize: 13 }}>{ex.name}</strong>
                           <span className="spec-tag mono">{ex.protocol.toUpperCase()}</span>
-                          <span className="spec-tag">{IP_STRATEGY_LABELS[ex.ipStrategy] || ex.ipStrategy}</span>
+                          <span className="spec-tag">
+                            {IP_STRATEGY_LABELS[
+                              resolveEffectiveExitStrategy(
+                                ex.ipStrategy,
+                                ex.outboundIpv4,
+                                ex.outboundIpv6,
+                              )
+                            ] || ex.ipStrategy}
+                          </span>
                           {ex.whitelistEnabled !== false ? (
                             <span className="spec-tag">
                               白名单 · {ex.effectiveWhitelistIps?.length ?? 0} IP
@@ -919,9 +934,12 @@ export function NodeDetailModal({
           ) : (
             <div className="node-detail-list">
               {detail.members.map((m) => {
-                const usedBytes = Math.max(0, m.quotaBytes - m.remainingBytes);
+                const unlimitedQuota = isUnlimitedQuota(m.quotaBytes);
+                const usedBytes = unlimitedQuota
+                  ? m.uploadBytes + m.downloadBytes
+                  : Math.max(0, m.quotaBytes - m.remainingBytes);
                 const pct =
-                  m.quotaBytes > 0
+                  !unlimitedQuota && m.quotaBytes > 0
                     ? Math.min(100, Math.round((usedBytes / m.quotaBytes) * 100))
                     : 0;
                 const active = m.reasons.length === 0;
@@ -961,10 +979,20 @@ export function NodeDetailModal({
                     </div>
                     <div className="node-detail-row-meta num">
                       <span>
-                        已用 {formatBytes(usedBytes)} / {formatBytes(m.quotaBytes)} ({pct}%)
+                        {unlimitedQuota
+                          ? `已用 ${formatBytes(usedBytes)} / 无限`
+                          : `已用 ${formatBytes(usedBytes)} / ${formatBytes(m.quotaBytes)} (${pct}%)`}
                       </span>
-                      <span>余量 {formatBytes(m.remainingBytes)}</span>
-                      <span>到期 {formatDate(m.expiresAt)}</span>
+                      <span>
+                        {unlimitedQuota
+                          ? "余量 不限"
+                          : `余量 ${formatBytes(m.remainingBytes)}`}
+                      </span>
+                      <span>
+                        {isUnlimitedExpiry(m.expiresAt)
+                          ? "长期有效"
+                          : `到期 ${formatExpiry(m.expiresAt)}`}
+                      </span>
                       {m.exitPolicy && m.exitPolicy !== "direct" && (
                         <span className="mono">出口 {m.exitPolicy}</span>
                       )}

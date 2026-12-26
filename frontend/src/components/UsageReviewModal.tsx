@@ -459,7 +459,10 @@ export function UsageReviewModal({
                 targetPeriod && targetPeriod.resetsAt <= Date.now(),
               );
               const newCarryDebt =
-                isPastPeriod && seat && Date.now() < seat.expiresAt
+                baseQuota > 0 &&
+                isPastPeriod &&
+                seat &&
+                (seat.expiresAt === 0 || Date.now() < seat.expiresAt)
                   ? Math.max(0, afterUsed - baseQuota) -
                     Math.max(0, baseUsed - baseQuota)
                   : 0;

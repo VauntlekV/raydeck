@@ -45,9 +45,10 @@ import {
   GiB,
   Unauthorized,
   buildOutboundConfigJson,
-  daysUntil,
   formatRevision,
   hasAvailableUpdate,
+  isExpiringSeat,
+  isLowQuotaSeat,
   loadCarrierRoutes,
   loadInitialData,
   loadMonitor,
@@ -412,9 +413,7 @@ export function App() {
       seats.filter(
         (s) =>
           !s.reasons.includes("expired") &&
-          (s.review ||
-            daysUntil(s.expiresAt) <= 7 ||
-            s.remainingBytes / Math.max(1, s.quotaBytes) <= 0.1),
+          (s.review || isExpiringSeat(s) || isLowQuotaSeat(s)),
       ).length,
     [seats],
   );
@@ -481,11 +480,12 @@ export function App() {
     exitPolicy: string;
   }) => {
     try {
-      const expiresAt = Date.now() + p.days * DAY;
+      const expiresAt = p.days <= 0 ? 0 : Date.now() + p.days * DAY;
+      const quotaBytes = p.quotaGiB <= 0 ? 0 : Math.round(p.quotaGiB * GiB);
       const created = await request<{ id: string }>("admin/seats", "POST", {
         memberId: p.memberId,
         groupId: p.groupId,
-        quotaBytes: Math.round(p.quotaGiB * GiB),
+        quotaBytes,
         ipLimit: p.ipLimit,
         expiresAt,
       });
@@ -512,8 +512,11 @@ export function App() {
   const handleRenewSeat = async (seat: Seat, addDays: number) => {
     try {
       const expired = seat.reasons.includes("expired");
-      const base = expired ? Date.now() : seat.expiresAt;
-      const nextExpires = base + addDays * DAY;
+      const nextExpires =
+        addDays <= 0
+          ? 0
+          : (expired || seat.expiresAt === 0 ? Date.now() : seat.expiresAt) +
+            addDays * DAY;
       await request(
         "admin/seats/" + encodeURIComponent(seat.id) + "/renewals",
         "POST",
@@ -523,7 +526,14 @@ export function App() {
         },
       );
       await refreshAll();
-      toast(`续费成功 (+${addDays} 天)`, "success");
+      toast(
+        addDays <= 0
+          ? "已设为长期有效"
+          : seat.expiresAt === 0
+            ? `已改为 ${addDays} 天有效期`
+            : `续费成功 (+${addDays} 天)`,
+        "success",
+      );
       return true;
     } catch (err) {
       handleApiError(err);
@@ -537,7 +547,7 @@ export function App() {
     isDefault: boolean,
   ) => {
     try {
-      const quotaBytes = Math.round(newQuotaGiB * GiB);
+      const quotaBytes = newQuotaGiB <= 0 ? 0 : Math.round(newQuotaGiB * GiB);
       if (isDefault) {
         await request(
           "admin/seats/" + encodeURIComponent(seat.id) + "/default-quota",
@@ -557,7 +567,9 @@ export function App() {
       }
       await refreshAll();
       toast(
-        `${isDefault ? "默认额度" : "本期额度"}已调整为 ${newQuotaGiB} GiB`,
+        quotaBytes === 0
+          ? `${isDefault ? "默认额度" : "本期额度"}已设为无限`
+          : `${isDefault ? "默认额度" : "本期额度"}已调整为 ${newQuotaGiB} GiB`,
         "success",
       );
       return true;

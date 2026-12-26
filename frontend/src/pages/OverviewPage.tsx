@@ -10,7 +10,15 @@ import type {
   StatsTrendMonth,
   Transfer,
 } from "../types";
-import { GiB, daysUntil, formatBytes, formatRelative } from "../api";
+import {
+  GiB,
+  daysUntil,
+  formatBytes,
+  formatRelative,
+  isExpiringSeat,
+  isLowQuotaSeat,
+  isUnlimitedQuota,
+} from "../api";
 
 export function OverviewPage({
   members,
@@ -37,10 +45,8 @@ export function OverviewPage({
 
   const unexpired = seats.filter((s) => !s.reasons.includes("expired"));
   const effectiveCount = seats.filter((s) => Boolean(s.effectiveRouteId)).length;
-  const expiringSeats = unexpired.filter((s) => daysUntil(s.expiresAt) <= 7);
-  const lowSeats = unexpired.filter(
-    (s) => s.remainingBytes / Math.max(1, s.quotaBytes) <= 0.1,
-  );
+  const expiringSeats = unexpired.filter((s) => isExpiringSeat(s));
+  const lowSeats = unexpired.filter((s) => isLowQuotaSeat(s));
   const reviewSeats = seats.filter((s) => s.review);
   const activeTransfers = transfers.filter(
     (t) => t.state === "pending" || t.state === "revoking",
@@ -54,9 +60,16 @@ export function OverviewPage({
     (a, s) => a + s.uploadBytes + s.downloadBytes + s.carriedBytes,
     0,
   );
-  const totalQuota = unexpired.reduce((a, s) => a + s.quotaBytes, 0);
+  const finiteUnexpired = unexpired.filter((s) => !isUnlimitedQuota(s.quotaBytes));
+  const finiteUsed = finiteUnexpired.reduce(
+    (a, s) => a + s.uploadBytes + s.downloadBytes + s.carriedBytes,
+    0,
+  );
+  const hasUnlimitedQuota = finiteUnexpired.length < unexpired.length;
+  const allUnlimitedQuota = hasUnlimitedQuota && finiteUnexpired.length === 0;
+  const totalQuota = finiteUnexpired.reduce((a, s) => a + s.quotaBytes, 0);
   const usedPct =
-    totalQuota > 0 ? Math.min(100, Math.round((totalUsed / totalQuota) * 100)) : 0;
+    totalQuota > 0 ? Math.min(100, Math.round((finiteUsed / totalQuota) * 100)) : 0;
   const alertTotal =
     lowSeats.length +
     expiringSeats.length +
@@ -135,7 +148,11 @@ export function OverviewPage({
                 当期全员已用流量
               </span>
               <span className="spec-tag spec-tag-signal mono">
-                已占 {usedPct}%
+                {allUnlimitedQuota
+                  ? "不限额度"
+                  : hasUnlimitedQuota
+                    ? `有限已占 ${usedPct}% · 含无限`
+                    : `已占 ${usedPct}%`}
               </span>
             </div>
             <div>
@@ -143,7 +160,12 @@ export function OverviewPage({
                 {formatBytes(totalUsed, 0)}
               </span>
               <span className="focal-unit num">
-                / {formatBytes(totalQuota, 0)}
+                /{" "}
+                {allUnlimitedQuota
+                  ? "无限"
+                  : hasUnlimitedQuota
+                    ? `${formatBytes(totalQuota, 0)} + 无限`
+                    : formatBytes(totalQuota, 0)}
               </span>
             </div>
             <div className="seg-meter">
@@ -151,7 +173,13 @@ export function OverviewPage({
                 <div
                   key={i}
                   style={{ "--seg-i": i } as CSSProperties}
-                  className={`seg-cell${i < Math.round((usedPct / 100) * 20) ? " lit-signal" : ""}`}
+                  className={`seg-cell${
+                    allUnlimitedQuota
+                      ? " lit-ok"
+                      : i < Math.round((usedPct / 100) * 20)
+                        ? " lit-signal"
+                        : ""
+                  }`}
                 />
               ))}
             </div>

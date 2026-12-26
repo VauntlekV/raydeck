@@ -102,6 +102,7 @@ export type NodeInfo = {
   firewallConflicts?: FirewallConflict[];
   sniProbeCapable?: boolean;
   exitCapable?: boolean;
+  inboundV2Capable?: boolean;
   publicIps?: string[];
   localIps?: string[];
 };
@@ -175,11 +176,46 @@ export type OwnerInfo = {
   updatedAt: number;
 };
 
+export type RouteProtocol =
+  | "vless"
+  | "shadowsocks"
+  | "hysteria"
+  | "trojan"
+  | "vmess";
+
+export type RouteTransport =
+  | "tcp"
+  | "xhttp"
+  | "ws"
+  | "grpc"
+  | "httpupgrade"
+  | "hysteria";
+
+export type RouteSecurity = "none" | "tls" | "reality";
+
+export type TLSCertMode = "" | "files" | "self_signed";
+
+export type SSMethod =
+  | "2022-blake3-aes-128-gcm"
+  | "2022-blake3-aes-256-gcm"
+  | "aes-128-gcm"
+  | "aes-256-gcm"
+  | "chacha20-ietf-poly1305"
+  | "xchacha20-ietf-poly1305";
+
+export type VlessEncPair = {
+  mode: "mlkem768" | "x25519";
+  decryption: string;
+  encryption: string;
+};
+
 export type Endpoint = {
   version: number;
   state: string;
   nodeBusy?: boolean;
   portError?: string;
+  inboundV2Capable?: boolean;
+  protocol?: RouteProtocol | "";
   listen: string;
   serverPort: number;
   host: string;
@@ -192,6 +228,20 @@ export type Endpoint = {
   sni: string;
   publicKey: string;
   shortId: string;
+  vlessEncryption?: string;
+  tlsCertMode?: TLSCertMode;
+  tlsCertFile?: string;
+  tlsKeyFile?: string;
+  tlsInsecure?: boolean;
+  grpcServiceName?: string;
+  grpcAuthority?: string;
+  grpcMultiMode?: boolean;
+  ssMethod?: SSMethod | "";
+  ssServerKey?: string;
+  hyObfsPassword?: string;
+  hyUpMbps?: number;
+  hyDownMbps?: number;
+  hyMasqUrl?: string;
 };
 
 export type Route = {
@@ -199,8 +249,10 @@ export type Route = {
   groupId: string;
   nodeId: string;
   inboundTag: string;
+  protocol?: RouteProtocol | "";
   host: string;
   port: number;
+  serverPort?: number;
   transport?: string;
   clientFlow?: string;
   sni?: string;
@@ -209,6 +261,18 @@ export type Route = {
   xPath?: string;
   xHost?: string;
   xMode?: string;
+  vlessEncryption?: string;
+  tlsCertMode?: TLSCertMode;
+  tlsInsecure?: boolean;
+  grpcServiceName?: string;
+  grpcAuthority?: string;
+  grpcMultiMode?: boolean;
+  ssMethod?: SSMethod | "";
+  ssServerKey?: string;
+  hyObfsPassword?: string;
+  hyUpMbps?: number;
+  hyDownMbps?: number;
+  hyMasqUrl?: string;
 };
 
 export type Assignment = {
@@ -459,6 +523,7 @@ export type NodeDetailInbound = {
   routeId: string;
   groupId: string;
   inboundTag: string;
+  protocol?: RouteProtocol | "";
   host: string;
   port: number;
   listen: string;

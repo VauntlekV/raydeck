@@ -6,9 +6,11 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Lock,
   Plus,
   Radar,
   RefreshCw,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -19,10 +21,15 @@ import type {
   NodeInfo,
   NodeSNIProbeView,
   Route,
+  RouteProtocol,
+  RouteSecurity,
   Seat,
+  SSMethod,
+  TLSCertMode,
   ToastItem,
 } from "../types";
 import {
+  generateVlessEncryption,
   loadNodeSNICandidates,
   loadRouteEndpoint,
   portMessage,
@@ -38,6 +45,32 @@ import {
 } from "../components/NodeTargetChips";
 import { FirewallConflictBanner } from "../components/FirewallConflictBanner";
 import { SniPickerPanel } from "../components/SniPickerPanel";
+import {
+  findMatchedNodeIpIndex,
+  pickNextNodeIp,
+  splitNodeHostIps,
+} from "../nodeIps";
+import {
+  allowedSecurities,
+  allowedTransports,
+  applyProtocolSwitch,
+  buildEndpointPayload,
+  deriveSecurity,
+  formatRouteFooterSummary,
+  formatRouteSpecTag,
+  generateObfsPassword,
+  generateSS2022Key,
+  isSS2022Method,
+  normalizeProtocol,
+  ROUTE_PROTOCOLS,
+  routePortProtocolLabel,
+  routePortProtocols,
+  SS_METHODS_2022,
+  SS_METHODS_LEGACY,
+  STREAM_TRANSPORTS,
+  supportsRealityTransport,
+  validateEndpointDraft,
+} from "../routeProtocol";
 
 function shortID(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) =>
@@ -90,10 +123,17 @@ export function RoutesPage({
   const [epDone, setEpDone] = useState(false);
   const [syncedRouteId, setSyncedRouteId] = useState<string | null>(null);
   const [epDraft, setEpDraft] = useState<Endpoint | null>(null);
-  const [security, setSecurity] = useState<"none" | "tls" | "reality">("none");
+  const [initialProtocol, setInitialProtocol] = useState<RouteProtocol>("vless");
+  const [security, setSecurity] = useState<RouteSecurity>("none");
   const [secret, setSecret] = useState("");
   const [revealed, setRevealed] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [vlessEncEnabled, setVlessEncEnabled] = useState(false);
+  const [initialVlessEncryption, setInitialVlessEncryption] = useState("");
+  const [vlessDecryption, setVlessDecryption] = useState("");
+  const [vlessDecRevealed, setVlessDecRevealed] = useState(false);
+  const [generatingVlessEnc, setGeneratingVlessEnc] = useState(false);
+  const [obfsRevealed, setObfsRevealed] = useState(false);
   const [epError, setEpError] = useState("");
   const [epStatus, setEpStatus] = useState("");
 
@@ -108,6 +148,7 @@ export function RoutesPage({
   const flashTimerRef = useRef<number | null>(null);
   const syncRefreshTimerRef = useRef<number | null>(null);
   const epReqSeqRef = useRef(0);
+  const keygenSeqRef = useRef(0);
   const epDraftRouteIdRef = useRef<string | null>(null);
 
   const clearCloseTimer = () => {
@@ -119,10 +160,16 @@ export function RoutesPage({
 
   const closeEditModal = () => {
     epReqSeqRef.current += 1;
+    keygenSeqRef.current += 1;
     sniRequest.current?.abort();
     epDraftRouteIdRef.current = null;
     clearCloseTimer();
     setGenerating(false);
+    setGeneratingVlessEnc(false);
+    setInitialVlessEncryption("");
+    setVlessDecryption("");
+    setVlessDecRevealed(false);
+    setObfsRevealed(false);
     setEpLoading(false);
     setEpDone(false);
     setEditRouteId(null);
@@ -144,6 +191,7 @@ export function RoutesPage({
 
   const finishSync = (routeId: string) => {
     setSecret("");
+    setVlessDecryption("");
     setEpError("");
     setEpStatus("服务器已同步，订阅已更新");
     setEpDone(true);
@@ -190,6 +238,14 @@ export function RoutesPage({
   const editRoute = editRouteId
     ? routes.find((r) => r.id === editRouteId) ?? null
     : null;
+  const editNode = editRoute ? nodeMap.get(editRoute.nodeId) ?? null : null;
+  const editNodeIps = useMemo(() => splitNodeHostIps(editNode), [editNode]);
+  const matchedV4Index = epDraft
+    ? findMatchedNodeIpIndex(editNodeIps.v4, epDraft.host)
+    : -1;
+  const matchedV6Index = epDraft
+    ? findMatchedNodeIpIndex(editNodeIps.v6, epDraft.host)
+    : -1;
 
   const routeFirewallConflicts = useMemo(() => {
     const relatedNodeIds = new Set(routes.map((r) => r.nodeId));
@@ -211,7 +267,10 @@ export function RoutesPage({
     if (list.length === 0) return [];
     const activePort = epDraft ? epDraft.serverPort || epDraft.port : 0;
     if (activePort <= 0) return [];
-    const matched = list.filter((c) => c.port === activePort && c.protocol === "tcp");
+    const wantProtos = routePortProtocols(epDraft?.protocol);
+    const matched = list.filter(
+      (c) => c.port === activePort && wantProtos.includes(c.protocol),
+    );
     return matched.map((conflict) => ({
       nodeId: editRoute.nodeId,
       capable: Boolean(node?.firewallCapable),
@@ -221,6 +280,7 @@ export function RoutesPage({
 
   const openEditRoute = async (routeId: string) => {
     const seq = ++epReqSeqRef.current;
+    keygenSeqRef.current += 1;
     sniRequest.current?.abort();
     epDraftRouteIdRef.current = null;
     clearCloseTimer();
@@ -230,14 +290,29 @@ export function RoutesPage({
     setEpDraft(null);
     setSecret("");
     setRevealed(false);
+    setVlessEncEnabled(false);
+    setInitialVlessEncryption("");
+    setVlessDecryption("");
+    setVlessDecRevealed(false);
+    setGenerating(false);
+    setGeneratingVlessEnc(false);
+    setObfsRevealed(false);
     setEpError("");
     setEpStatus("");
     try {
       const ep = await loadRouteEndpoint(routeId);
       if (epReqSeqRef.current !== seq) return;
       epDraftRouteIdRef.current = routeId;
-      setEpDraft(ep);
-      setSecurity(ep.publicKey ? "reality" : ep.sni ? "tls" : "none");
+      const proto = normalizeProtocol(ep.protocol);
+      const initVlessEnc =
+        proto === "vless" && ep.vlessEncryption && ep.vlessEncryption !== "none"
+          ? ep.vlessEncryption.trim()
+          : "";
+      setInitialProtocol(proto);
+      setEpDraft({ ...ep, protocol: proto });
+      setSecurity(deriveSecurity(proto, ep));
+      setVlessEncEnabled(Boolean(initVlessEnc));
+      setInitialVlessEncryption(initVlessEnc);
       if (ep.portError) setEpError(portMessage(ep.portError));
       else if (ep.state === "pending") setEpStatus("等待服务器确认，订阅暂未变更");
       else if (ep.nodeBusy) setEpStatus("该服务器有未完成的入站清理或发布任务，待完成后即可保存（当前填写内容会保留）");
@@ -268,15 +343,38 @@ export function RoutesPage({
         if (cancelled || epReqSeqRef.current !== activeSeq) return;
         if (wasPending) {
           epDraftRouteIdRef.current = activeId;
-          setEpDraft(next);
-          if (next.portError) {
-            setEpError(portMessage(next.portError));
-            setEpStatus("");
-          } else if (next.state === "applied") {
+          if (next.state === "applied" && !next.portError) {
+            const nextProto = normalizeProtocol(next.protocol);
+            const nextVlessEnc =
+              nextProto === "vless" && next.vlessEncryption && next.vlessEncryption !== "none"
+                ? next.vlessEncryption.trim()
+                : "";
+            setInitialProtocol(nextProto);
+            setEpDraft({ ...next, protocol: nextProto });
+            setSecurity(deriveSecurity(nextProto, next));
+            setVlessEncEnabled(Boolean(nextVlessEnc));
+            setInitialVlessEncryption(nextVlessEnc);
             finishSync(activeId);
-          } else if (next.state === "failed") {
-            setEpError("服务器同步失败，请检查端口或参数");
-            setEpStatus("");
+          } else {
+            // Preserve the submitted draft while pending or when failed so user can inspect and retry.
+            setEpDraft((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    version: next.version,
+                    state: next.state,
+                    nodeBusy: next.nodeBusy,
+                    portError: next.portError,
+                  }
+                : prev,
+            );
+            if (next.portError) {
+              setEpError(portMessage(next.portError));
+              setEpStatus("");
+            } else if (next.state === "failed") {
+              setEpError("服务器同步失败，请检查端口或参数");
+              setEpStatus("");
+            }
           }
         } else {
           // Never advance a draft's optimistic lock past another editor's release.
@@ -300,7 +398,13 @@ export function RoutesPage({
     };
   }, [editRouteId, epDraft?.state, epDraft?.nodeBusy]);
 
-  const sniNode = epDraft && security === "reality" ? editRoute?.nodeId : undefined;
+  const activeProtocol = normalizeProtocol(epDraft?.protocol);
+  const sniNode =
+    epDraft &&
+    security === "reality" &&
+    (activeProtocol === "vless" || activeProtocol === "trojan")
+      ? editRoute?.nodeId
+      : undefined;
   useEffect(() => {
     setSniOpen(false);
     setSniData(null);
@@ -377,7 +481,7 @@ export function RoutesPage({
   };
 
   const handleGenerateReality = async () => {
-    if (!epDraft) return;
+    if (!epDraft || epBusy || epDone || epDraft.state === "pending") return;
     if (
       (epDraft.publicKey || epDraft.shortId) &&
       !confirm("替换现有密钥对和短 ID？同步成功后旧配置将无法连接。")
@@ -385,6 +489,7 @@ export function RoutesPage({
       return;
     }
     const seq = epReqSeqRef.current;
+    const kseq = ++keygenSeqRef.current;
     setGenerating(true);
     setEpError("");
     try {
@@ -392,7 +497,7 @@ export function RoutesPage({
         "deriveBits",
       ])) as CryptoKeyPair;
       const { x, d } = await crypto.subtle.exportKey("jwk", pair.privateKey);
-      if (epReqSeqRef.current !== seq) return;
+      if (epReqSeqRef.current !== seq || keygenSeqRef.current !== kseq) return;
       if (!x || !d) throw Error();
       const shortId = shortID();
       setEpDraft((prev) => prev && { ...prev, publicKey: x, shortId });
@@ -401,12 +506,89 @@ export function RoutesPage({
       setSecurity("reality");
       onToast("已生成新 Reality 密钥对", "info");
     } catch {
-      if (epReqSeqRef.current !== seq) return;
+      if (epReqSeqRef.current !== seq || keygenSeqRef.current !== kseq) return;
       setEpError(
         "生成失败。请通过 HTTPS 或 localhost 打开，并使用支持 X25519 的浏览器。",
       );
     } finally {
-      if (epReqSeqRef.current === seq) setGenerating(false);
+      if (epReqSeqRef.current === seq && keygenSeqRef.current === kseq) {
+        setGenerating(false);
+      }
+    }
+  };
+
+  const handleGenerateVlessEnc = async (mode: "mlkem768" | "x25519") => {
+    if (!epDraft || epBusy || epDone || epDraft.state === "pending") return;
+    if (
+      (epDraft.vlessEncryption || vlessDecryption) &&
+      !confirm("替换现有 VLESS 原生加密密钥对？同步成功后旧订阅将无法连接。")
+    ) {
+      return;
+    }
+    const seq = epReqSeqRef.current;
+    const kseq = ++keygenSeqRef.current;
+    setGeneratingVlessEnc(true);
+    setEpError("");
+    try {
+      const pair = await generateVlessEncryption(mode);
+      if (epReqSeqRef.current !== seq || keygenSeqRef.current !== kseq) return;
+      setEpDraft((prev) =>
+        prev ? { ...prev, vlessEncryption: pair.encryption } : prev,
+      );
+      setVlessDecryption(pair.decryption);
+      setVlessEncEnabled(true);
+      setVlessDecRevealed(false);
+      onToast(
+        mode === "mlkem768"
+          ? "已生成 ML-KEM-768 后量子加密密钥对"
+          : "已生成 X25519 原生加密密钥对",
+        "info",
+      );
+    } catch (e) {
+      if (epReqSeqRef.current !== seq || keygenSeqRef.current !== kseq) return;
+      setEpError(
+        e instanceof Error ? e.message : "生成 VLESS 原生加密密钥对失败",
+      );
+    } finally {
+      if (epReqSeqRef.current === seq && keygenSeqRef.current === kseq) {
+        setGeneratingVlessEnc(false);
+      }
+    }
+  };
+
+  const handleProtocolChange = (nextProtocol: RouteProtocol) => {
+    if (!epDraft || epBusy || epDone || epDraft.state === "pending") return;
+    keygenSeqRef.current += 1;
+    setGenerating(false);
+    setGeneratingVlessEnc(false);
+    const { draft: nextDraft, security: nextSecurity } = applyProtocolSwitch(
+      epDraft,
+      nextProtocol,
+      security,
+    );
+    if (
+      nextProtocol === "shadowsocks" &&
+      isSS2022Method(nextDraft.ssMethod) &&
+      !nextDraft.ssServerKey
+    ) {
+      nextDraft.ssServerKey = generateSS2022Key(
+        (nextDraft.ssMethod || "2022-blake3-aes-128-gcm") as SSMethod,
+      );
+    }
+    setEpDraft(nextDraft);
+    setSecurity(nextSecurity);
+    setEpError("");
+    if (nextSecurity !== "reality") {
+      setSecret("");
+      setRevealed(false);
+    }
+    if (nextProtocol !== "vless") {
+      setVlessEncEnabled(false);
+      setVlessDecryption("");
+      setVlessDecRevealed(false);
+    }
+    if (nextProtocol !== "hysteria") {
+      setObfsRevealed(false);
     }
   };
 
@@ -416,22 +598,24 @@ export function RoutesPage({
       !epDraft ||
       epDraftRouteIdRef.current !== editRouteId ||
       epBusy ||
+      epDone ||
+      epDraft.state === "pending" ||
       generating ||
+      generatingVlessEnc ||
       epDraft.nodeBusy
     ) {
       return;
     }
-    const reality = security === "reality";
-    if (reality && !window.isSecureContext) {
-      setEpError("请使用 HTTPS 或 localhost 同步 Reality 密钥。");
-      return;
-    }
-    if (!epDraft.host.trim() || !epDraft.port) {
-      setEpError("请填写订阅主机和对外端口");
-      return;
-    }
-    if (security !== "none" && !epDraft.sni.trim()) {
-      setEpError("TLS / Reality 必须填写 SNI 伪装域名");
+    const validationError = validateEndpointDraft({
+      draft: epDraft,
+      security,
+      vlessEncEnabled,
+      vlessDecryption,
+      initialVlessEncryption,
+      secureContext: window.isSecureContext,
+    });
+    if (validationError) {
+      setEpError(validationError);
       return;
     }
     const activeId = editRouteId;
@@ -441,38 +625,49 @@ export function RoutesPage({
     setEpError("");
     setEpStatus("");
     try {
-      const payload: Record<string, unknown> = {
-        version: epDraft.version,
-        listen: epDraft.listen,
-        serverPort: epDraft.serverPort || 0,
-        host: epDraft.host.trim(),
-        port: Number(epDraft.port),
-        transport: epDraft.transport || "tcp",
-        clientFlow:
-          epDraft.transport === "xhttp" ? "none" : epDraft.clientFlow || "",
-        xPath: epDraft.transport === "xhttp" ? epDraft.xPath || "/" : "",
-        xHost: epDraft.transport === "xhttp" ? epDraft.xHost || "" : "",
-        xMode: epDraft.transport === "xhttp" ? epDraft.xMode || "auto" : "",
-        sni: security === "none" ? "" : epDraft.sni.trim(),
-        publicKey: reality ? epDraft.publicKey.trim() : "",
-        shortId: reality ? epDraft.shortId.trim() : "",
-      };
-      if (reality && secret) {
-        payload.privateKey = secret;
-      }
+      const payload = buildEndpointPayload({
+        draft: epDraft,
+        security,
+        realitySecret: secret,
+        vlessEncEnabled,
+        vlessDecryption,
+      });
       await saveRouteEndpoint(activeId, payload);
       const next = await loadRouteEndpoint(activeId);
       if (epReqSeqRef.current !== seq) return;
       epDraftRouteIdRef.current = activeId;
-      setEpDraft(next);
-      if (next.portError) {
-        setEpError(portMessage(next.portError));
-      } else if (next.state === "applied") {
+      if (next.state === "applied" && !next.portError) {
+        const nextProto = normalizeProtocol(next.protocol);
+        const nextVlessEnc =
+          nextProto === "vless" && next.vlessEncryption && next.vlessEncryption !== "none"
+            ? next.vlessEncryption.trim()
+            : "";
+        setInitialProtocol(nextProto);
+        setEpDraft({ ...next, protocol: nextProto });
+        setSecurity(deriveSecurity(nextProto, next));
+        setVlessEncEnabled(Boolean(nextVlessEnc));
+        setInitialVlessEncryption(nextVlessEnc);
         finishSync(activeId);
-      } else if (next.state === "pending") {
-        setEpStatus("等待服务器确认，订阅暂未变更");
-      } else if (next.state === "failed") {
-        setEpError("服务器同步失败");
+      } else {
+        // Keep the user's submitted draft intact while pending or when failed so retries don't lose edits.
+        setEpDraft((prev) =>
+          prev
+            ? {
+                ...prev,
+                version: next.version,
+                state: next.state,
+                nodeBusy: next.nodeBusy,
+                portError: next.portError,
+              }
+            : prev,
+        );
+        if (next.portError) {
+          setEpError(portMessage(next.portError));
+        } else if (next.state === "pending") {
+          setEpStatus("等待服务器确认，订阅暂未变更");
+        } else if (next.state === "failed") {
+          setEpError("服务器同步失败");
+        }
       }
     } catch (e) {
       if (epReqSeqRef.current !== seq) return;
@@ -532,8 +727,39 @@ export function RoutesPage({
     }
   };
 
-  const xhttp = epDraft?.transport === "xhttp";
+  const editorLocked = epBusy || epDone || epDraft?.state === "pending";
+  const canV2 = Boolean(epDraft?.inboundV2Capable ?? editNode?.inboundV2Capable);
+  const editActiveSeatCount = useMemo(
+    () =>
+      editRoute
+        ? seats.filter((s) => s.current?.routeId === editRoute.id).length
+        : 0,
+    [editRoute, seats],
+  );
+  const protocolChangedWithSeats =
+    Boolean(editRoute) &&
+    editActiveSeatCount > 0 &&
+    activeProtocol !== initialProtocol;
+  const activeTransport = epDraft?.transport || "tcp";
+  const xhttp = activeTransport === "xhttp";
+  const wsOrHttpUpgrade =
+    activeTransport === "ws" || activeTransport === "httpupgrade";
+  const isGrpc = activeTransport === "grpc";
   const reality = security === "reality";
+  const isTls = security === "tls";
+  const isStreamProtocol =
+    activeProtocol === "vless" ||
+    activeProtocol === "trojan" ||
+    activeProtocol === "vmess";
+  const activePortProtoLabel = routePortProtocolLabel(activeProtocol);
+  const activeTransportSet = useMemo(
+    () => new Set(allowedTransports(activeProtocol, true)),
+    [activeProtocol],
+  );
+  const activeSecurityOptions = allowedSecurities(
+    activeProtocol,
+    activeTransport,
+  );
 
   return (
     <div className="hw-scroll">
@@ -612,10 +838,15 @@ export function RoutesPage({
               const backupCount = seats.filter(
                 (s) => s.current?.backupRouteId === r.id,
               ).length;
-              const sec = r.publicKey ? "Reality" : r.sni ? "TLS" : "Plain";
-              const transport = (r.transport || "tcp").toUpperCase();
+              const specTag = formatRouteSpecTag(r);
+              const footerSummary = formatRouteFooterSummary(r);
+              const wantProtos = routePortProtocols(r.protocol);
+              const activePort = r.serverPort || r.port;
               const matchedConflict = (node?.firewallConflicts ?? []).find(
-                (c) => r.port > 0 && c.port === r.port && c.protocol === "tcp",
+                (c) =>
+                  activePort > 0 &&
+                  c.port === activePort &&
+                  wantProtos.includes(c.protocol),
               );
               return (
                 <div
@@ -640,9 +871,7 @@ export function RoutesPage({
                         compact
                       />
                     </div>
-                    <span className="spec-tag mono">
-                      {transport} · {sec}
-                    </span>
+                    <span className="spec-tag mono">{specTag}</span>
                   </div>
 
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -682,7 +911,7 @@ export function RoutesPage({
                         whiteSpace: "nowrap",
                       }}
                     >
-                      SNI：<span className="mono">{r.sni || "未设置"}</span>
+                      {footerSummary.label}：<span className="mono">{footerSummary.value}</span>
                     </span>
                     <span style={{ flexShrink: 0 }}>
                       主用 {seatCount} · 备用 {backupCount}
@@ -833,7 +1062,7 @@ export function RoutesPage({
             </button>
             <button
               className={`key key-sm ${epDone ? "key-power" : "key-signal"}`}
-              disabled={epBusy || epLoading || generating || epDone || !epDraft || epDraft.state === "pending" || Boolean(epDraft.nodeBusy)}
+              disabled={epBusy || epLoading || generating || generatingVlessEnc || epDone || !epDraft || epDraft.state === "pending" || Boolean(epDraft.nodeBusy)}
               onClick={() => void handleSaveEndpoint()}
             >
               {epDone ? (
@@ -885,22 +1114,115 @@ export function RoutesPage({
         )}
 
         {epDraft && (
-          <div className="nodeEditor" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <fieldset
+            className="nodeEditor"
+            disabled={editorLocked}
+            style={{ border: 0, padding: 0, margin: 0, minWidth: 0, display: "flex", flexDirection: "column", gap: 12 }}
+          >
+            <div className="field">
+              <div className="route-proto-panel-head">
+                <label>入站协议</label>
+                <span
+                  className={`route-port-badge mono${activeProtocol === "hysteria" || activeProtocol === "shadowsocks" ? " is-udp" : ""}`}
+                >
+                  {activePortProtoLabel}
+                </span>
+              </div>
+              <div className="seg-switch route-proto-bar" role="radiogroup" aria-label="入站协议">
+                {ROUTE_PROTOCOLS.map((p) => {
+                  const disabled = p.id !== "vless" && !canV2;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={activeProtocol === p.id}
+                      className={`seg-switch-btn${activeProtocol === p.id ? " active" : ""}`}
+                      disabled={epBusy || disabled}
+                      title={
+                        disabled
+                          ? "需升级该服务器 Agent 至支持 inbound-v2 的版本"
+                          : p.label
+                      }
+                      onClick={() => handleProtocolChange(p.id)}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {!canV2 && (
+                <div className="route-field-hint">
+                  当前服务器 Agent 仅支持 VLESS + TCP/XHTTP；升级该节点 Agent 后可解锁全部多协议、扩展传输与自签证书。
+                </div>
+              )}
+            </div>
+
+            {protocolChangedWithSeats && (
+              <div className="hw-alert-box">
+                该线路当前有 {editActiveSeatCount} 个活跃车位。切换协议保存后会重载 Xray 并自动按新协议重发授权，同时更新订阅，旧连接会短暂中断。
+              </div>
+            )}
+
             <div className="field-row">
               <div className="field">
                 <label>订阅主机（域名或 IP）</label>
-                <input
-                  className="hw-input mono"
-                  name="host"
-                  placeholder="hk.example.com"
-                  value={epDraft.host}
-                  onChange={(e) =>
-                    setEpDraft({ ...epDraft, host: e.target.value })
-                  }
-                />
+                <div className="hw-input-addon-wrap">
+                  <input
+                    className="hw-input mono"
+                    name="host"
+                    placeholder="hk.example.com"
+                    value={epDraft.host}
+                    onChange={(e) =>
+                      setEpDraft({ ...epDraft, host: e.target.value })
+                    }
+                  />
+                  <div className="hw-input-addons" role="group" aria-label="快速填入服务器 IP">
+                    <button
+                      type="button"
+                      className={`hw-input-chip${matchedV4Index >= 0 ? " is-active" : ""}`}
+                      disabled={epBusy || editNodeIps.v4.length === 0}
+                      title={
+                        editNodeIps.v4.length === 0
+                          ? "该服务器未上报公网 IPv4"
+                          : matchedV4Index >= 0 && editNodeIps.v4.length > 1
+                            ? `当前第 ${matchedV4Index + 1}/${editNodeIps.v4.length} 个 IPv4：${editNodeIps.v4[matchedV4Index]}（点击切换）`
+                            : editNodeIps.v4.length > 1
+                              ? `填入服务器 IPv4：${editNodeIps.v4[0]}（共 ${editNodeIps.v4.length} 个，点击切换）`
+                              : `填入服务器 IPv4：${editNodeIps.v4[0]}`
+                      }
+                      onClick={() => {
+                        const next = pickNextNodeIp(editNodeIps.v4, epDraft.host);
+                        if (next) setEpDraft({ ...epDraft, host: next });
+                      }}
+                    >
+                      v4
+                    </button>
+                    <button
+                      type="button"
+                      className={`hw-input-chip${matchedV6Index >= 0 ? " is-active" : ""}`}
+                      disabled={epBusy || editNodeIps.v6.length === 0}
+                      title={
+                        editNodeIps.v6.length === 0
+                          ? "该服务器未上报公网 IPv6"
+                          : matchedV6Index >= 0 && editNodeIps.v6.length > 1
+                            ? `当前第 ${matchedV6Index + 1}/${editNodeIps.v6.length} 个 IPv6：${editNodeIps.v6[matchedV6Index]}（点击切换）`
+                            : editNodeIps.v6.length > 1
+                              ? `填入服务器 IPv6：${editNodeIps.v6[0]}（共 ${editNodeIps.v6.length} 个，点击切换）`
+                              : `填入服务器 IPv6：${editNodeIps.v6[0]}`
+                      }
+                      onClick={() => {
+                        const next = pickNextNodeIp(editNodeIps.v6, epDraft.host);
+                        if (next) setEpDraft({ ...epDraft, host: next });
+                      }}
+                    >
+                      v6
+                    </button>
+                  </div>
+                </div>
               </div>
               <div className="field">
-                <label>对外端口</label>
+                <label>对外端口（{activePortProtoLabel}）</label>
                 <input
                   className="hw-input num"
                   name="port"
@@ -947,281 +1269,888 @@ export function RoutesPage({
               </div>
             </div>
 
-            <div className="field-row">
-              <div className="field">
-                <label>传输方式</label>
-                <select
-                  className="hw-select"
-                  name="transport"
-                  value={epDraft.transport || "tcp"}
-                  onChange={(e) => {
-                    const tr = e.target.value;
-                    setEpDraft(
-                      tr === "xhttp"
-                        ? {
-                            ...epDraft,
-                            transport: "xhttp",
-                            clientFlow: "none",
-                            xPath: epDraft.xPath || "/",
-                            xMode: epDraft.xMode || "auto",
-                          }
-                        : {
-                            ...epDraft,
-                            transport: "tcp",
-                            xPath: "",
-                            xHost: "",
-                            xMode: "",
-                          },
-                    );
-                  }}
-                >
-                  <option value="tcp">TCP</option>
-                  <option value="xhttp">XHTTP</option>
-                </select>
-              </div>
+            {/* Shadowsocks Exclusive Settings */}
+            {activeProtocol === "shadowsocks" && (
+              <div className="route-proto-panel">
+                <div className="route-proto-panel-head">
+                  <span className="route-proto-panel-title">
+                    <Lock size={13} /> Shadowsocks 加密参数
+                  </span>
+                </div>
+                <div className="field">
+                  <label>加密方式</label>
+                  <select
+                    className="hw-select mono"
+                    name="ssMethod"
+                    value={epDraft.ssMethod || "2022-blake3-aes-128-gcm"}
+                    onChange={(e) => {
+                      const nextMethod = e.target.value as SSMethod;
+                      const nextKey = isSS2022Method(nextMethod)
+                        ? generateSS2022Key(nextMethod)
+                        : "";
+                      setEpDraft({
+                        ...epDraft,
+                        ssMethod: nextMethod,
+                        ssServerKey: nextKey,
+                      });
+                    }}
+                  >
+                    <optgroup label="Shadowsocks 2022（多用户推荐）">
+                      {SS_METHODS_2022.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="传统 AEAD（多用户）">
+                      {SS_METHODS_LEGACY.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
 
-              <div className="field">
-                <label>加密设置</label>
-                <select
-                  className="hw-select"
-                  name="security"
-                  value={security}
-                  onChange={(e) => {
-                    const next = e.target.value as "none" | "tls" | "reality";
-                    setSecurity(next);
-                    if (
-                      next === "none" &&
-                      epDraft.clientFlow === "xtls-rprx-vision"
-                    ) {
-                      setEpDraft({ ...epDraft, clientFlow: "none" });
-                    }
-                  }}
-                >
-                  <option value="none">无</option>
-                  <option value="tls">TLS</option>
-                  <option value="reality">Reality</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="field-row">
-              <div className="field">
-                <label>客户端 Flow</label>
-                <select
-                  className="hw-select"
-                  name="clientFlow"
-                  disabled={xhttp}
-                  value={epDraft.clientFlow}
-                  onChange={(e) =>
-                    setEpDraft({ ...epDraft, clientFlow: e.target.value })
-                  }
-                >
-                  <option value="">跟随 Agent</option>
-                  <option value="none">none（关闭）</option>
-                  <option value="xtls-rprx-vision" disabled={security === "none"}>
-                    xtls-rprx-vision
-                  </option>
-                </select>
-              </div>
-
-              <div className="field">
-                <div className="sni-label-row">
-                  <label>SNI 伪装域名</label>
-                  {reality && editRoute && (
-                    <div className="sni-label-actions">
-                      {!sniOpen && sniData && sniData.candidates.length > 0 && (
-                        <button
-                          type="button"
-                          className="key key-xs"
-                          onClick={() => setSniOpen(true)}
-                        >
-                          上次候选 ({sniData.candidates.length})
-                        </button>
-                      )}
+                {isSS2022Method(epDraft.ssMethod || "2022-blake3-aes-128-gcm") ? (
+                  <div className="field">
+                    <div className="route-proto-panel-head">
+                      <label>服务端主密钥（serverKey）</label>
                       <button
                         type="button"
-                        className={`key key-xs${sniOpen || sniPending ? " key-dark" : ""}`}
-                        disabled={sniTriggering || (sniOpen && sniPending) || (sniData !== null && !sniData.capable)}
-                        title={
-                          sniData !== null && !sniData.capable
-                            ? "当前节点 Agent 版本暂不支持 SNI 自动筛选"
-                            : "在目标服务器上运行 SNI 伪装域名自动筛选"
+                        className="key key-xs"
+                        disabled={epBusy}
+                        onClick={() =>
+                          setEpDraft({
+                            ...epDraft,
+                            ssServerKey: generateSS2022Key(
+                              (epDraft.ssMethod || "2022-blake3-aes-128-gcm") as SSMethod,
+                            ),
+                          })
                         }
-                        onClick={() => void handleTriggerSniProbe()}
                       >
-                        {sniTriggering || sniPending ? (
-                          <RefreshCw size={11} className="hw-spin" />
-                        ) : (
-                          <Radar size={11} />
-                        )}
-                        {sniTriggering || sniPending
-                          ? sniOpen ? "筛选中…" : "查看进度"
-                          : "自动筛选"}
+                        <KeyRound size={11} /> 随机生成
                       </button>
                     </div>
-                  )}
-                </div>
-                <input
-                  className="hw-input mono"
-                  name="sni"
-                  disabled={security === "none"}
-                  placeholder={security === "none" ? "无需填写" : "TLS / Reality 必填"}
-                  value={epDraft.sni}
-                  onChange={(e) =>
-                    setEpDraft({ ...epDraft, sni: e.target.value })
-                  }
-                />
+                    <input
+                      className="hw-input mono"
+                      name="ssServerKey"
+                      placeholder="Base64 编码服务端主密钥"
+                      value={epDraft.ssServerKey || ""}
+                      onChange={(e) =>
+                        setEpDraft({ ...epDraft, ssServerKey: e.target.value })
+                      }
+                    />
+                    <div className="route-field-hint">
+                      同时开启 TCP 与 UDP；车位子密钥由车位 UUID 确定性派生，订阅自动拼装为 <code>主密钥:子密钥</code>。
+                    </div>
+                  </div>
+                ) : (
+                  <div className="route-field-hint">
+                    同时开启 TCP 与 UDP；每个车位自动使用独立随机密码并按人计量，无需额外配置。
+                  </div>
+                )}
               </div>
-            </div>
-
-            {reality && editRoute && (
-              <ExpandCollapse open={sniOpen}>
-                <SniPickerPanel
-                  nodeId={editRoute.nodeId}
-                  nodeStatus={nodeMap.get(editRoute.nodeId)?.status}
-                  data={sniData}
-                  triggering={sniTriggering}
-                  error={sniError}
-                  selectedSni={epDraft.sni}
-                  onTriggerProbe={() => void handleTriggerSniProbe()}
-                  onSelectDomain={(domain) => {
-                    setEpDraft((prev) => (prev ? { ...prev, sni: domain } : prev));
-                    onToast(`已填入 SNI：${domain}`, "info");
-                  }}
-                  onClose={() => setSniOpen(false)}
-                />
-              </ExpandCollapse>
             )}
 
-            {xhttp && (
-              <div className="field-row">
+            {/* Hysteria 2 Exclusive Settings */}
+            {activeProtocol === "hysteria" && (
+              <div className="route-proto-panel">
+                <div className="route-proto-panel-head">
+                  <span className="route-proto-panel-title">
+                    <ShieldCheck size={13} /> Hysteria 2（QUIC / UDP + TLS）
+                  </span>
+                </div>
+                <div className="route-field-hint">
+                  固定使用 UDP 传输与 TLS 加密，请确认宿主机防火墙与云厂商安全组已放行对应 UDP 端口。
+                </div>
                 <div className="field">
-                  <label>XHTTP 路径</label>
+                  <label>SNI 域名（必填）</label>
                   <input
                     className="hw-input mono"
-                    name="xPath"
-                    value={epDraft.xPath}
+                    name="sni"
+                    placeholder="例如：hy2.example.com"
+                    value={epDraft.sni}
                     onChange={(e) =>
-                      setEpDraft({ ...epDraft, xPath: e.target.value })
+                      setEpDraft({ ...epDraft, sni: e.target.value })
                     }
                   />
                 </div>
                 <div className="field">
-                  <label>XHTTP Host / 模式</label>
-                  <div style={{ display: "flex", gap: 6 }}>
+                  <div className="route-proto-panel-head">
+                    <label>Salamander 混淆密码（选填，留空关闭）</label>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="key key-xs"
+                        disabled={epBusy}
+                        onClick={() =>
+                          setEpDraft({
+                            ...epDraft,
+                            hyObfsPassword: generateObfsPassword(24),
+                          })
+                        }
+                      >
+                        <Sparkles size={11} /> 随机生成
+                      </button>
+                      {epDraft.hyObfsPassword && (
+                        <button
+                          type="button"
+                          className="key key-xs"
+                          onClick={() => setObfsRevealed((v) => !v)}
+                        >
+                          {obfsRevealed ? <EyeOff size={11} /> : <Eye size={11} />}
+                          {obfsRevealed ? "隐藏" : "显示"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    className="hw-input mono"
+                    name="hyObfsPassword"
+                    type={obfsRevealed ? "text" : "password"}
+                    autoComplete="off"
+                    placeholder="留空不使用 Salamander 混淆"
+                    value={epDraft.hyObfsPassword || ""}
+                    onChange={(e) =>
+                      setEpDraft({ ...epDraft, hyObfsPassword: e.target.value })
+                    }
+                  />
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label>客户端上行提示（Mbps，选填）</label>
                     <input
-                      className="hw-input mono"
-                      name="xHost"
-                      placeholder="选填 Host"
-                      value={epDraft.xHost}
+                      className="hw-input num"
+                      name="hyUpMbps"
+                      type="number"
+                      min={0}
+                      max={10000}
+                      placeholder="留空不限"
+                      value={epDraft.hyUpMbps || ""}
                       onChange={(e) =>
-                        setEpDraft({ ...epDraft, xHost: e.target.value })
+                        setEpDraft({
+                          ...epDraft,
+                          hyUpMbps: Number(e.target.value) || 0,
+                        })
                       }
                     />
+                  </div>
+                  <div className="field">
+                    <label>客户端下行提示（Mbps，选填）</label>
+                    <input
+                      className="hw-input num"
+                      name="hyDownMbps"
+                      type="number"
+                      min={0}
+                      max={10000}
+                      placeholder="留空不限"
+                      value={epDraft.hyDownMbps || ""}
+                      onChange={(e) =>
+                        setEpDraft({
+                          ...epDraft,
+                          hyDownMbps: Number(e.target.value) || 0,
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label>伪装反代地址（选填，如 https://example.com）</label>
+                  <input
+                    className="hw-input mono"
+                    name="hyMasqUrl"
+                    placeholder="留空返回默认 404"
+                    value={epDraft.hyMasqUrl || ""}
+                    onChange={(e) =>
+                      setEpDraft({ ...epDraft, hyMasqUrl: e.target.value })
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* VLESS / Trojan / VMess Stream + Security Settings */}
+            {isStreamProtocol && (
+              <>
+                <div className="field-row">
+                  <div className="field">
+                    <label>传输方式</label>
                     <select
                       className="hw-select"
-                      name="xMode"
-                      style={{ width: 130, flexShrink: 0 }}
-                      value={epDraft.xMode || "auto"}
-                      onChange={(e) =>
-                        setEpDraft({ ...epDraft, xMode: e.target.value })
-                      }
+                      name="transport"
+                      value={activeTransport}
+                      onChange={(e) => {
+                        const tr = e.target.value;
+                        if (
+                          security === "reality" &&
+                          !supportsRealityTransport(tr)
+                        ) {
+                          setSecurity("tls");
+                        }
+                        setEpDraft({
+                          ...epDraft,
+                          transport: tr,
+                          clientFlow:
+                            activeProtocol === "vless" && tr === "tcp"
+                              ? epDraft.clientFlow
+                              : "none",
+                          xPath:
+                            tr === "xhttp" || tr === "ws" || tr === "httpupgrade"
+                              ? epDraft.xPath || "/"
+                              : "",
+                          xHost:
+                            tr === "xhttp" || tr === "ws" || tr === "httpupgrade"
+                              ? epDraft.xHost || ""
+                              : "",
+                          xMode: tr === "xhttp" ? epDraft.xMode || "auto" : "",
+                          grpcServiceName:
+                            tr === "grpc"
+                              ? epDraft.grpcServiceName || "grpc"
+                              : "",
+                          grpcAuthority:
+                            tr === "grpc" ? epDraft.grpcAuthority || "" : "",
+                          grpcMultiMode:
+                            tr === "grpc" ? Boolean(epDraft.grpcMultiMode) : false,
+                        });
+                      }}
                     >
-                      {["auto", "packet-up", "stream-up", "stream-one"].map(
-                        (m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ),
+                      {STREAM_TRANSPORTS.filter((t) =>
+                        activeTransportSet.has(t.value),
+                      ).map((t) => (
+                        <option
+                          key={t.value}
+                          value={t.value}
+                          disabled={Boolean(t.v2Only && !canV2)}
+                        >
+                          {t.label}
+                          {t.v2Only && !canV2 ? "（需新版 Agent）" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="field">
+                    <div className="sni-label-row">
+                      <label>加密设置</label>
+                      {!reality && activeSecurityOptions.includes("reality") && (
+                        <button
+                          type="button"
+                          className="key key-xs"
+                          disabled={epBusy || generating}
+                          title="自动切换至 Reality 并生成新密钥对与短 ID"
+                          onClick={() => void handleGenerateReality()}
+                        >
+                          <KeyRound size={11} /> 生成密钥对
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      className="hw-select"
+                      name="security"
+                      value={security}
+                      onChange={(e) => {
+                        const next = e.target.value as RouteSecurity;
+                        keygenSeqRef.current += 1;
+                        setGenerating(false);
+                        setSecurity(next);
+                        if (next !== "reality") {
+                          setRevealed(false);
+                        }
+                        if (
+                          next === "none" &&
+                          epDraft.clientFlow === "xtls-rprx-vision"
+                        ) {
+                          setEpDraft({ ...epDraft, clientFlow: "none" });
+                        }
+                      }}
+                    >
+                      {activeSecurityOptions.includes("none") && (
+                        <option value="none">无</option>
+                      )}
+                      {activeSecurityOptions.includes("tls") && (
+                        <option value="tls">TLS</option>
+                      )}
+                      {activeSecurityOptions.includes("reality") && (
+                        <option value="reality">Reality</option>
                       )}
                     </select>
                   </div>
                 </div>
+
+                {activeProtocol === "vless" ? (
+                  <div className="field-row">
+                    <div className="field">
+                      <label>客户端 Flow</label>
+                      <select
+                        className="hw-select"
+                        name="clientFlow"
+                        disabled={activeTransport !== "tcp"}
+                        value={epDraft.clientFlow}
+                        onChange={(e) =>
+                          setEpDraft({ ...epDraft, clientFlow: e.target.value })
+                        }
+                      >
+                        <option value="">跟随 Agent</option>
+                        <option value="none">none（关闭）</option>
+                        <option
+                          value="xtls-rprx-vision"
+                          disabled={security === "none"}
+                        >
+                          xtls-rprx-vision
+                        </option>
+                      </select>
+                    </div>
+
+                    <div className="field">
+                      <div className="sni-label-row">
+                        <label>SNI 伪装域名</label>
+                        {reality && editRoute && (
+                          <div className="sni-label-actions">
+                            {!sniOpen && sniData && sniData.candidates.length > 0 && (
+                              <button
+                                type="button"
+                                className="key key-xs"
+                                onClick={() => setSniOpen(true)}
+                              >
+                                上次候选 ({sniData.candidates.length})
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className={`key key-xs${sniOpen || sniPending ? " key-dark" : ""}`}
+                              disabled={sniTriggering || (sniOpen && sniPending) || (sniData !== null && !sniData.capable)}
+                              title={
+                                sniData !== null && !sniData.capable
+                                  ? "当前节点 Agent 版本暂不支持 SNI 自动筛选"
+                                  : "在目标服务器上运行 SNI 伪装域名自动筛选"
+                              }
+                              onClick={() => void handleTriggerSniProbe()}
+                            >
+                              {sniTriggering || sniPending ? (
+                                <RefreshCw size={11} className="hw-spin" />
+                              ) : (
+                                <Radar size={11} />
+                              )}
+                              {sniTriggering || sniPending
+                                ? sniOpen ? "筛选中…" : "查看进度"
+                                : "自动筛选"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <input
+                        className="hw-input mono"
+                        name="sni"
+                        disabled={security === "none"}
+                        placeholder={security === "none" ? "无需填写" : "TLS / Reality 必填"}
+                        value={epDraft.sni}
+                        onChange={(e) =>
+                          setEpDraft({ ...epDraft, sni: e.target.value })
+                        }
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  security !== "none" && (
+                    <div className="field">
+                      <div className="sni-label-row">
+                        <label>SNI 伪装域名</label>
+                        {reality && editRoute && (
+                          <div className="sni-label-actions">
+                            {!sniOpen && sniData && sniData.candidates.length > 0 && (
+                              <button
+                                type="button"
+                                className="key key-xs"
+                                onClick={() => setSniOpen(true)}
+                              >
+                                上次候选 ({sniData.candidates.length})
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className={`key key-xs${sniOpen || sniPending ? " key-dark" : ""}`}
+                              disabled={sniTriggering || (sniOpen && sniPending) || (sniData !== null && !sniData.capable)}
+                              onClick={() => void handleTriggerSniProbe()}
+                            >
+                              {sniTriggering || sniPending ? (
+                                <RefreshCw size={11} className="hw-spin" />
+                              ) : (
+                                <Radar size={11} />
+                              )}
+                              {sniTriggering || sniPending
+                                ? sniOpen ? "筛选中…" : "查看进度"
+                                : "自动筛选"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <input
+                        className="hw-input mono"
+                        name="sni"
+                        placeholder="TLS / Reality 必填"
+                        value={epDraft.sni}
+                        onChange={(e) =>
+                          setEpDraft({ ...epDraft, sni: e.target.value })
+                        }
+                      />
+                    </div>
+                  )
+                )}
+
+                {activeProtocol === "vmess" && (
+                  <div className="route-field-hint">
+                    VMess 统一使用 AEAD（alterId = 0，客户端自动加密 auto）。
+                  </div>
+                )}
+
+                {reality && editRoute && (
+                  <ExpandCollapse open={sniOpen}>
+                    <SniPickerPanel
+                      nodeId={editRoute.nodeId}
+                      nodeStatus={nodeMap.get(editRoute.nodeId)?.status}
+                      data={sniData}
+                      triggering={sniTriggering}
+                      error={sniError}
+                      selectedSni={epDraft.sni}
+                      onTriggerProbe={() => void handleTriggerSniProbe()}
+                      onSelectDomain={(domain) => {
+                        setEpDraft((prev) => (prev ? { ...prev, sni: domain } : prev));
+                        onToast(`已填入 SNI：${domain}`, "info");
+                      }}
+                      onClose={() => setSniOpen(false)}
+                    />
+                  </ExpandCollapse>
+                )}
+
+                {xhttp && (
+                  <div className="field-row">
+                    <div className="field">
+                      <label>XHTTP 路径</label>
+                      <input
+                        className="hw-input mono"
+                        name="xPath"
+                        value={epDraft.xPath}
+                        onChange={(e) =>
+                          setEpDraft({ ...epDraft, xPath: e.target.value })
+                        }
+                      />
+                    </div>
+                    <div className="field">
+                      <label>XHTTP Host / 模式</label>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <input
+                          className="hw-input mono"
+                          name="xHost"
+                          placeholder="选填 Host"
+                          value={epDraft.xHost}
+                          onChange={(e) =>
+                            setEpDraft({ ...epDraft, xHost: e.target.value })
+                          }
+                        />
+                        <select
+                          className="hw-select"
+                          name="xMode"
+                          style={{ width: 130, flexShrink: 0 }}
+                          value={epDraft.xMode || "auto"}
+                          onChange={(e) =>
+                            setEpDraft({ ...epDraft, xMode: e.target.value })
+                          }
+                        >
+                          {["auto", "packet-up", "stream-up", "stream-one"].map(
+                            (m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ),
+                          )}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {wsOrHttpUpgrade && (
+                  <div className="field-row">
+                    <div className="field">
+                      <label>{activeTransport === "ws" ? "WebSocket 路径" : "HTTPUpgrade 路径"}</label>
+                      <input
+                        className="hw-input mono"
+                        name="xPath"
+                        placeholder="/"
+                        value={epDraft.xPath}
+                        onChange={(e) =>
+                          setEpDraft({ ...epDraft, xPath: e.target.value })
+                        }
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Host 请求头（选填）</label>
+                      <input
+                        className="hw-input mono"
+                        name="xHost"
+                        placeholder="留空跟随订阅主机"
+                        value={epDraft.xHost}
+                        onChange={(e) =>
+                          setEpDraft({ ...epDraft, xHost: e.target.value })
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {isGrpc && (
+                  <div className="route-proto-panel">
+                    <div className="field-row">
+                      <div className="field">
+                        <label>gRPC ServiceName</label>
+                        <input
+                          className="hw-input mono"
+                          name="grpcServiceName"
+                          placeholder="例如：grpc"
+                          value={epDraft.grpcServiceName || ""}
+                          onChange={(e) =>
+                            setEpDraft({
+                              ...epDraft,
+                              grpcServiceName: e.target.value,
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Authority（选填）</label>
+                        <input
+                          className="hw-input mono"
+                          name="grpcAuthority"
+                          placeholder="选填域名"
+                          value={epDraft.grpcAuthority || ""}
+                          onChange={(e) =>
+                            setEpDraft({
+                              ...epDraft,
+                              grpcAuthority: e.target.value,
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                    <label className="route-inline-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(epDraft.grpcMultiMode)}
+                        onChange={(e) =>
+                          setEpDraft({
+                            ...epDraft,
+                            grpcMultiMode: e.target.checked,
+                          })
+                        }
+                      />
+                      启用 gRPC MultiMode（多路复用流）
+                    </label>
+                    <div className="route-field-hint">
+                      Authority 与 MultiMode 仅写入通用 URI（供 Xray 原生客户端使用）；Mihomo 订阅统一使用 ServiceName。
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Shared TLS Certificate Panel (VLESS / Trojan / VMess / Hysteria 2) */}
+            {isTls && (
+              <div className="route-proto-panel">
+                <div className="route-proto-panel-head">
+                  <span className="route-proto-panel-title">
+                    <Lock size={13} /> TLS 证书配置
+                  </span>
+                  <div className="seg-switch" role="radiogroup" aria-label="TLS 证书来源">
+                    {(
+                      [
+                        { id: "self_signed", label: "自动自签", v2Only: true },
+                        { id: "files", label: "手填路径", v2Only: true },
+                        { id: "", label: "沿用已有证书", v2Only: false },
+                      ] as const
+                    ).map((opt) => {
+                      const mode = (epDraft.tlsCertMode || "") as TLSCertMode;
+                      const disabled = Boolean(opt.v2Only && !canV2);
+                      return (
+                        <button
+                          key={opt.id || "existing"}
+                          type="button"
+                          role="radio"
+                          aria-checked={mode === opt.id}
+                          className={`seg-switch-btn${mode === opt.id ? " active" : ""}`}
+                          disabled={epBusy || disabled}
+                          onClick={() =>
+                            setEpDraft({
+                              ...epDraft,
+                              tlsCertMode: opt.id,
+                              tlsInsecure:
+                                opt.id === "self_signed"
+                                  ? true
+                                  : opt.id === "files"
+                                    ? false
+                                    : epDraft.tlsInsecure,
+                            })
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {epDraft.tlsCertMode === "files" && (
+                  <div className="field-row">
+                    <div className="field">
+                      <label>证书文件路径（certificateFile）</label>
+                      <input
+                        className="hw-input mono"
+                        name="tlsCertFile"
+                        placeholder="/etc/ssl/certs/fullchain.pem"
+                        value={epDraft.tlsCertFile || ""}
+                        onChange={(e) =>
+                          setEpDraft({ ...epDraft, tlsCertFile: e.target.value })
+                        }
+                      />
+                    </div>
+                    <div className="field">
+                      <label>私钥文件路径（keyFile）</label>
+                      <input
+                        className="hw-input mono"
+                        name="tlsKeyFile"
+                        placeholder="/etc/ssl/private/privkey.pem"
+                        value={epDraft.tlsKeyFile || ""}
+                        onChange={(e) =>
+                          setEpDraft({ ...epDraft, tlsKeyFile: e.target.value })
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {epDraft.tlsCertMode === "self_signed" && (
+                  <div className="route-field-hint">
+                    由节点 Agent 按当前 SNI 自动签发并维护 10 年期 ECDSA 自签证书，无需手动部署 ACME 证书。
+                  </div>
+                )}
+
+                {!epDraft.tlsCertMode && (
+                  <div className="route-field-hint">
+                    沿用该服务器 Xray 入站已配置好的 TLS 证书与私钥文件。
+                  </div>
+                )}
+
+                {canV2 && (
+                  <label className="route-inline-check">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(epDraft.tlsInsecure)}
+                      onChange={(e) =>
+                        setEpDraft({ ...epDraft, tlsInsecure: e.target.checked })
+                      }
+                    />
+                    客户端跳过证书校验（allowInsecure / skip-cert-verify，自签证书推荐开启）
+                  </label>
+                )}
               </div>
             )}
 
-            <div className="field">
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                }}
-              >
-                <label>Reality 公钥与 ShortID</label>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button
-                    type="button"
-                    className="key key-sm"
-                    disabled={epBusy || generating}
-                    onClick={() => void handleGenerateReality()}
+            {/* Shared Reality Keys Panel (VLESS / Trojan) */}
+            {reality && (
+              <div className="route-proto-panel">
+                <div className="field">
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
                   >
-                    <KeyRound size={13} /> 生成密钥对
-                  </button>
-                  <button
-                    type="button"
-                    className="key key-sm"
-                    disabled={!reality}
-                    onClick={() =>
-                      setEpDraft({ ...epDraft, shortId: shortID() })
+                    <label>Reality 公钥与 ShortID</label>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="key key-sm"
+                        disabled={epBusy || generating}
+                        onClick={() => void handleGenerateReality()}
+                      >
+                        <KeyRound size={13} /> 生成密钥对
+                      </button>
+                      <button
+                        type="button"
+                        className="key key-sm"
+                        disabled={!reality}
+                        onClick={() =>
+                          setEpDraft({ ...epDraft, shortId: shortID() })
+                        }
+                      >
+                        <Sparkles size={13} /> 换短 ID
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    className="hw-input mono"
+                    name="publicKey"
+                    placeholder="43 位 Base64URL 公钥"
+                    value={epDraft.publicKey}
+                    onChange={(e) => {
+                      setEpDraft({ ...epDraft, publicKey: e.target.value });
+                      setSecret("");
+                    }}
+                  />
+                  <input
+                    className="hw-input mono"
+                    name="shortId"
+                    placeholder="最多 16 位十六进制短 ID"
+                    value={epDraft.shortId}
+                    onChange={(e) =>
+                      setEpDraft({ ...epDraft, shortId: e.target.value })
                     }
-                  >
-                    <Sparkles size={13} /> 换短 ID
-                  </button>
+                  />
                 </div>
-              </div>
-              <input
-                className="hw-input mono"
-                name="publicKey"
-                disabled={!reality}
-                placeholder="43 位 Base64URL 公钥"
-                value={epDraft.publicKey}
-                onChange={(e) => {
-                  setEpDraft({ ...epDraft, publicKey: e.target.value });
-                  setSecret("");
-                }}
-              />
-              <input
-                className="hw-input mono"
-                name="shortId"
-                disabled={!reality}
-                placeholder="最多 16 位十六进制短 ID"
-                value={epDraft.shortId}
-                onChange={(e) =>
-                  setEpDraft({ ...epDraft, shortId: e.target.value })
-                }
-              />
-            </div>
 
-            {secret && reality && (
-              <div className="field">
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                  }}
-                >
-                  <label>新私钥（自动加密下发，回执后清空）</label>
-                  <button
-                    type="button"
-                    className="key key-sm"
-                    onClick={() => setRevealed((v) => !v)}
-                  >
-                    {revealed ? <EyeOff size={13} /> : <Eye size={13} />}
-                    {revealed ? "隐藏" : "显示"}
-                  </button>
-                </div>
-                <input
-                  className="hw-input mono"
-                  type={revealed ? "text" : "password"}
-                  readOnly
-                  autoComplete="off"
-                  value={secret}
-                />
+                {secret && (
+                  <div className="field">
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                      }}
+                    >
+                      <label>新私钥（自动加密下发，回执后清空）</label>
+                      <button
+                        type="button"
+                        className="key key-sm"
+                        onClick={() => setRevealed((v) => !v)}
+                      >
+                        {revealed ? <EyeOff size={13} /> : <Eye size={13} />}
+                        {revealed ? "隐藏" : "显示"}
+                      </button>
+                    </div>
+                    <input
+                      className="hw-input mono"
+                      type={revealed ? "text" : "password"}
+                      readOnly
+                      autoComplete="off"
+                      value={secret}
+                    />
+                  </div>
+                )}
               </div>
             )}
-          </div>
+
+            {/* VLESS Native Encryption (vlessenc) */}
+            {activeProtocol === "vless" && canV2 && (
+              <div className="route-proto-panel">
+                <div className="route-proto-panel-head">
+                  <label className="route-inline-check">
+                    <input
+                      type="checkbox"
+                      checked={vlessEncEnabled}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        keygenSeqRef.current += 1;
+                        setGeneratingVlessEnc(false);
+                        setVlessEncEnabled(checked);
+                        if (!checked) {
+                          setVlessDecryption("");
+                          setVlessDecRevealed(false);
+                          setEpDraft({ ...epDraft, vlessEncryption: "" });
+                        }
+                      }}
+                    />
+                    VLESS 原生加密（vlessenc · 0-RTT 后量子）
+                  </label>
+                  {vlessEncEnabled && (
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="key key-xs"
+                        disabled={epBusy || generatingVlessEnc}
+                        onClick={() => void handleGenerateVlessEnc("mlkem768")}
+                      >
+                        <KeyRound size={11} />{" "}
+                        {generatingVlessEnc ? "生成中…" : "生成后量子 (ML-KEM-768)"}
+                      </button>
+                      <button
+                        type="button"
+                        className="key key-xs"
+                        disabled={epBusy || generatingVlessEnc}
+                        onClick={() => void handleGenerateVlessEnc("x25519")}
+                      >
+                        生成 X25519
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {vlessEncEnabled ? (
+                  <>
+                    <div className="field">
+                      <label>客户端加密串（encryption，写入订阅）</label>
+                      <input
+                        className="hw-input mono"
+                        name="vlessEncryption"
+                        placeholder="mlkem768x25519plus.native.0rtt.<公钥>"
+                        value={epDraft.vlessEncryption || ""}
+                        onChange={(e) =>
+                          setEpDraft({
+                            ...epDraft,
+                            vlessEncryption: e.target.value,
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="field">
+                      <div className="route-proto-panel-head">
+                        <label>
+                          服务端解密串（decryption，不回显）
+                        </label>
+                        {vlessDecryption && (
+                          <button
+                            type="button"
+                            className="key key-xs"
+                            onClick={() => setVlessDecRevealed((v) => !v)}
+                          >
+                            {vlessDecRevealed ? (
+                              <EyeOff size={11} />
+                            ) : (
+                              <Eye size={11} />
+                            )}
+                            {vlessDecRevealed ? "隐藏" : "显示"}
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        className="hw-input mono"
+                        name="vlessDecryption"
+                        type={vlessDecRevealed ? "text" : "password"}
+                        autoComplete="off"
+                        placeholder={
+                          initialVlessEncryption &&
+                          (epDraft.vlessEncryption || "").trim() === initialVlessEncryption
+                            ? "留空沿用节点已有 decryption 密钥"
+                            : "mlkem768x25519plus.native.600s.<私钥>"
+                        }
+                        value={vlessDecryption}
+                        onChange={(e) => setVlessDecryption(e.target.value)}
+                      />
+                    </div>
+                    <div className="route-field-hint">
+                      启用后需客户端支持 Xray VLESS Encryption；可与无加密（Plain）或 TLS/Reality 叠加使用。
+                    </div>
+                  </>
+                ) : (
+                  <div className="route-field-hint">
+                    默认关闭（decryption: none），开启后可获得协议级后量子 0-RTT 加密。
+                  </div>
+                )}
+              </div>
+            )}
+          </fieldset>
         )}
       </Modal>
     </div>

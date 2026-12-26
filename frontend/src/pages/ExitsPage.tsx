@@ -25,7 +25,19 @@ import type {
   RoutingRule,
   ToastItem,
 } from "../types";
-import { formatHostPort, isIPv6Address, portMessage } from "../api";
+import {
+  formatHostPort,
+  isIPv6Address,
+  isValidIPv4,
+  isValidIPv6,
+  portMessage,
+} from "../api";
+import {
+  getExitIpBindingMode,
+  isExitStrategyLocked,
+  reconcileExitStrategy,
+  resolveEffectiveExitStrategy,
+} from "../exitStrategy";
 import { Modal } from "../components/Overlays";
 import { NavStrip } from "../components/Motion";
 import {
@@ -175,6 +187,8 @@ export function ExitsPage({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState<ManagedExitDraft | null>(null);
+  const [preferredStrategy, setPreferredStrategy] =
+    useState<ManagedExitIPStrategy>("auto");
   const [extraIpsText, setExtraIpsText] = useState("");
   const [saving, setSaving] = useState(false);
   const [syncingNodeId, setSyncingNodeId] = useState<string | null>(null);
@@ -232,6 +246,7 @@ export function ExitsPage({
     setCreating(true);
     setEditingId(null);
     setExtraIpsText("");
+    setPreferredStrategy("auto");
     setDraft({
       nodeId: firstNode?.id ?? "",
       name: "",
@@ -261,6 +276,14 @@ export function ExitsPage({
     const whitelistMode: ManagedExitWhitelistMode =
       item.whitelistMode ||
       (item.allowOnlyDeployedEdges ? "deployed_edges" : "all_edges");
+    const outboundIpv4 = item.outboundIpv4 ?? "";
+    const outboundIpv6 = item.outboundIpv6 ?? "";
+    const effectiveStrategy = resolveEffectiveExitStrategy(
+      item.ipStrategy,
+      outboundIpv4,
+      outboundIpv6,
+    );
+    setPreferredStrategy(item.ipStrategy);
     setDraft({
       nodeId: item.nodeId,
       name: item.name,
@@ -270,9 +293,9 @@ export function ExitsPage({
       listenPort: item.listenPort,
       address: item.address,
       credential: item.credential,
-      ipStrategy: item.ipStrategy,
-      outboundIpv4: item.outboundIpv4 ?? "",
-      outboundIpv6: item.outboundIpv6 ?? "",
+      ipStrategy: effectiveStrategy,
+      outboundIpv4,
+      outboundIpv6,
       whitelistEnabled,
       whitelistMode,
       whitelistExtraIps: extra,
@@ -340,6 +363,26 @@ export function ExitsPage({
     return { nodeEntries, extraIps, totalUniqueIps: allSet.size };
   }, [draft, editingId, outboundByExitId, nodes, fallbackIpsByNode, extraIpsText]);
 
+  const updateDraftOutboundIps = (
+    patch: Partial<Pick<ManagedExitDraft, "outboundIpv4" | "outboundIpv6">>,
+  ) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const outboundIpv4 = patch.outboundIpv4 ?? prev.outboundIpv4;
+      const outboundIpv6 = patch.outboundIpv6 ?? prev.outboundIpv6;
+      return {
+        ...prev,
+        outboundIpv4,
+        outboundIpv6,
+        ipStrategy: reconcileExitStrategy(
+          preferredStrategy,
+          outboundIpv4,
+          outboundIpv6,
+        ),
+      };
+    });
+  };
+
   const handleQuickApplyIp = (ip: string) => {
     if (!draft) return;
     const isV6 = isIPv6Address(ip);
@@ -353,8 +396,13 @@ export function ExitsPage({
       return;
     }
     if (isV6) {
-      if (draft.ipStrategy !== "ipv4_only" && draft.ipStrategy !== "warp") {
+      if (draft.ipStrategy !== "warp") {
         next.outboundIpv6 = ip;
+        next.ipStrategy = reconcileExitStrategy(
+          preferredStrategy,
+          next.outboundIpv4,
+          next.outboundIpv6,
+        );
       }
       if (
         bindableByFamily.v4.length === 0 &&
@@ -363,8 +411,13 @@ export function ExitsPage({
         next.listenIp = ip;
       }
     } else {
-      if (draft.ipStrategy !== "ipv6_only" && draft.ipStrategy !== "warp") {
+      if (draft.ipStrategy !== "warp") {
         next.outboundIpv4 = ip;
+        next.ipStrategy = reconcileExitStrategy(
+          preferredStrategy,
+          next.outboundIpv4,
+          next.outboundIpv6,
+        );
       }
       if (
         bindableByFamily.v6.length === 0 &&
@@ -415,23 +468,24 @@ export function ExitsPage({
     const cleanListenIp = draft.listenIp.trim();
     const cleanAddress = draft.address.trim() || cleanListenIp;
     const cleanOutV4 =
-      draft.ipStrategy === "ipv6_only" || draft.ipStrategy === "warp"
-        ? ""
-        : draft.outboundIpv4.trim();
+      draft.ipStrategy === "warp" ? "" : draft.outboundIpv4.trim();
     const cleanOutV6 =
-      draft.ipStrategy === "ipv4_only" || draft.ipStrategy === "warp"
-        ? ""
-        : draft.outboundIpv6.trim();
+      draft.ipStrategy === "warp" ? "" : draft.outboundIpv6.trim();
 
-    if (cleanOutV4 && isIPv6Address(cleanOutV4)) {
+    if (cleanOutV4 && !isValidIPv4(cleanOutV4)) {
       onToast("指定出站 IPv4 必须填写有效的 IPv4 地址", "warning");
       return;
     }
-    if (cleanOutV6 && !isIPv6Address(cleanOutV6)) {
+    if (cleanOutV6 && !isValidIPv6(cleanOutV6)) {
       onToast("指定出站 IPv6 必须填写有效的 IPv6 地址", "warning");
       return;
     }
 
+    const effectiveStrategy = resolveEffectiveExitStrategy(
+      draft.ipStrategy,
+      cleanOutV4,
+      cleanOutV6,
+    );
     const extraIps = parseExtraIpsText(extraIpsText);
     const nextDraft: ManagedExitDraft = {
       ...draft,
@@ -441,6 +495,7 @@ export function ExitsPage({
       listenIp: cleanListenIp,
       address: cleanAddress,
       listenPort: Number(draft.listenPort) || 40001,
+      ipStrategy: effectiveStrategy,
       outboundIpv4: cleanOutV4,
       outboundIpv6: cleanOutV6,
       whitelistExtraIps: extraIps,
@@ -712,7 +767,15 @@ export function ExitsPage({
 
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <span className="spec-tag">
-                      {IP_STRATEGY_LABELS[item.ipStrategy]}
+                      {
+                        IP_STRATEGY_LABELS[
+                          resolveEffectiveExitStrategy(
+                            item.ipStrategy,
+                            item.outboundIpv4,
+                            item.outboundIpv6,
+                          )
+                        ]
+                      }
                     </span>
                     {whitelistOn ? (
                       <span
@@ -866,6 +929,11 @@ export function ExitsPage({
                       listenIp: "",
                       outboundIpv4: "",
                       outboundIpv6: "",
+                      ipStrategy: reconcileExitStrategy(
+                        preferredStrategy,
+                        "",
+                        "",
+                      ),
                     });
                   }}
                 >
@@ -1047,129 +1115,188 @@ export function ExitsPage({
               )}
             </div>
 
-            <div className="field-row">
-              <div className="field">
-                <label>出站策略</label>
-                <select
-                  className="hw-select"
-                  value={draft.ipStrategy}
-                  onChange={(e) => {
-                    const ipStrategy = e.target.value as ManagedExitIPStrategy;
-                    setDraft({
-                      ...draft,
-                      ipStrategy,
-                      outboundIpv4:
-                        ipStrategy === "ipv6_only" || ipStrategy === "warp"
-                          ? ""
-                          : draft.outboundIpv4,
-                      outboundIpv6:
-                        ipStrategy === "ipv4_only" || ipStrategy === "warp"
-                          ? ""
-                          : draft.outboundIpv6,
-                    });
-                  }}
-                >
-                  <option value="auto">自动</option>
-                  <option value="ipv4_only">仅 IPv4</option>
-                  <option value="ipv6_only">仅 IPv6</option>
-                  <option value="ipv4_first">IPv4 优先</option>
-                  <option value="ipv6_first">IPv6 优先</option>
-                  <option value="warp">WARP</option>
-                </select>
-              </div>
-              <div className="field">
-                <label>状态</label>
-                <select
-                  className="hw-select"
-                  value={draft.enabled ? "on" : "off"}
-                  onChange={(e) =>
-                    setDraft({ ...draft, enabled: e.target.value === "on" })
-                  }
-                >
-                  <option value="on">启用</option>
-                  <option value="off">停用</option>
-                </select>
-              </div>
-            </div>
+            {(() => {
+              const bindingMode = getExitIpBindingMode(
+                draft.outboundIpv4,
+                draft.outboundIpv6,
+              );
+              const strategyLocked = isExitStrategyLocked(
+                draft.outboundIpv4,
+                draft.outboundIpv6,
+              );
+              const dualBound = bindingMode === "dual";
+              const v4InputDisabled =
+                bindingMode === "none" && draft.ipStrategy === "ipv6_only";
+              const v6InputDisabled =
+                bindingMode === "none" && draft.ipStrategy === "ipv4_only";
+              return (
+                <>
+                  <div className="field-row">
+                    <div className="field">
+                      <label>出站策略</label>
+                      <select
+                        className="hw-select"
+                        disabled={strategyLocked}
+                        title={
+                          bindingMode === "v4_only"
+                            ? "已指定单一出站 IPv4，自动锁定为仅 IPv4"
+                            : bindingMode === "v6_only"
+                              ? "已指定单一出站 IPv6，自动锁定为仅 IPv6"
+                              : undefined
+                        }
+                        value={draft.ipStrategy}
+                        onChange={(e) => {
+                          const ipStrategy = e.target
+                            .value as ManagedExitIPStrategy;
+                          setPreferredStrategy(ipStrategy);
+                          setDraft({
+                            ...draft,
+                            ipStrategy,
+                            outboundIpv4:
+                              ipStrategy === "ipv6_only" ||
+                              ipStrategy === "warp"
+                                ? ""
+                                : draft.outboundIpv4,
+                            outboundIpv6:
+                              ipStrategy === "ipv4_only" ||
+                              ipStrategy === "warp"
+                                ? ""
+                                : draft.outboundIpv6,
+                          });
+                        }}
+                      >
+                        <option value="auto">自动</option>
+                        <option value="ipv4_only" disabled={dualBound}>
+                          仅 IPv4
+                        </option>
+                        <option value="ipv6_only" disabled={dualBound}>
+                          仅 IPv6
+                        </option>
+                        <option value="ipv4_first">IPv4 优先</option>
+                        <option value="ipv6_first">IPv6 优先</option>
+                        <option value="warp" disabled={dualBound}>
+                          WARP
+                        </option>
+                      </select>
+                      {bindingMode === "v4_only" && (
+                        <div className="exit-strategy-hint">
+                          已指定出站 IPv4，锁定为仅 IPv4；清空或补充 IPv6 后可切换策略
+                        </div>
+                      )}
+                      {bindingMode === "v6_only" && (
+                        <div className="exit-strategy-hint">
+                          已指定出站 IPv6，锁定为仅 IPv6；清空或补充 IPv4 后可切换策略
+                        </div>
+                      )}
+                      {dualBound && (
+                        <div className="exit-strategy-hint">
+                          已同时指定 IPv4 和 IPv6，仅可选双栈策略；清空任一侧后可切单栈或 WARP
+                        </div>
+                      )}
+                    </div>
+                    <div className="field">
+                      <label>状态</label>
+                      <select
+                        className="hw-select"
+                        value={draft.enabled ? "on" : "off"}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            enabled: e.target.value === "on",
+                          })
+                        }
+                      >
+                        <option value="on">启用</option>
+                        <option value="off">停用</option>
+                      </select>
+                    </div>
+                  </div>
 
-            {draft.ipStrategy !== "warp" && (
-              <div className="field-row">
-                <div className="field">
-                  <label>指定出站 IPv4（可选）</label>
-                  <input
-                    className="hw-input mono"
-                    disabled={draft.ipStrategy === "ipv6_only"}
-                    placeholder={
-                      draft.ipStrategy === "ipv6_only"
-                        ? "仅 IPv6 模式下不使用"
-                        : "留空由系统自动选择"
-                    }
-                    value={draft.outboundIpv4}
-                    onChange={(e) =>
-                      setDraft({ ...draft, outboundIpv4: e.target.value })
-                    }
-                  />
-                  {draft.ipStrategy !== "ipv6_only" &&
-                    bindableByFamily.v4.length > 0 && (
-                      <div className="exit-ip-mini-row">
-                        {bindableByFamily.v4.map((ip) => (
-                          <button
-                            key={`outv4-${ip}`}
-                            type="button"
-                            className={`exit-ip-mini mono${draft.outboundIpv4 === ip ? " is-active" : ""}`}
-                            onClick={() =>
-                              setDraft({
-                                ...draft,
-                                outboundIpv4:
-                                  draft.outboundIpv4 === ip ? "" : ip,
-                              })
-                            }
-                          >
-                            {ip}
-                          </button>
-                        ))}
+                  {draft.ipStrategy !== "warp" && (
+                    <div className="field-row">
+                      <div className="field">
+                        <label>指定出站 IPv4（可选）</label>
+                        <input
+                          className="hw-input mono"
+                          disabled={v4InputDisabled}
+                          placeholder={
+                            v4InputDisabled
+                              ? "仅 IPv6 模式下不使用"
+                              : bindingMode === "v6_only"
+                                ? "留空仅走 IPv6；填写后解锁双栈策略"
+                                : "留空由系统自动选择"
+                          }
+                          value={draft.outboundIpv4}
+                          onChange={(e) =>
+                            updateDraftOutboundIps({
+                              outboundIpv4: e.target.value,
+                            })
+                          }
+                        />
+                        {!v4InputDisabled && bindableByFamily.v4.length > 0 && (
+                          <div className="exit-ip-mini-row">
+                            {bindableByFamily.v4.map((ip) => (
+                              <button
+                                key={`outv4-${ip}`}
+                                type="button"
+                                className={`exit-ip-mini mono${draft.outboundIpv4 === ip ? " is-active" : ""}`}
+                                onClick={() =>
+                                  updateDraftOutboundIps({
+                                    outboundIpv4:
+                                      draft.outboundIpv4 === ip ? "" : ip,
+                                  })
+                                }
+                              >
+                                {ip}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    )}
-                </div>
-                <div className="field">
-                  <label>指定出站 IPv6（可选）</label>
-                  <input
-                    className="hw-input mono"
-                    disabled={draft.ipStrategy === "ipv4_only"}
-                    placeholder={
-                      draft.ipStrategy === "ipv4_only"
-                        ? "仅 IPv4 模式下不使用"
-                        : "多 IPv6 机器可指定出口 IPv6"
-                    }
-                    value={draft.outboundIpv6}
-                    onChange={(e) =>
-                      setDraft({ ...draft, outboundIpv6: e.target.value })
-                    }
-                  />
-                  {draft.ipStrategy !== "ipv4_only" &&
-                    bindableByFamily.v6.length > 0 && (
-                      <div className="exit-ip-mini-row">
-                        {bindableByFamily.v6.map((ip) => (
-                          <button
-                            key={`outv6-${ip}`}
-                            type="button"
-                            className={`exit-ip-mini mono${draft.outboundIpv6 === ip ? " is-active" : ""}`}
-                            onClick={() =>
-                              setDraft({
-                                ...draft,
-                                outboundIpv6:
-                                  draft.outboundIpv6 === ip ? "" : ip,
-                              })
-                            }
-                          >
-                            {ip}
-                          </button>
-                        ))}
+                      <div className="field">
+                        <label>指定出站 IPv6（可选）</label>
+                        <input
+                          className="hw-input mono"
+                          disabled={v6InputDisabled}
+                          placeholder={
+                            v6InputDisabled
+                              ? "仅 IPv4 模式下不使用"
+                              : bindingMode === "v4_only"
+                                ? "留空仅走 IPv4；填写后解锁双栈策略"
+                                : "多 IPv6 机器可指定出口 IPv6"
+                          }
+                          value={draft.outboundIpv6}
+                          onChange={(e) =>
+                            updateDraftOutboundIps({
+                              outboundIpv6: e.target.value,
+                            })
+                          }
+                        />
+                        {!v6InputDisabled && bindableByFamily.v6.length > 0 && (
+                          <div className="exit-ip-mini-row">
+                            {bindableByFamily.v6.map((ip) => (
+                              <button
+                                key={`outv6-${ip}`}
+                                type="button"
+                                className={`exit-ip-mini mono${draft.outboundIpv6 === ip ? " is-active" : ""}`}
+                                onClick={() =>
+                                  updateDraftOutboundIps({
+                                    outboundIpv6:
+                                      draft.outboundIpv6 === ip ? "" : ip,
+                                  })
+                                }
+                              >
+                                {ip}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    )}
-                </div>
-              </div>
-            )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
 
             <div className="field">
               <div

@@ -26,8 +26,14 @@ import {
   daysUntil,
   formatBytes,
   formatDate,
+  formatExpiry,
+  formatQuota,
   formatRelative,
   getResetDay,
+  isExpiringSeat,
+  isLowQuotaSeat,
+  isUnlimitedExpiry,
+  isUnlimitedQuota,
   loadMemberLinks,
   loadMemberPreview,
   loadSeatHistory,
@@ -51,8 +57,8 @@ function seatLed(seat: Seat): "on" | "warn" | "fault" | "off" {
   if (
     seat.reasons.includes("unassigned") ||
     seat.pending ||
-    daysUntil(seat.expiresAt) <= 7 ||
-    seat.remainingBytes / Math.max(1, seat.quotaBytes) <= 0.1
+    isExpiringSeat(seat) ||
+    isLowQuotaSeat(seat)
   )
     return "warn";
   return "on";
@@ -78,22 +84,30 @@ function SegmentedMeter({
   remaining,
   total,
   led,
+  unlimited = false,
 }: {
   remaining: number;
   total: number;
   led: "on" | "warn" | "fault" | "off";
+  unlimited?: boolean;
 }) {
-  const ratio = Math.max(0, Math.min(1, remaining / Math.max(1, total)));
-  const litCount = Math.round(ratio * 20);
+  const isInf = unlimited || total === 0;
+  const ratio = isInf
+    ? 1
+    : Math.max(0, Math.min(1, remaining / Math.max(1, total)));
+  const litCount = isInf && led === "off" ? 0 : Math.round(ratio * 20);
   const litClass =
     led === "fault"
       ? "lit-fault"
-      : led === "warn" || ratio <= 0.2
+      : led === "warn" || (!isInf && ratio <= 0.2)
         ? "lit-signal"
         : "lit-ok";
 
   return (
-    <div className="seg-meter" title={`剩余 ${Math.round(ratio * 100)}%`}>
+    <div
+      className="seg-meter"
+      title={isInf ? "不限流量" : `剩余 ${Math.round(ratio * 100)}%`}
+    >
       {Array.from({ length: 20 }, (_, i) => (
         <div
           key={i}
@@ -163,22 +177,27 @@ export function MembersPage(props: MembersPageProps) {
   const [createSeatOpen, setCreateSeatOpen] = useState(false);
   const [csGroup, setCsGroup] = useState("");
   const [csQuota, setCsQuota] = useState("100");
+  const [csQuotaUnlimited, setCsQuotaUnlimited] = useState(false);
   const [csDays, setCsDays] = useState("90");
+  const [csDaysUnlimited, setCsDaysUnlimited] = useState(false);
   const [csIp, setCsIp] = useState("3");
+  const [csIpPrev, setCsIpPrev] = useState("3");
   const [csRoute, setCsRoute] = useState("");
   const [csBackup, setCsBackup] = useState("");
   const [csExit, setCsExit] = useState("direct");
 
   const [quickModal, setQuickModal] = useState<
-    | { kind: "renew"; seatId: string }
-    | { kind: "quota"; seatId: string; isDefault: boolean }
-    | { kind: "resetDate"; seatId: string }
-    | { kind: "assign"; seatId: string }
-    | { kind: "switch"; seatId: string }
+    | { kind: "renew"; seatId: string; snapshot: Seat }
+    | { kind: "quota"; seatId: string; isDefault: boolean; snapshot: Seat }
+    | { kind: "resetDate"; seatId: string; snapshot: Seat }
+    | { kind: "assign"; seatId: string; snapshot: Seat }
+    | { kind: "switch"; seatId: string; snapshot: Seat }
     | null
   >(null);
   const [qmDays, setQmDays] = useState("30");
+  const [qmDaysUnlimited, setQmDaysUnlimited] = useState(false);
   const [qmQuota, setQmQuota] = useState("100");
+  const [qmQuotaUnlimited, setQmQuotaUnlimited] = useState(false);
   const [qmResetDay, setQmResetDay] = useState("1");
   const [qmRoute, setQmRoute] = useState("");
   const [qmBackup, setQmBackup] = useState("");
@@ -251,15 +270,10 @@ export function MembersPage(props: MembersPageProps) {
     return seats.filter((s) => {
       const m = memberMap.get(s.memberId);
       if (allFilter === "active" && !s.effectiveRouteId) return false;
-      if (
-        allFilter === "expiring" &&
-        (s.reasons.includes("expired") || daysUntil(s.expiresAt) > 7)
-      )
-        return false;
+      if (allFilter === "expiring" && !isExpiringSeat(s)) return false;
       if (
         allFilter === "low" &&
-        (s.reasons.includes("expired") ||
-          s.remainingBytes / Math.max(1, s.quotaBytes) > 0.1)
+        (s.reasons.includes("expired") || !isLowQuotaSeat(s))
       )
         return false;
       if (allFilter === "review" && !s.review) return false;
@@ -278,9 +292,10 @@ export function MembersPage(props: MembersPageProps) {
     const unexpired = activeMemberSeats.filter(
       (s) => !s.reasons.includes("expired"),
     );
+    const hasUnlimited = unexpired.some((s) => isUnlimitedQuota(s.quotaBytes));
     const rem = unexpired.reduce((a, b) => a + b.remainingBytes, 0);
     const total = unexpired.reduce((a, b) => a + b.quotaBytes, 0);
-    return { valid, count: activeMemberSeats.length, rem, total };
+    return { valid, count: activeMemberSeats.length, rem, total, hasUnlimited };
   }, [activeMemberSeats]);
 
   const historySeat = historySeatId
@@ -360,20 +375,27 @@ export function MembersPage(props: MembersPageProps) {
 
   const openRenew = (seat: Seat) => {
     setQmDays("30");
-    setQuickModal({ kind: "renew", seatId: seat.id });
+    setQmDaysUnlimited(false);
+    setQuickModal({ kind: "renew", seatId: seat.id, snapshot: seat });
   };
 
   const openQuota = (seat: Seat, isDefault: boolean) => {
     const base = isDefault
       ? seat.defaultQuotaBytes ?? seat.quotaBytes
       : seat.quotaBytes;
-    setQmQuota(String(Number((base / GiB).toFixed(2))));
-    setQuickModal({ kind: "quota", seatId: seat.id, isDefault });
+    if (isUnlimitedQuota(base)) {
+      setQmQuotaUnlimited(true);
+      setQmQuota("100");
+    } else {
+      setQmQuotaUnlimited(false);
+      setQmQuota(String(Number((base / GiB).toFixed(2))));
+    }
+    setQuickModal({ kind: "quota", seatId: seat.id, isDefault, snapshot: seat });
   };
 
   const openResetDate = (seat: Seat) => {
     setQmResetDay(String(getResetDay(seat.resetsAt, seat.resetDay)));
-    setQuickModal({ kind: "resetDate", seatId: seat.id });
+    setQuickModal({ kind: "resetDate", seatId: seat.id, snapshot: seat });
   };
 
   const applyCustomIpLimit = async (seatId: string) => {
@@ -392,7 +414,7 @@ export function MembersPage(props: MembersPageProps) {
     setQmRoute(seat.current?.routeId ?? pool[0]?.id ?? "");
     setQmBackup(seat.current?.backupRouteId ?? "");
     setQmExit(seat.current?.exitPolicy ?? "direct");
-    setQuickModal({ kind: "assign", seatId: seat.id });
+    setQuickModal({ kind: "assign", seatId: seat.id, snapshot: seat });
   };
 
   const openSwitch = (seat: Seat) => {
@@ -405,7 +427,7 @@ export function MembersPage(props: MembersPageProps) {
       );
     setQmRoute(alt?.id ?? "");
     setQmExit(seat.current?.exitPolicy ?? "direct");
-    setQuickModal({ kind: "switch", seatId: seat.id });
+    setQuickModal({ kind: "switch", seatId: seat.id, snapshot: seat });
   };
 
   const renderChannelStrip = (seat: Seat, idx: number, showOwner: boolean) => {
@@ -426,11 +448,15 @@ export function MembersPage(props: MembersPageProps) {
 
     const led = seatLed(seat);
     const expired = seat.reasons.includes("expired");
-    const days = daysUntil(seat.expiresAt);
+    const unlimitedQuota = isUnlimitedQuota(seat.quotaBytes);
+    const unlimitedExpiry = isUnlimitedExpiry(seat.expiresAt);
+    const days = unlimitedExpiry ? Infinity : daysUntil(seat.expiresAt);
     const isExpanded = expandedSeatId === seat.id;
-    const remPct = Math.round(
-      (seat.remainingBytes / Math.max(1, seat.quotaBytes)) * 100,
-    );
+    const remPct = unlimitedQuota
+      ? 100
+      : Math.round(
+          (seat.remainingBytes / Math.max(1, seat.quotaBytes)) * 100,
+        );
     const usedTotal = seat.uploadBytes + seat.downloadBytes + seat.carriedBytes;
     const defaultQuota = seat.defaultQuotaBytes ?? seat.quotaBytes;
     const chLabel = String(idx + 1).padStart(2, "0");
@@ -471,16 +497,19 @@ export function MembersPage(props: MembersPageProps) {
           <div className="channel-meter-col">
             <div className="channel-quota-line num">
               <span className="channel-quota-rem">
-                {formatBytes(seat.remainingBytes)}
+                {unlimitedQuota ? "无限" : formatBytes(seat.remainingBytes)}
               </span>
               <span className="channel-quota-tot">
-                共 {formatBytes(seat.quotaBytes)} ({remPct}%)
+                {unlimitedQuota
+                  ? "不限月额度"
+                  : `共 ${formatBytes(seat.quotaBytes)} (${remPct}%)`}
               </span>
             </div>
             <SegmentedMeter
               remaining={seat.remainingBytes}
               total={seat.quotaBytes}
               led={led}
+              unlimited={unlimitedQuota}
             />
             <div className="channel-io-line num">
               <span>已用 {formatBytes(usedTotal, 0)}</span>
@@ -562,12 +591,12 @@ export function MembersPage(props: MembersPageProps) {
                 fontWeight: 800,
                 color: expired
                   ? "var(--fault)"
-                  : days <= 7
+                  : !unlimitedExpiry && days <= 7
                     ? "var(--signal)"
                     : "var(--ink)",
               }}
             >
-              {expired ? "已过期" : `剩 ${days} 天`}
+              {unlimitedExpiry ? "长期有效" : expired ? "已过期" : `剩 ${days} 天`}
             </div>
             <div
               style={{
@@ -576,7 +605,7 @@ export function MembersPage(props: MembersPageProps) {
                 color: "var(--ink-2)",
               }}
             >
-              {formatDate(seat.expiresAt)}
+              {unlimitedExpiry ? "无到期限制" : formatDate(seat.expiresAt)}
             </div>
           </div>
 
@@ -599,7 +628,7 @@ export function MembersPage(props: MembersPageProps) {
                   openRenew(seat);
                 }}
               >
-                续费
+                {unlimitedExpiry ? "有效期" : "续费"}
               </button>
             )}
             <button
@@ -646,7 +675,7 @@ export function MembersPage(props: MembersPageProps) {
                 }}
                 className="num"
               >
-                每月默认 {formatBytes(defaultQuota)} · 每月{" "}
+                每月默认 {formatQuota(defaultQuota)} · 每月{" "}
                 {getResetDay(seat.resetsAt, seat.resetDay)} 号重置（下次{" "}
                 {formatDate(seat.resetsAt)}）
               </div>
@@ -658,18 +687,29 @@ export function MembersPage(props: MembersPageProps) {
                   marginTop: 2,
                 }}
               >
-                <button
-                  className="key key-sm"
-                  onClick={() => void props.onRenewSeat(seat, 30)}
-                >
-                  +30天
-                </button>
-                <button
-                  className="key key-sm"
-                  onClick={() => void props.onRenewSeat(seat, 90)}
-                >
-                  +90天
-                </button>
+                {!unlimitedExpiry ? (
+                  <>
+                    <button
+                      className="key key-sm"
+                      onClick={() => void props.onRenewSeat(seat, 30)}
+                    >
+                      +30天
+                    </button>
+                    <button
+                      className="key key-sm"
+                      onClick={() => void props.onRenewSeat(seat, 90)}
+                    >
+                      +90天
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    className="key key-sm"
+                    onClick={() => openRenew(seat)}
+                  >
+                    修改有效期
+                  </button>
+                )}
                 <button
                   className="key key-sm"
                   onClick={() => openQuota(seat, false)}
@@ -955,6 +995,9 @@ export function MembersPage(props: MembersPageProps) {
               const unexpired = mSeats.filter(
                 (s) => !s.reasons.includes("expired"),
               );
+              const hasUnlimited = unexpired.some((s) =>
+                isUnlimitedQuota(s.quotaBytes),
+              );
               const totalRem = unexpired.reduce(
                 (a, s) => a + s.remainingBytes,
                 0,
@@ -964,9 +1007,11 @@ export function MembersPage(props: MembersPageProps) {
                 0,
               );
               const ratio =
-                totalQuota > 0
-                  ? Math.max(0, Math.min(1, totalRem / totalQuota))
-                  : 0;
+                hasUnlimited && totalQuota === 0
+                  ? 1
+                  : totalQuota > 0
+                    ? Math.max(0, Math.min(1, totalRem / totalQuota))
+                    : 0;
               const barColor =
                 mSeats.some((s) => s.review) || (totalQuota > 0 && ratio <= 0.1)
                   ? "var(--fault)"
@@ -994,8 +1039,12 @@ export function MembersPage(props: MembersPageProps) {
                     </div>
                   </div>
                   <div className="roster-slot-sub num">
-                    {validCount}/{mSeats.length} 有效 · 余{" "}
-                    {formatBytes(totalRem, 0)}
+                    {validCount}/{mSeats.length} 有效 ·{" "}
+                    {hasUnlimited && totalQuota === 0
+                      ? "不限流量"
+                      : hasUnlimited
+                        ? `余 ${formatBytes(totalRem, 0)} + 无限`
+                        : `余 ${formatBytes(totalRem, 0)}`}
                   </div>
                   <div className="roster-mini-bar">
                     <div
@@ -1172,6 +1221,12 @@ export function MembersPage(props: MembersPageProps) {
                           (r) => r.groupId === firstGroup,
                         );
                         setCsGroup(firstGroup);
+                        setCsQuota("100");
+                        setCsQuotaUnlimited(false);
+                        setCsDays("90");
+                        setCsDaysUnlimited(false);
+                        setCsIp("3");
+                        setCsIpPrev("3");
                         setCsRoute(gRoutes[0]?.id ?? "");
                         setCsBackup(gRoutes[1]?.id ?? "");
                         setCsExit("direct");
@@ -1198,10 +1253,16 @@ export function MembersPage(props: MembersPageProps) {
                   <div className="focal-top-row">
                     <div>
                       <span className="focal-big-val num">
-                        {formatBytes(activeSummary.rem, 0)}
+                        {activeSummary.hasUnlimited && activeSummary.total === 0
+                          ? "无限"
+                          : formatBytes(activeSummary.rem, 0)}
                       </span>
                       <span className="focal-unit num">
-                        / {formatBytes(activeSummary.total, 0)} 可用
+                        {activeSummary.hasUnlimited && activeSummary.total === 0
+                          ? "/ 不限流量"
+                          : activeSummary.hasUnlimited
+                            ? `/ ${formatBytes(activeSummary.total, 0)} + 无限`
+                            : `/ ${formatBytes(activeSummary.total, 0)} 可用`}
                       </span>
                     </div>
                     <span className="led-status">
@@ -1217,6 +1278,9 @@ export function MembersPage(props: MembersPageProps) {
                     remaining={activeSummary.rem}
                     total={Math.max(1, activeSummary.total)}
                     led={activeSummary.valid > 0 ? "on" : "warn"}
+                    unlimited={
+                      activeSummary.hasUnlimited && activeSummary.total === 0
+                    }
                   />
                   <div className="focal-stat-pair">
                     <span>
@@ -1328,10 +1392,14 @@ export function MembersPage(props: MembersPageProps) {
                     className={`spec-tag${p.review ? " spec-tag-fault" : ""}`}
                   >
                     {idx === 0
-                      ? `最新期 · 余 ${formatBytes(p.remainingBytes)}`
+                      ? isUnlimitedQuota(p.quotaBytes)
+                        ? "最新期 · 不限流量"
+                        : `最新期 · 余 ${formatBytes(p.remainingBytes)}`
                       : p.review
                         ? "含待核对"
-                        : `余 ${formatBytes(p.remainingBytes)}`}
+                        : isUnlimitedQuota(p.quotaBytes)
+                          ? "不限流量"
+                          : `余 ${formatBytes(p.remainingBytes)}`}
                   </span>
                 </div>
                 <div
@@ -1342,7 +1410,7 @@ export function MembersPage(props: MembersPageProps) {
                     color: "var(--ink-2)",
                   }}
                 >
-                  总额度 {formatBytes(p.quotaBytes)} · 已用{" "}
+                  总额度 {formatQuota(p.quotaBytes)} · 已用{" "}
                   {formatBytes(p.uploadBytes + p.downloadBytes)}
                 </div>
                 {p.changes.map((c, ci) => (
@@ -1351,8 +1419,8 @@ export function MembersPage(props: MembersPageProps) {
                     className="spec-tag spec-tag-signal"
                     style={{ width: "fit-content" }}
                   >
-                    调额 {formatBytes(c.previousBytes)} →{" "}
-                    {formatBytes(c.newBytes)}
+                    调额 {formatQuota(c.previousBytes)} →{" "}
+                    {formatQuota(c.newBytes)}
                   </span>
                 ))}
               </div>
@@ -1506,14 +1574,16 @@ export function MembersPage(props: MembersPageProps) {
                   >
                     <strong style={{ fontSize: 16 }}>{s.groupId}</strong>
                     <strong className="num">
-                      {formatBytes(s.remainingBytes)} /{" "}
-                      {formatBytes(s.quotaBytes)}
+                      {isUnlimitedQuota(s.quotaBytes)
+                        ? "不限流量"
+                        : `${formatBytes(s.remainingBytes)} / ${formatBytes(s.quotaBytes)}`}
                     </strong>
                   </div>
                   <SegmentedMeter
                     remaining={s.remainingBytes}
                     total={s.quotaBytes}
                     led={seatLed(s)}
+                    unlimited={isUnlimitedQuota(s.quotaBytes)}
                   />
                   <div
                     className="num"
@@ -1523,8 +1593,10 @@ export function MembersPage(props: MembersPageProps) {
                       color: "var(--ink-2)",
                     }}
                   >
-                    到期 {formatDate(s.expiresAt)} · 下次重置{" "}
-                    {formatDate(s.resetsAt)}
+                    {isUnlimitedExpiry(s.expiresAt)
+                      ? "长期有效"
+                      : `到期 ${formatExpiry(s.expiresAt)}`}{" "}
+                    · 下次重置 {formatDate(s.resetsAt)}
                   </div>
                 </div>
               ))}
@@ -1622,9 +1694,13 @@ export function MembersPage(props: MembersPageProps) {
                     const ok = await props.onCreateSeat({
                       memberId: activeMember.id,
                       groupId: csGroup.trim(),
-                      quotaGiB: Math.max(1, Number(csQuota) || 100),
-                      days: Math.max(1, Number(csDays) || 30),
-                      ipLimit: csIp ? Number(csIp) : null,
+                      quotaGiB: csQuotaUnlimited
+                        ? 0
+                        : Math.max(1, Number(csQuota) || 100),
+                      days: csDaysUnlimited
+                        ? 0
+                        : Math.max(1, Number(csDays) || 30),
+                      ipLimit: csIp.trim() ? Math.max(1, Number(csIp)) : null,
                       routeId: csRoute,
                       backupRouteId: csBackup,
                       exitPolicy: csExit,
@@ -1674,39 +1750,113 @@ export function MembersPage(props: MembersPageProps) {
             </div>
             <div className="field">
               <label>月额度 (GiB)</label>
-              <input
-                className="hw-input num"
-                name="quota"
-                type="number"
-                min={1}
-                value={csQuota}
-                onChange={(e) => setCsQuota(e.target.value)}
-              />
+              <div className="hw-input-addon-wrap hw-input-addon-single">
+                <input
+                  className="hw-input num"
+                  name="quota"
+                  type="number"
+                  min={1}
+                  placeholder={csQuotaUnlimited ? "无限" : "例如：100"}
+                  value={csQuotaUnlimited ? "" : csQuota}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCsQuotaUnlimited(false);
+                    setCsQuota(val);
+                  }}
+                />
+                <div className="hw-input-addons">
+                  <button
+                    type="button"
+                    className={`hw-input-chip hw-input-chip-text${csQuotaUnlimited ? " is-active" : ""}`}
+                    aria-pressed={csQuotaUnlimited}
+                    title={csQuotaUnlimited ? "当前不限月额度，点击恢复数字额度" : "设为不限月额度"}
+                    onClick={() => {
+                      if (csQuotaUnlimited) {
+                        setCsQuotaUnlimited(false);
+                        if (!csQuota.trim()) setCsQuota("100");
+                      } else {
+                        setCsQuotaUnlimited(true);
+                      }
+                    }}
+                  >
+                    无限
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
           <div className="field-row">
             <div className="field">
               <label>有效期 (天)</label>
-              <input
-                className="hw-input num"
-                name="days"
-                type="number"
-                min={1}
-                value={csDays}
-                onChange={(e) => setCsDays(e.target.value)}
-              />
+              <div className="hw-input-addon-wrap hw-input-addon-single">
+                <input
+                  className="hw-input num"
+                  name="days"
+                  type="number"
+                  min={1}
+                  placeholder={csDaysUnlimited ? "长期有效" : "例如：90"}
+                  value={csDaysUnlimited ? "" : csDays}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCsDaysUnlimited(false);
+                    setCsDays(val);
+                  }}
+                />
+                <div className="hw-input-addons">
+                  <button
+                    type="button"
+                    className={`hw-input-chip hw-input-chip-text${csDaysUnlimited ? " is-active" : ""}`}
+                    aria-pressed={csDaysUnlimited}
+                    title={csDaysUnlimited ? "当前长期有效，点击恢复有限天数" : "设为长期有效"}
+                    onClick={() => {
+                      if (csDaysUnlimited) {
+                        setCsDaysUnlimited(false);
+                        if (!csDays.trim()) setCsDays("90");
+                      } else {
+                        setCsDaysUnlimited(true);
+                      }
+                    }}
+                  >
+                    无限
+                  </button>
+                </div>
+              </div>
             </div>
             <div className="field">
               <label>IP 上限</label>
-              <input
-                className="hw-input num"
-                name="ip"
-                type="number"
-                min={1}
-                placeholder="留空为不限"
-                value={csIp}
-                onChange={(e) => setCsIp(e.target.value)}
-              />
+              <div className="hw-input-addon-wrap hw-input-addon-single">
+                <input
+                  className="hw-input num"
+                  name="ip"
+                  type="number"
+                  min={1}
+                  placeholder="无限"
+                  value={csIp}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCsIp(val);
+                    if (val.trim()) setCsIpPrev(val);
+                  }}
+                />
+                <div className="hw-input-addons">
+                  <button
+                    type="button"
+                    className={`hw-input-chip hw-input-chip-text${!csIp.trim() ? " is-active" : ""}`}
+                    aria-pressed={!csIp.trim()}
+                    title={!csIp.trim() ? "当前不限 IP，点击恢复数量上限" : "设为不限 IP"}
+                    onClick={() => {
+                      if (!csIp.trim()) {
+                        setCsIp(csIpPrev || "3");
+                      } else {
+                        setCsIpPrev(csIp);
+                        setCsIp("");
+                      }
+                    }}
+                  >
+                    无限
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
           <div className="field-row">
@@ -1792,18 +1942,41 @@ export function MembersPage(props: MembersPageProps) {
                 disabled={busy}
                 onClick={async () => {
                   if (!quickModal || !quickSeat) return;
+                  const baseSeat = quickModal.snapshot;
                   setBusy(true);
                   try {
                     let ok = false;
                     if (quickModal.kind === "renew") {
+                      if (qmDaysUnlimited && isUnlimitedExpiry(baseSeat.expiresAt)) {
+                        onToast("该车位已是长期有效", "info");
+                        return;
+                      }
                       ok = await props.onRenewSeat(
-                        quickSeat,
-                        Math.max(1, Number(qmDays) || 30),
+                        baseSeat,
+                        qmDaysUnlimited ? 0 : Math.max(1, Number(qmDays) || 30),
                       );
                     } else if (quickModal.kind === "quota") {
+                      const nextQuotaGiB = qmQuotaUnlimited
+                        ? 0
+                        : Math.max(1, Number(qmQuota) || 100);
+                      const nextQuotaBytes =
+                        nextQuotaGiB <= 0 ? 0 : Math.round(nextQuotaGiB * GiB);
+                      const origBytes = quickModal.isDefault
+                        ? baseSeat.defaultQuotaBytes ?? baseSeat.quotaBytes
+                        : baseSeat.quotaBytes;
+                      if (nextQuotaBytes === origBytes) {
+                        onToast(
+                          quickModal.isDefault
+                            ? "默认额度未发生变化"
+                            : "本期额度未发生变化",
+                          "info",
+                        );
+                        setQuickModal(null);
+                        return;
+                      }
                       ok = await props.onAdjustQuota(
-                        quickSeat,
-                        Math.max(1, Number(qmQuota) || 100),
+                        baseSeat,
+                        nextQuotaGiB,
                         quickModal.isDefault,
                       );
                     } else if (quickModal.kind === "resetDate") {
@@ -1840,29 +2013,72 @@ export function MembersPage(props: MembersPageProps) {
             </>
           }
         >
-          {quickModal?.kind === "renew" && (
+          {quickModal?.kind === "renew" && quickSeat && (
             <>
+              {isUnlimitedExpiry(quickSeat.expiresAt) && (
+                <div
+                  style={{ fontSize: 13, fontWeight: 500, color: "var(--ink-2)" }}
+                >
+                  当前车位长期有效；输入天数可从今日起改设有限有效期。
+                </div>
+              )}
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 {[30, 90, 180, 365].map((d) => (
                   <button
                     key={d}
-                    className={`key key-sm${qmDays === String(d) ? " key-dark" : ""}`}
-                    onClick={() => setQmDays(String(d))}
+                    className={`key key-sm${!qmDaysUnlimited && qmDays === String(d) ? " key-dark" : ""}`}
+                    onClick={() => {
+                      setQmDaysUnlimited(false);
+                      setQmDays(String(d));
+                    }}
                   >
-                    +{d} 天
+                    {isUnlimitedExpiry(quickSeat.expiresAt) ? `${d} 天` : `+${d} 天`}
                   </button>
                 ))}
               </div>
               <div className="field">
-                <label>延长天数</label>
-                <input
-                  className="hw-input num"
-                  name="days"
-                  type="number"
-                  min={1}
-                  value={qmDays}
-                  onChange={(e) => setQmDays(e.target.value)}
-                />
+                <label>
+                  {isUnlimitedExpiry(quickSeat.expiresAt) ? "有效天数（自今日起）" : "延长天数"}
+                </label>
+                <div className="hw-input-addon-wrap hw-input-addon-single">
+                  <input
+                    className="hw-input num"
+                    name="days"
+                    type="number"
+                    min={1}
+                    placeholder={qmDaysUnlimited ? "长期有效" : "例如：30"}
+                    value={qmDaysUnlimited ? "" : qmDays}
+                    onChange={(e) => {
+                      setQmDaysUnlimited(false);
+                      setQmDays(e.target.value);
+                    }}
+                  />
+                  <div className="hw-input-addons">
+                    <button
+                      type="button"
+                      className={`hw-input-chip hw-input-chip-text${qmDaysUnlimited ? " is-active" : ""}`}
+                      disabled={isUnlimitedExpiry(quickSeat.expiresAt)}
+                      aria-pressed={qmDaysUnlimited}
+                      title={
+                        isUnlimitedExpiry(quickSeat.expiresAt)
+                          ? "当前已是长期有效"
+                          : qmDaysUnlimited
+                            ? "点击恢复按天续费"
+                            : "设为长期有效"
+                      }
+                      onClick={() => {
+                        if (qmDaysUnlimited) {
+                          setQmDaysUnlimited(false);
+                          if (!qmDays.trim()) setQmDays("30");
+                        } else {
+                          setQmDaysUnlimited(true);
+                        }
+                      }}
+                    >
+                      无限
+                    </button>
+                  </div>
+                </div>
               </div>
             </>
           )}
@@ -1879,8 +2095,11 @@ export function MembersPage(props: MembersPageProps) {
                 {[50, 100, 150, 200, 300].map((g) => (
                   <button
                     key={g}
-                    className={`key key-sm${qmQuota === String(g) ? " key-dark" : ""}`}
-                    onClick={() => setQmQuota(String(g))}
+                    className={`key key-sm${!qmQuotaUnlimited && qmQuota === String(g) ? " key-dark" : ""}`}
+                    onClick={() => {
+                      setQmQuotaUnlimited(false);
+                      setQmQuota(String(g));
+                    }}
                   >
                     {g} GiB
                   </button>
@@ -1890,14 +2109,38 @@ export function MembersPage(props: MembersPageProps) {
                 <label>
                   {quickModal.isDefault ? "默认月额度 (GiB)" : "本期总额度 (GiB)"}
                 </label>
-                <input
-                  className="hw-input num"
-                  name="quota"
-                  type="number"
-                  min={1}
-                  value={qmQuota}
-                  onChange={(e) => setQmQuota(e.target.value)}
-                />
+                <div className="hw-input-addon-wrap hw-input-addon-single">
+                  <input
+                    className="hw-input num"
+                    name="quota"
+                    type="number"
+                    min={1}
+                    placeholder={qmQuotaUnlimited ? "无限" : "例如：100"}
+                    value={qmQuotaUnlimited ? "" : qmQuota}
+                    onChange={(e) => {
+                      setQmQuotaUnlimited(false);
+                      setQmQuota(e.target.value);
+                    }}
+                  />
+                  <div className="hw-input-addons">
+                    <button
+                      type="button"
+                      className={`hw-input-chip hw-input-chip-text${qmQuotaUnlimited ? " is-active" : ""}`}
+                      aria-pressed={qmQuotaUnlimited}
+                      title={qmQuotaUnlimited ? "当前不限额度，点击恢复数字额度" : "设为不限额度"}
+                      onClick={() => {
+                        if (qmQuotaUnlimited) {
+                          setQmQuotaUnlimited(false);
+                          if (!qmQuota.trim()) setQmQuota("100");
+                        } else {
+                          setQmQuotaUnlimited(true);
+                        }
+                      }}
+                    >
+                      无限
+                    </button>
+                  </div>
+                </div>
               </div>
             </>
           )}

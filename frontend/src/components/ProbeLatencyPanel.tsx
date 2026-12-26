@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Compass } from "lucide-react";
 import type {
   CarrierRouteEntry,
@@ -183,6 +183,7 @@ export function ProbeLatencyPanel({
   onProbeRoutes: (nodeId: string) => Promise<void>;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
+  const animRef = useRef<{ down: boolean; until: number } | null>(null);
   const [scrolledDown, setScrolledDown] = useState(false);
   const [tracing, setTracing] = useState(false);
 
@@ -200,6 +201,7 @@ export function ProbeLatencyPanel({
     return m;
   }, [carrierView?.routes]);
 
+  const showViewport = node.status !== "waiting" && rows.length > 0;
   const canScroll = rows.length > 3;
   const hasV6 = rows.some((r) => r.isV6);
   const telemetryReady = Boolean(node.telemetryCapable);
@@ -207,11 +209,63 @@ export function ProbeLatencyPanel({
   const showTraceBtn = node.status === "online" && node.managed;
   const canTrace = showTraceBtn && telemetryReady;
 
-  const handleToggleScroll = () => {
+  const scrollToEdge = useCallback((down: boolean) => {
     const el = listRef.current;
     if (!el) return;
-    const nextTop = scrolledDown ? 0 : el.scrollHeight;
-    el.scrollTo({ top: nextTop, behavior: "smooth" });
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (maxScroll <= 0) return;
+    const targetTop = down ? maxScroll : 0;
+    const now = performance.now();
+    if (
+      animRef.current &&
+      animRef.current.down === down &&
+      now < animRef.current.until
+    ) {
+      return;
+    }
+    if (Math.abs(el.scrollTop - targetTop) <= 1) {
+      animRef.current = null;
+      setScrolledDown(down);
+      return;
+    }
+    const reducedMotion = Boolean(
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
+    );
+    animRef.current = reducedMotion ? null : { down, until: now + 500 };
+    setScrolledDown(down);
+    el.scrollTo({
+      top: targetTop,
+      behavior: reducedMotion ? "auto" : "smooth",
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!showViewport || !canScroll) {
+      animRef.current = null;
+      setScrolledDown(false);
+      return;
+    }
+    const el = listRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.deltaY === 0 || Math.abs(e.deltaY) < Math.abs(e.deltaX)) {
+        return;
+      }
+      if (e.deltaMode === 0 && Math.abs(e.deltaY) < 4) return;
+      const maxScroll = el.scrollHeight - el.clientHeight;
+      if (maxScroll <= 1) return;
+      const down = e.deltaY > 0;
+      const atEdge = down ? el.scrollTop >= maxScroll - 1 : el.scrollTop <= 1;
+      if (atEdge) return;
+      e.preventDefault();
+      scrollToEdge(down);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [showViewport, canScroll, scrollToEdge]);
+
+  const handleToggleScroll = () => {
+    scrollToEdge(!scrolledDown);
   };
 
   const handleManualTrace = async () => {
@@ -304,7 +358,21 @@ export function ProbeLatencyPanel({
         className={`probe-ping-viewport${canScroll ? " is-scrollable" : ""}`}
         onScroll={(e) => {
           const el = e.currentTarget;
-          setScrolledDown(el.scrollTop > 40);
+          const maxScroll = el.scrollHeight - el.clientHeight;
+          if (maxScroll <= 0) {
+            animRef.current = null;
+            setScrolledDown(false);
+            return;
+          }
+          if (animRef.current && performance.now() < animRef.current.until) {
+            const targetTop = animRef.current.down ? maxScroll : 0;
+            if (Math.abs(el.scrollTop - targetTop) <= 1) {
+              animRef.current = null;
+            }
+            return;
+          }
+          animRef.current = null;
+          setScrolledDown(el.scrollTop >= maxScroll / 2);
         }}
       >
         {rows.map((row) => {

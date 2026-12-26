@@ -106,6 +106,7 @@ export function buildFallbackDetail(
     routeId: r.id,
     groupId: r.groupId,
     inboundTag: r.inboundTag,
+    protocol: r.protocol || "vless",
     host: r.host,
     port: r.port,
     listen: "",

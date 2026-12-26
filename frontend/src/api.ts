@@ -35,6 +35,7 @@ import type {
   UpdateState,
   UsageReviewItem,
   UsageSettlement,
+  VlessEncPair,
   XrayReleaseInfo,
 } from "./types";
 
@@ -53,6 +54,10 @@ export class ApiError extends Error {
 const errorMessages: Record<string, string> = {
   inbound_unsupported:
     "服务器未启用入站同步。请升级 Agent 并启用本机配置发布。",
+  inbound_v2_unsupported:
+    "该服务器 Agent 版本过旧，暂不支持多协议线路或扩展传输方式，请先升级该节点 Agent。",
+  unlimited_unsupported:
+    "该服务器 Agent 版本过旧，暂不支持不限量流量或长期有效车位，请先升级该节点 Agent。",
   routing_unsupported:
     "服务器未启用出口路由同步。请升级 Agent 并启用本机配置发布。",
   core_unsupported:
@@ -294,6 +299,10 @@ export function saveRouteEndpoint(
     "PUT",
     payload,
   );
+}
+
+export function generateVlessEncryption(mode: "mlkem768" | "x25519" = "mlkem768") {
+  return request<VlessEncPair>("admin/crypto/vlessenc", "POST", { mode });
 }
 
 export function loadNodeDetail(nodeId: string, signal: AbortSignal) {
@@ -571,9 +580,49 @@ export async function downloadBackup(name: string) {
 
 export const GiB = 1024 ** 3;
 
+export function isValidIPv4(value: string): boolean {
+  const s = value.trim();
+  if (!/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(s)) return false;
+  return s.split(".").every((part) => Number(part) <= 255);
+}
+
+export function isValidIPv6(value: string): boolean {
+  let s = value.trim();
+  if (s.startsWith("[") && s.endsWith("]")) {
+    s = s.slice(1, -1);
+  }
+  if (!s || !s.includes(":") || s.includes("%") || /\s/.test(s)) return false;
+  const dbl = s.split("::");
+  if (dbl.length > 2) return false;
+  const parsePart = (part: string, allowV4Tail: boolean): number | null => {
+    if (!part) return 0;
+    const groups = part.split(":");
+    let count = 0;
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      if (allowV4Tail && i === groups.length - 1 && g.includes(".")) {
+        if (!isValidIPv4(g)) return null;
+        count += 2;
+      } else if (/^[0-9a-fA-F]{1,4}$/.test(g)) {
+        count += 1;
+      } else {
+        return null;
+      }
+    }
+    return count;
+  };
+  if (dbl.length === 1) {
+    return parsePart(dbl[0], true) === 8;
+  }
+  const left = parsePart(dbl[0], false);
+  const right = parsePart(dbl[1], true);
+  if (left === null || right === null) return false;
+  return left + right < 8;
+}
+
 export function isIPv6Address(value: string): boolean {
   const s = value.trim();
-  return s.includes(":") && !s.startsWith("[");
+  return !s.startsWith("[") && isValidIPv6(s);
 }
 
 export function formatHostPort(host: string, port: number): string {
@@ -693,6 +742,39 @@ export function getResetDay(resetsAt: number, explicitDay?: number | null): numb
 
 export function daysUntil(ms: number, now = Date.now()): number {
   return Math.ceil((ms - now) / DAY);
+}
+
+export function isUnlimitedQuota(quotaBytes: number): boolean {
+  return quotaBytes === 0;
+}
+
+export function isUnlimitedExpiry(expiresAt: number): boolean {
+  return expiresAt === 0;
+}
+
+export function isLowQuotaSeat(
+  seat: Pick<Seat, "quotaBytes" | "remainingBytes">,
+): boolean {
+  return seat.quotaBytes > 0 && seat.remainingBytes / seat.quotaBytes <= 0.1;
+}
+
+export function isExpiringSeat(
+  seat: Pick<Seat, "expiresAt" | "reasons">,
+  now = Date.now(),
+): boolean {
+  return (
+    !seat.reasons.includes("expired") &&
+    seat.expiresAt > 0 &&
+    daysUntil(seat.expiresAt, now) <= 7
+  );
+}
+
+export function formatQuota(bytes: number, digits = 1): string {
+  return bytes === 0 ? "无限" : formatBytes(bytes, digits);
+}
+
+export function formatExpiry(ms: number): string {
+  return ms === 0 ? "长期有效" : formatDate(ms);
 }
 
 export function portMessage(reason: string): string {

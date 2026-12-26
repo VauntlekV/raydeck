@@ -371,6 +371,109 @@ function totp(key, offset = 0) {
     await click("收起");
     await page.unroute("**/routes/*/endpoint");
 
+    // 5b. Multi-protocol inbound-v2 UI: real vlessenc API, SS-2022, Hysteria 2, pending draft preservation, mobile layout
+    let v2SavedPayload = null;
+    let v2GetAfterPut = 0;
+    const v2InitialApplied = {
+      version: 2,
+      state: "applied",
+      inboundV2Capable: true,
+      protocol: "vless",
+      listen: "",
+      serverPort: 0,
+      host: "demo.invalid",
+      port: 8443,
+      transport: "tcp",
+      clientFlow: "none",
+      xPath: "",
+      xHost: "",
+      xMode: "",
+      sni: "demo.invalid",
+      publicKey: "",
+      shortId: "",
+    };
+    await page.route("**/routes/*/endpoint", async (route) => {
+      const req = route.request();
+      if (req.method() === "PUT") {
+        v2SavedPayload = req.postDataJSON();
+        v2GetAfterPut = 0;
+        return route.fulfill({ status: 204 });
+      }
+      if (v2SavedPayload) {
+        v2GetAfterPut += 1;
+        // First GET simulates real backend: returns old applied config with state=pending.
+        if (v2GetAfterPut === 1) {
+          return route.fulfill({
+            json: {
+              ...v2InitialApplied,
+              version: 3,
+              state: "pending",
+            },
+          });
+        }
+        const { privateKey: _pk, vlessDecryption: _vd, ...publicApplied } = v2SavedPayload;
+        return route.fulfill({
+          json: {
+            ...publicApplied,
+            inboundV2Capable: true,
+            version: 3,
+            state: "applied",
+          },
+        });
+      }
+      return route.fulfill({ json: v2InitialApplied });
+    });
+    await page.locator(".plate-card").filter({ hasText: "demo" }).click();
+    await wait("线路配置");
+    // Real POST /api/admin/crypto/vlessenc round-trip (ML-KEM-768)
+    await page.getByLabel(/VLESS 原生加密/).check();
+    await click("生成后量子 (ML-KEM-768)");
+    await page.waitForFunction(() =>
+      document.querySelector('.modal-box [name="vlessEncryption"]')?.value?.startsWith("mlkem768x25519plus.native.0rtt."),
+    );
+    const vlessDecVal = await field("vlessDecryption").inputValue();
+    if (!vlessDecVal.startsWith("mlkem768x25519plus.native.600s."))
+      throw Error("vlessenc decryption format");
+    // Shadowsocks 2022 auto-generated 16B key
+    await page.locator(".route-proto-bar").getByRole("radio", { name: "Shadowsocks" }).click();
+    const ssKey = await field("ssServerKey").inputValue();
+    if (Buffer.from(ssKey, "base64").length !== 16)
+      throw Error("SS-2022 auto keygen");
+    // Mobile 390px layout check on protocol bar
+    await page.setViewportSize({ width: 390, height: 844 });
+    if (await page.locator(".route-proto-bar").evaluate((el) => el.scrollWidth > el.clientWidth))
+      throw Error("mobile route-proto-bar overflow");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Hysteria 2 self-signed TLS + Salamander obfs + bandwidth hints
+    await page.locator(".route-proto-bar").getByRole("radio", { name: "Hysteria 2" }).click();
+    await fill("sni", "hy2.example.com");
+    await fill("hyObfsPassword", "salamander-test-key");
+    await fill("hyUpMbps", "100");
+    await fill("hyDownMbps", "300");
+    await click("保存并同步");
+    await wait("等待服务器确认，订阅暂未变更");
+    // During pending, editor must stay locked and preserve Hysteria 2 draft instead of reverting to VLESS.
+    const lockedAndPreserved = await page.evaluate(() => {
+      const fs = document.querySelector(".modal-box fieldset.nodeEditor");
+      const sni = document.querySelector('.modal-box [name="sni"]')?.value;
+      return Boolean(fs?.disabled) && sni === "hy2.example.com";
+    });
+    if (!lockedAndPreserved) throw Error("pending editor must lock and preserve submitted draft");
+    await wait("服务器已同步，订阅已更新");
+    if (
+      !v2SavedPayload ||
+      v2SavedPayload.protocol !== "hysteria" ||
+      v2SavedPayload.transport !== "hysteria" ||
+      v2SavedPayload.tlsCertMode !== "self_signed" ||
+      v2SavedPayload.tlsInsecure !== true ||
+      v2SavedPayload.hyObfsPassword !== "salamander-test-key" ||
+      v2SavedPayload.hyUpMbps !== 100 ||
+      v2SavedPayload.hyDownMbps !== 300
+    )
+      throw Error(`Hysteria 2 payload mismatch: protocol=${v2SavedPayload?.protocol} transport=${v2SavedPayload?.transport}`);
+    await page.locator(".modal-box").waitFor({ state: "detached" });
+    await page.unroute("**/routes/*/endpoint");
+
     // Add managed route
     await click("添加线路");
     await page.locator(".modal-box select").selectOption("managed");
@@ -526,13 +629,21 @@ function totp(key, offset = 0) {
     await wait("暂无人工结算记录");
     await click("关闭");
 
-    // Open ZZ seat on managed node -> no 模拟确认
+    // Open ZZ seat on managed node with unlimited quota, expiry, and IP limit -> no 模拟确认
     await click("开通新车位");
     await page.locator('.modal-box [name="group"]').selectOption("ZZ");
-    await page.locator('.modal-box [name="quota"]').fill("10");
+    const unlimitedBtns = page.locator('.modal-box button.hw-input-chip-text', { hasText: "无限" });
+    if ((await unlimitedBtns.count()) !== 3)
+      throw Error("expected 3 unlimited toggle chips in create seat modal");
+    await unlimitedBtns.nth(0).click();
+    await unlimitedBtns.nth(1).click();
+    await unlimitedBtns.nth(2).click();
     await click("确认开通");
     const zzSeat = page.locator(".seat").filter({ hasText: "ZZ" });
     await zzSeat.getByText("等待服务器确认").waitFor();
+    await zzSeat.getByText("不限月额度").waitFor();
+    await zzSeat.getByText("长期有效").waitFor();
+    await zzSeat.getByText("IP 不限").waitFor();
     if (await zzSeat.getByText("模拟确认").count())
       throw Error("managed proposal exposed simulation");
 
