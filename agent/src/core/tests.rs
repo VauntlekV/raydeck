@@ -8,6 +8,20 @@ fn every_client_key_is_checked() -> Result<()> {
         r#"{"cl\u0069ENTS":null}"#,
         r#"{"clientſ":false}"#,
         r#"{"clients":{},"ok":true}"#,
+        r#"{"users":[{}]}"#,
+        r#"{"Users":[{}],"Users":[]}"#,
+        r#"{"clients":[],"uſers":[{}]}"#,
+        r#"{"Accounts":[{}]}"#,
+        r#"{"ECHserverKeys":"secret"}"#,
+        r#"{"mLdSa65Seed":"secret"}"#,
+        r#"{"inbounds":[{"streamSettings":{"realitySettings":{"privateKey":"secret"}}}]}"#,
+        r#"{"PrIvAtEKeY":"none","privatekey":""}"#,
+        r#"{"private\u004bey":"secret"}"#,
+        r#"{"key":["-----BEGIN EC PRIVATE KEY-----"]}"#,
+        r#"{"nested":[["prefix -----BEGIN RSA PRIVATE KEY-----\n..."]]}"#,
+        r#"{"key":"-----BEGIN OPENSSH PRIVATE KEY-----"}"#,
+        r#"{"tlsSettings":{"certificates":[{"key":["-----BEGIN PRIVATE KEY-----","secret","-----END PRIVATE KEY-----"]}]}}"#,
+        r#"{"settings":{"decryption":"mlkem768x25519plus.native.600s.secret"}}"#,
         r#"{"clients":"#,
         "null",
         "[]",
@@ -16,6 +30,11 @@ fn every_client_key_is_checked() -> Result<()> {
         fs::write(&path, invalid)?;
         assert!(config_body(&path).is_err(), "{invalid}");
     }
+    fs::write(
+        &path,
+        r#"{"privateKey":"","decryption":"none","certificate":["-----BEGIN CERTIFICATE-----"]}"#,
+    )?;
+    config_body(&path)?;
     for (n, valid) in [(127, true), (128, false)] {
         fs::write(
             &path,

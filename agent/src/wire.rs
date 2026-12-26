@@ -43,6 +43,35 @@ pub struct Typed {
     pub value: Vec<u8>,
 }
 #[derive(Clone, prost::Message)]
+pub struct SingleCredential {
+    #[prost(string, tag = "1")]
+    pub credential: String,
+}
+#[derive(Clone, prost::Message)]
+pub struct TrojanAccount {
+    #[prost(string, tag = "1")]
+    pub password: String,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ShadowsocksAccount {
+    #[prost(string, tag = "1")]
+    pub password: String,
+    #[prost(int32, tag = "2")]
+    pub cipher_type: i32,
+    #[prost(bool, tag = "3")]
+    pub iv_check: bool,
+}
+#[derive(Clone, prost::Message)]
+pub struct Ss2022Account {
+    #[prost(string, tag = "1")]
+    pub key: String,
+}
+#[derive(Clone, prost::Message)]
+pub struct HysteriaAccount {
+    #[prost(string, tag = "1")]
+    pub auth: String,
+}
+#[derive(Clone, prost::Message)]
 pub struct Account {
     #[prost(string, tag = "1")]
     pub id: String,

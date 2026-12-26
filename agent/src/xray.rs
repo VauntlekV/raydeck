@@ -239,14 +239,7 @@ impl Rpc {
         }
         let email = email(b);
         let op = if on {
-            let account = typed(
-                ACCOUNT,
-                Account {
-                    id: b.uuid.clone(),
-                    flow: b.inbound.flow.clone(),
-                    encryption: String::new(),
-                },
-            );
+            let account = Some(account(b)?);
             typed(
                 "xray.app.proxyman.command.AddUserOperation",
                 Add {
@@ -288,32 +281,179 @@ fn typed(name: &str, m: impl Message) -> Option<Typed> {
 fn email(b: &Binding) -> String {
     format!("raydeck-{}@local.invalid", b.policy.assignment)
 }
+fn ss_key(uuid: &str, size: usize) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let hash = ring::digest::digest(
+        &ring::digest::SHA256,
+        format!("raydeck-ss2022:{uuid}").as_bytes(),
+    );
+    STANDARD.encode(&hash.as_ref()[..size])
+}
+fn account(b: &Binding) -> Result<Typed> {
+    let id = b.uuid.clone();
+    let i = &b.inbound;
+    let value = match i.protocol.as_str() {
+        "" | "vless" => typed(
+            ACCOUNT,
+            Account {
+                id,
+                flow: i.flow.clone(),
+                encryption: String::new(),
+            },
+        ),
+        "vmess" => typed(
+            "xray.proxy.vmess.Account",
+            SingleCredential { credential: id },
+        ),
+        "trojan" => typed("xray.proxy.trojan.Account", TrojanAccount { password: id }),
+        "hysteria" => typed(
+            "xray.proxy.hysteria.account.Account",
+            HysteriaAccount { auth: id },
+        ),
+        "shadowsocks" => {
+            if let Some(n) = crate::inbound::key_size(&i.method) {
+                typed(
+                    "xray.proxy.shadowsocks_2022.Account",
+                    Ss2022Account {
+                        key: ss_key(&id, n),
+                    },
+                )
+            } else {
+                typed(
+                    "xray.proxy.shadowsocks.Account",
+                    ShadowsocksAccount {
+                        password: id,
+                        cipher_type: crate::inbound::cipher(&i.method).context("invalid cipher")?,
+                        iv_check: false,
+                    },
+                )
+            }
+        }
+        _ => anyhow::bail!("unsupported protocol"),
+    };
+    value.context("missing account")
+}
+
 fn present(users: &[User], b: &Binding) -> Result<bool> {
     let mut found = false;
     let address = email(b);
+    let expected = account(b)?;
     for user in users {
+        if expected.r#type == "xray.proxy.shadowsocks_2022.Account"
+            && user.email == crate::inbound::PLACEHOLDER
+        {
+            continue;
+        }
         let same = address.eq_ignore_ascii_case(&user.email);
-        let Some(a) = user.account.as_ref().filter(|a| a.r#type == ACCOUNT) else {
+        let Some(a) = user
+            .account
+            .as_ref()
+            .filter(|a| a.r#type == expected.r#type)
+        else {
             ensure!(!same);
             continue;
         };
-        let acct = Account::decode(&a.value[..])?;
-        if !same && !acct.id.eq_ignore_ascii_case(&b.uuid) {
-            continue;
-        }
+        let data = &a.value[..];
+        let valid = match a.r#type.as_str() {
+            ACCOUNT => {
+                let acct = Account::decode(data)?;
+                if !same && !acct.id.eq_ignore_ascii_case(&b.uuid) {
+                    continue;
+                }
+                acct.id == b.uuid
+                    && acct.flow == b.inbound.flow
+                    && matches!(acct.encryption.as_str(), "" | "none")
+                    && acct.encoded_len() == data.len()
+            }
+            "xray.proxy.shadowsocks.Account" => {
+                let acct = ShadowsocksAccount::decode(data)?;
+                if !same && acct.password != b.uuid {
+                    continue;
+                }
+                acct == ShadowsocksAccount::decode(&expected.value[..])?
+            }
+            _ => {
+                // VMess, Trojan, Hysteria and SS-2022 all use a single string in field 1.
+                let credential = SingleCredential::decode(data)?.credential;
+                let wanted = SingleCredential::decode(&expected.value[..])?.credential;
+                if !same
+                    && credential != wanted
+                    && !(b.inbound.protocol == "vmess" && credential.eq_ignore_ascii_case(&wanted))
+                {
+                    continue;
+                }
+                credential == wanted
+            }
+        };
         ensure!(
-            !found
-                && user.email == address
-                && acct.id == b.uuid
-                && acct.flow == b.inbound.flow
-                && user.level == b.inbound.level
-                && matches!(acct.encryption.as_str(), "" | "none")
-                && acct.encoded_len() == a.value.len(),
+            !found && user.email == address && valid && user.level == b.inbound.level,
             "account conflict"
         );
         found = true;
     }
     Ok(found)
+}
+
+#[test]
+fn protocol_accounts() -> Result<()> {
+    let mut b = Binding {
+        policy: Policy {
+            assignment: "seat".into(),
+            ..Default::default()
+        },
+        inbound: Default::default(),
+        uuid: "00000000-0000-4000-8000-000000000001".into(),
+    };
+    for (proto, method, kind) in [
+        ("", "", ACCOUNT),
+        ("vmess", "", "xray.proxy.vmess.Account"),
+        ("trojan", "", "xray.proxy.trojan.Account"),
+        ("hysteria", "", "xray.proxy.hysteria.account.Account"),
+        (
+            "shadowsocks",
+            "aes-256-gcm",
+            "xray.proxy.shadowsocks.Account",
+        ),
+        (
+            "shadowsocks",
+            "2022-blake3-aes-128-gcm",
+            "xray.proxy.shadowsocks_2022.Account",
+        ),
+    ] {
+        b.inbound.protocol = proto.into();
+        b.inbound.method = method.into();
+        let acct = account(&b)?;
+        assert_eq!(acct.r#type, kind);
+        if method == "aes-256-gcm" {
+            assert_eq!(ShadowsocksAccount::decode(&acct.value[..])?.cipher_type, 6)
+        }
+        let mut user = User {
+            email: email(&b),
+            level: 0,
+            account: Some(acct),
+        };
+        assert!(present(std::slice::from_ref(&user), &b)?);
+        user.email = "wrong".into();
+        assert!(present(std::slice::from_ref(&user), &b).is_err());
+        if method.starts_with("2022-") {
+            user.email = crate::inbound::PLACEHOLDER.into();
+            assert!(!present(std::slice::from_ref(&user), &b)?);
+        }
+        user.email = email(&b);
+        user.account.as_mut().unwrap().value.clear();
+        assert!(present(&[user], &b).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn ss_vectors() {
+    let uuid = "00000000-0000-4000-8000-000000000001";
+    assert_eq!(ss_key(uuid, 16), "fOTSjlGUhR8ZPdGf+cngxw==");
+    assert_eq!(
+        ss_key(uuid, 32),
+        "fOTSjlGUhR8ZPdGf+cngx7epXZDHiJ+jgxSMjUYJIDY="
+    );
 }
 struct Snapshot {
     at: i64,

@@ -226,7 +226,7 @@ fn config_body(path: &Path) -> Result<String> {
             && serde_json::from_str::<serde::de::IgnoredAny>(&s).is_ok(),
         INVALID
     );
-    // JSON 已验证。按原始 token 排版，保留重复键、数字和转义，检查每一次 clients。
+    // JSON 已验证。按原始 token 排版，保留重复键、数字和转义，检查每个账户字段。
     let mut input = s.trim_start();
     let mut out = String::new();
     let mut depth = 0;
@@ -238,8 +238,25 @@ fn config_body(path: &Path) -> Result<String> {
                 let mut stream = serde_json::Deserializer::from_str(input).into_iter::<String>();
                 let key = stream.next().context(INVALID)??;
                 let end = stream.byte_offset();
-                // Go EqualFold 也将长 s (ſ) 视为 s。
-                if key.replace('ſ', "s").eq_ignore_ascii_case("clients")
+                // Inspect decoded string tokens, including escaped values and array elements.
+                ensure!(
+                    !(key.contains("-----BEGIN ") && key.contains("PRIVATE KEY-----")),
+                    INVALID
+                );
+                let key = key.replace('ſ', "s").replace('K', "k");
+                let decryption = key.eq_ignore_ascii_case("decryption");
+                if (decryption
+                    || ["privateKey", "echServerKeys", "mldsa65Seed"]
+                        .iter()
+                        .any(|field| key.eq_ignore_ascii_case(field)))
+                    && let Some(value) = input[end..].trim_start().strip_prefix(':')
+                {
+                    let mut values =
+                        serde_json::Deserializer::from_str(value).into_iter::<String>();
+                    let secret = values.next().context(INVALID)??;
+                    ensure!(secret.is_empty() || decryption && secret == "none", INVALID);
+                }
+                if crate::inbound::account_field(&key)
                     && let Some(value) = input[end..].trim_start().strip_prefix(':')
                 {
                     ensure!(

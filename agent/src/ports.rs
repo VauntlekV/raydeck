@@ -300,6 +300,14 @@ mod tests {
     fn overlap() {
         for (body, reason) in [
             (
+                r#"{"inbounds":[{"port":443,"protocol":"shadowsocks","settings":{"network":"tcp,udp"}},{"port":443,"protocol":"hysteria","streamSettings":{"network":"hysteria"}}]}"#,
+                "udp/443/duplicate",
+            ),
+            (
+                r#"{"inbounds":[{"port":443,"protocol":"shadowsocks","settings":{"network":"tcp,udp"}},{"port":443,"protocol":"trojan"}]}"#,
+                "tcp/443/duplicate",
+            ),
+            (
                 r#"{"api":{"listen":"127.0.0.1:19085"},"inbounds":[{"port":"19085"}]}"#,
                 "tcp/19085/duplicate",
             ),

@@ -29,6 +29,10 @@ pub struct Policy {
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Clone)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Inbound {
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub method: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub listen: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -97,7 +101,7 @@ pub struct Sample {
     pub counts: Option<(i64, i64)>,
     pub ips: Vec<IpAddr>,
 }
-const SQL: [&str; 7] = [
+const SQL: [&str; 8] = [
     include_str!("../../migrations/agent/001.sql"),
     include_str!("../../migrations/agent/002.sql"),
     include_str!("../../migrations/agent/003.sql"),
@@ -105,7 +109,33 @@ const SQL: [&str; 7] = [
     include_str!("../../migrations/agent/005.sql"),
     include_str!("../../migrations/agent/006.sql"),
     include_str!("../../migrations/agent/007.sql"),
+    include_str!("../../migrations/agent/008.sql"),
 ];
+#[test]
+fn upgrade_v7() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("v7.db");
+    let db = Connection::open(&path)?;
+    for sql in &SQL[..7] {
+        db.execute_batch(sql)?;
+    }
+    db.execute_batch(
+        "PRAGMA user_version=7;
+        INSERT INTO grants VALUES('a',2,10,1000,200,10,110,1,0,400);
+        INSERT INTO counters VALUES('a',11,'g',10,20);
+        INSERT INTO totals VALUES('a',10,10,20,11,0,1,0);
+        INSERT INTO sources VALUES('a','127.0.0.1',11);
+        INSERT INTO managed_clients VALUES('a','u',1,'in','{}');",
+    )?;
+    drop(db);
+    let db = open(path.to_str().unwrap())?;
+    assert!(db.query_row("SELECT foreign_keys=1 AND user_version=8 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)
+        FROM pragma_foreign_keys,pragma_user_version", [], |r| r.get::<_,bool>(0))?);
+    assert!(db.query_row("SELECT blocked_until=400 AND override_bytes=110 AND counters.upload=10 AND totals.download=20 AND seen=11 AND uuid='u'
+        FROM grants JOIN counters USING(assignment) JOIN totals USING(assignment) JOIN sources USING(assignment) JOIN managed_clients USING(assignment)", [], |r| r.get::<_, bool>(0))?);
+    Ok(())
+}
+
 pub fn open(path: &str) -> Result<Connection> {
     fs::OpenOptions::new()
         .create(true)
@@ -122,6 +152,7 @@ pub fn open(path: &str) -> Result<Connection> {
         [],
         |r| r.get::<_, bool>(0)
     )?);
+    db.pragma_update(None, "foreign_keys", false)?;
     let tx = db.unchecked_transaction()?;
     let v: usize = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     ensure!(v <= SQL.len(), "unsupported ledger");
@@ -129,14 +160,24 @@ pub fn open(path: &str) -> Result<Connection> {
         tx.execute_batch(sql)?;
     }
     if v != SQL.len() {
+        ensure!(
+            !tx.prepare("SELECT 1 FROM pragma_foreign_key_check")?
+                .exists([])?,
+            "foreign key violation after migration"
+        );
         tx.pragma_update(None, "user_version", SQL.len())?;
     }
     tx.commit()?;
+    db.pragma_update(None, "foreign_keys", true)?;
     Ok(db)
 }
 impl Policy {
     fn period(&self, at: i64) -> Result<i64> {
-        let at = at.min(self.expires - 1);
+        let at = if self.expires > 0 {
+            at.min(self.expires - 1)
+        } else {
+            at
+        };
         ensure!(at >= self.opened, "before term");
         let offset = TimeDelta::hours(8);
         let local = |t| {
@@ -209,9 +250,9 @@ impl Policy {
                     && old.version < p.version
                     && (!old.revoked || p.revoked)
                     && if reset {
-                        p.opened >= old.expires
+                        old.expires > 0 && p.opened >= old.expires
                     } else {
-                        p.expires >= old.expires
+                        old.expires == 0 || p.expires == 0 || p.expires >= old.expires
                     },
                 "conflicting policy"
             );
@@ -223,13 +264,13 @@ impl Policy {
         let inbound = c.inbound(p)?;
         ensure!(
             p.opened > 0
-                && p.expires > p.opened
-                && p.quota > 0
+                && (p.expires == 0 || p.expires > p.opened)
+                && p.quota >= 0
                 && p.ip_limit >= 0
-                && p.override_bytes >= 0
+                && p.override_bytes >= -1
         );
         if p.override_start != 0 || p.override_bytes != 0 {
-            ensure!(p.period(p.override_start)? == p.override_start);
+            ensure!(p.override_start > 0 && p.period(p.override_start)? == p.override_start);
         }
         tx.execute("INSERT INTO grants(assignment,version,opened,expires,quota,override_start,override_bytes,ip_limit,paused)
   VALUES(?,?,?,?,?,?,?,?,?)
@@ -307,7 +348,7 @@ params![id,p.version,p.opened,p.expires,p.quota,p.override_start,p.override_byte
                 } else {
                     last < period
                 }
-                || s.at >= self.expires;
+                || (self.expires > 0 && s.at >= self.expires);
             tx.execute("INSERT INTO totals(assignment,period,upload,download,sampled,review,seq)
   VALUES(?,?,?,?,?,?,1)
   ON CONFLICT(assignment,period) DO UPDATE
@@ -371,12 +412,14 @@ params![id,p.version,p.opened,p.expires,p.quota,p.override_start,p.override_byte
             }
         }
         tx.commit()?;
-        let quota = if self.override_start == period {
-            self.override_bytes
+        let unexpired = self.expires == 0 || now < self.expires;
+        let within = |limit| up < limit && down < limit - up;
+        let within_quota = if self.override_start == period {
+            self.override_bytes < 0 || within(self.override_bytes)
         } else {
-            self.quota
+            self.quota == 0 || within(self.quota)
         };
-        Ok(!paused && now < self.expires && now >= until && up < quota && down < quota - up)
+        Ok(!paused && unexpired && now >= until && within_quota)
     }
 }
 pub fn bindings(db: &Connection, c: &Config) -> Result<Vec<Binding>> {

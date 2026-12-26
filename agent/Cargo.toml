@@ -8,6 +8,8 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 libc = "0.2"
 regex-lite = "0.1"
 ring = "0.17"
+zeroize = "1"
+ml-kem = { version = "0.3.8", default-features = false, features = ["zeroize"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
@@ -33,6 +35,9 @@ tokio = { version = "1", features = ["macros", "rt", "time", "net", "io-util", "
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = "0.28"
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+hyper = { version = "1", features = ["server"] }
 
 [profile.release]
 opt-level = "z"

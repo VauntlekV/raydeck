@@ -226,15 +226,30 @@ fn routing_timer_settings() {
     assert_eq!(routing_interval(Some("0")), None);
 }
 
+fn base_capabilities(managed: bool) -> Vec<&'static str> {
+    let mut caps = vec!["heartbeat"];
+    if managed {
+        caps.extend(["managed-v1", "unlimited-v1", "telemetry-v1", sni::CAP]);
+    }
+    caps
+}
+#[test]
+fn unlimited_requires_only_managed() {
+    for managed in [false, true] {
+        let caps = base_capabilities(managed);
+        assert_eq!(caps.contains(&"unlimited-v1"), managed);
+        assert!(!caps.contains(&"inbound-v2"));
+    }
+}
 impl Agent {
     fn capabilities(&self) -> Vec<&'static str> {
-        let mut caps = vec!["heartbeat"];
+        let mut caps = base_capabilities(self.runtime.is_some());
         if self.runtime.is_some() {
             if !self.dir.as_os_str().is_empty() {
                 caps.push("routing-v1");
                 if !self.publisher.is_empty() {
                     caps.push("exit-v1");
-                    caps.push("inbound-v1");
+                    caps.extend(["inbound-v1", "inbound-v2"]);
                     caps.push("inbound-remove-v1");
                     if std::env::var("RAYDECK_UFW_DISABLE").as_deref() != Ok("1") {
                         caps.push("firewall-v1");
@@ -242,9 +257,6 @@ impl Agent {
                     }
                 }
             }
-            caps.push("managed-v1");
-            caps.push("telemetry-v1");
-            caps.push(sni::CAP);
             if self.updater.enabled {
                 caps.push("agent-update-v1");
             }
@@ -259,8 +271,9 @@ impl Agent {
     }
     async fn hello(&self, ips: Option<netip::Addresses>) -> Result<(i64, bool)> {
         if let Some(runtime) = &self.runtime {
-            let guard = runtime.lock().await;
+            let mut guard = runtime.lock().await;
             self.recover_rollback().await?;
+            publish::reconcile_specs(&self.db, &mut guard.cfg)?;
             if self.client.enrolled {
                 xray::probe(&guard.cfg).await?;
             }
@@ -374,7 +387,7 @@ impl Agent {
         let at = now();
         acked.retain(|_, v| *v > at);
         let list=self.db.prepare(
- "SELECT assignment,opened,blocked_until FROM grants WHERE blocked_until>?1 AND expires>?1"
+ "SELECT assignment,opened,blocked_until FROM grants WHERE blocked_until>?1 AND (expires=0 OR expires>?1)"
 )?.query_map([at],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?)))?
 .collect::<rusqlite::Result<Vec<_>>>()?;
         let pending: Vec<_> = list
@@ -587,13 +600,7 @@ async fn main() -> Result<()> {
     })?;
     let cfg = if managed {
         let mut c = Config::load(&a.managed)?;
-        for i in &mut c.inbounds {
-            i.flow = db.query_row(
-                "SELECT coalesce((SELECT flow FROM inbound_flows WHERE tag=?),?)",
-                (&i.tag, &i.flow),
-                |r| r.get(0),
-            )?;
-        }
+        publish::reconcile_specs(&db, &mut c)?;
         ledger::bindings(&db, &c)?;
         Some(c)
     } else {

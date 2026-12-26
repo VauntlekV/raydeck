@@ -1076,13 +1076,19 @@ mod tests {
             {"listen":"127.99.0.1","port":123},{"listen":"::1","port":124},
             {"listen":"@socket"},{"listen":"/socket"},{"port":443},
             {"port":"53","protocol":"dokodemo-door"},
-            {"port":90,"streamSettings":{"network":"quic"}}
+            {"port":90,"streamSettings":{"network":"quic"}},
+ {"port":100,"protocol":"shadowsocks","settings":{"network":"tcp,udp"}},
+ {"port":101,"protocol":"hysteria","streamSettings":{"network":"hysteria"}},
+ {"port":101,"protocol":"trojan"},{"port":102,"protocol":"vmess"},{"port":103,"protocol":"vless"}
         ]}"#,
         )
         .unwrap();
         assert_eq!(
             ports.iter().map(Port::spec).collect::<Vec<_>>(),
-            ["53/tcp", "53/udp", "90/udp", "443/tcp"]
+            [
+                "53/tcp", "53/udp", "90/udp", "100/tcp", "100/udp", "101/tcp", "101/udp",
+                "102/tcp", "103/tcp", "443/tcp"
+            ]
         );
         assert!(ports::external(br#"{"inbounds":[{"port":"80:90"}]}"#).is_err());
     }
