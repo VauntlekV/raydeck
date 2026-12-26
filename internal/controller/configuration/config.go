@@ -19,6 +19,9 @@ func decode(d *json.Decoder, depth int) (any, error) {
 	if err != nil {
 		return nil, Invalid
 	}
+	if s, ok := t.(string); ok && strings.Contains(s, "-----BEGIN ") && strings.Contains(s, "PRIVATE KEY-----") {
+		return nil, Invalid
+	}
 	switch t {
 	case json.Delim('{'):
 		m := map[string]any{}
@@ -29,12 +32,21 @@ func decode(d *json.Decoder, depth int) (any, error) {
 				return nil, Invalid
 			}
 			key = strings.ToLower(key)
+			if strings.EqualFold(key, "clients") {
+				key = "clients"
+			}
 			if _, dup := m[key]; dup {
 				return nil, Invalid
 			}
 			v, e := decode(d, depth+1)
 			if e != nil {
 				return nil, e
+			}
+			if key == "privatekey" || key == "decryption" || key == "echserverkeys" || key == "mldsa65seed" {
+				secret, ok := v.(string)
+				if !ok || secret != "" && !(key == "decryption" && secret == "none") {
+					return nil, Invalid
+				}
 			}
 			m[key] = v
 		}
@@ -101,17 +113,20 @@ func Validate(ctx context.Context, tx *sql.Tx, node, body string) error {
 		}
 		tags[tag] = proto
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT inbound_tag FROM routes WHERE node_id=?", node)
+	rows, err := tx.QueryContext(ctx, "SELECT r.inbound_tag,coalesce(e.protocol,'vless') FROM routes r LEFT JOIN endpoints e ON e.route=r.id WHERE r.node_id=?", node)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var tag string
-		if err = rows.Scan(&tag); err != nil {
+		var tag, wantProto string
+		if err = rows.Scan(&tag, &wantProto); err != nil {
 			return err
 		}
-		if tags[tag] != "vless" {
+		if wantProto == "" {
+			wantProto = "vless"
+		}
+		if tags[tag] != wantProto {
 			return Invalid
 		}
 	}

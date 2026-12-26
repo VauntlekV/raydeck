@@ -265,6 +265,48 @@ func TestNodeExchange(t *testing.T) {
 	ack(p, true, 204)
 	count("SELECT count(*) FROM current_assignments", 0)
 
+	path := "/routes/" + route + "/endpoint"
+	edit := map[string]any{"version": v.Version, "protocol": "trojan", "transport": "grpc", "grpcServiceName": "demo", "grpcMultiMode": true, "host": "test.invalid", "port": 443, "sni": "test.invalid", "tlsCertMode": "self_signed", "tlsInsecure": true}
+	if !strings.Contains(callJSON(t, adminAPI, "PUT", path, edit, 409), "inbound_v2_unsupported") {
+		t.Fatal("missing capability error")
+	}
+	v2 := h
+	v2.Capabilities = []string{"heartbeat", protocol.Managed, protocol.UnlimitedPolicy, protocol.Publisher, protocol.InboundPublisher, protocol.InboundV2Publisher}
+	var old protocol.Hello
+	c.exchange(protocol.Path, v2, &old, 200)
+	if !reflect.DeepEqual(old.Capabilities, h.Capabilities) {
+		t.Fatal(old.Capabilities)
+	}
+	count("SELECT count(*) FROM inbound_v2_publishers", 0)
+	count("SELECT count(*) FROM unlimited_publishers", 0)
+	v2.Minor = 4
+	c.hello(v2)
+	callJSON(t, adminAPI, "PUT", path, edit, 204)
+	pending := fetch()
+	if pending.Inbound == nil || pending.Inbound.Protocol != "trojan" || !pending.Inbound.GrpcMultiMode {
+		t.Fatal("missing v2 edit")
+	}
+	c.hello(h)
+	if fetch().Version != 0 {
+		t.Fatal("legacy agent received v2 edit")
+	}
+	for _, applied := range []bool{true, false} {
+		c.exchange(protocol.ConfigPath, protocol.ConfigResult{Version: pending.Version, Applied: applied}, nil, 409)
+	}
+	c.hello(v2)
+	if !reflect.DeepEqual(fetch(), pending) {
+		t.Fatal("changed v2 edit on reconnect")
+	}
+	result(pending.Version, true, "")
+	result(pending.Version, true, "")
+	body := callJSON(t, adminAPI, "GET", path, nil, 200)
+	for _, field := range []string{`"inboundV2Capable":true`, `"protocol":"trojan"`, `"grpcServiceName":"demo"`, `"grpcMultiMode":true`, `"tlsInsecure":true`} {
+		if !strings.Contains(body, field) {
+			t.Fatal("missing", field, body)
+		}
+	}
+	c.hello(h)
+	result(pending.Version, true, "")
 	now = now.Add(time.Hour)
 	callJSON(t, adminAPI, "DELETE", "/routes/"+route, nil, 204)
 	count("SELECT count(*) FROM inbound_removals JOIN releases USING(node,version) WHERE state='pending'", 1)

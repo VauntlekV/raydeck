@@ -85,7 +85,7 @@ func publicKind(r *http.Request, path string) string {
 	q := r.URL.Query()
 	switch {
 	case q.Get("format") == "vless":
-		return "sub"
+		return "vless"
 	case q.Get("format") == "mihomo" || match("clash", "mihomo", "stash", "flclash", "meta"):
 		return "mihomo"
 	case q.Get("raw") == "1" || !html || match("v2ray", "shadowrocket", "sing-box", "surge", "quantumult", "nekobox", "hiddify", "loon", "karing", "curl", "wget"):
@@ -97,17 +97,22 @@ func publicKind(r *http.Request, path string) string {
 
 func userInfo(seats []Seat, now int64) string {
 	var up, down, total, expire int64
-	active := slices.ContainsFunc(seats, func(v Seat) bool { return v.Expires > now })
+	var unlimited bool
+	active := slices.ContainsFunc(seats, func(v Seat) bool { return v.Expires == 0 || v.Expires > now })
 	for _, v := range seats {
-		if active && v.Expires <= now {
+		if active && v.Expires > 0 && v.Expires <= now {
 			continue
 		}
-		up += v.Upload
-		down += v.Download + v.Carried
-		total += v.Quota
-		if expire == 0 || v.Expires < expire {
+		up = satAdd(up, v.Upload)
+		down = satAdd(satAdd(down, v.Download), v.Carried)
+		unlimited = unlimited || v.Quota == 0
+		total = satAdd(total, v.Quota)
+		if v.Expires > 0 && (expire == 0 || v.Expires < expire) {
 			expire = v.Expires
 		}
+	}
+	if unlimited {
+		total = 0
 	}
 	return fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", up, down, total, expire/1000)
 }
@@ -159,7 +164,7 @@ func (s Service) Public() http.Handler {
 				kind = "html"
 				w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 			}
-			media := map[string]string{"sub": "text/plain; charset=utf-8", "mihomo": "application/yaml", "lookup": "application/json", "html": "text/html; charset=utf-8"}[kind]
+			media := map[string]string{"sub": "text/plain; charset=utf-8", "vless": "text/plain; charset=utf-8", "mihomo": "application/yaml", "lookup": "application/json", "html": "text/html; charset=utf-8"}[kind]
 			w.Header().Set("Content-Type", media)
 			w.Write(data)
 		})
@@ -204,6 +209,7 @@ func (s Service) publicData(ctx context.Context, kind, token string, track bool,
 			if page.Unified {
 				page.SubscriptionURL = subURL
 				page.MihomoURL = origin + "/mihomo/" + token
+				page.RawURL = subURL + "?raw=1"
 				page.VlessURL = subURL + "?format=vless"
 			}
 			return subscriptions.LookupPage(page)
@@ -216,18 +222,24 @@ func (s Service) publicData(ctx context.Context, kind, token string, track bool,
 			continue
 		}
 		c := subscriptions.Client{Name: v.GroupID}
-		err = tx.QueryRowContext(ctx, `SELECT e.host,e.port,e.sni,e.public_key,e.short_id,e.transport,e.client_flow,e.x_path,e.x_host,e.x_mode,i.uuid,i.flow FROM identities i JOIN policies p USING(assignment) JOIN endpoints e ON e.route=p.route_id WHERE p.assignment=? AND p.revoked=0 AND p.state='applied'`, v.Current.ID).Scan(&c.Host, &c.Port, &c.SNI, &c.PublicKey, &c.ShortID, &c.Transport, &c.ClientFlow, &c.XPath, &c.XHost, &c.XMode, &c.UUID, &c.Flow)
+		err = tx.QueryRowContext(ctx, `SELECT e.host,e.port,e.sni,e.public_key,e.short_id,e.transport,e.client_flow,e.x_path,e.x_host,e.x_mode,i.uuid,i.flow,`+endpointV2Columns+` FROM identities i JOIN policies p USING(assignment) JOIN endpoints e ON e.route=p.route_id WHERE p.assignment=? AND p.revoked=0 AND p.state='applied'`, v.Current.ID).Scan(append([]any{&c.Host, &c.Port, &c.SNI, &c.PublicKey, &c.ShortID, &c.Transport, &c.ClientFlow, &c.XPath, &c.XHost, &c.XMode, &c.UUID, &c.Flow}, endpointV2Scan(&c.Endpoint)...)...)
 		if err == sql.ErrNoRows {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
+		if kind == "vless" && c.Protocol != "" && c.Protocol != "vless" {
+			continue
+		}
 		switch c.ClientFlow {
 		case "none":
 			c.Flow = ""
 		case "xtls-rprx-vision":
 			c.Flow = c.ClientFlow
+		}
+		if c.Protocol != "vless" || c.Transport != "tcp" {
+			c.Flow = ""
 		}
 		if c.Flow != "" && c.SNI == "" {
 			continue

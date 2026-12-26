@@ -45,7 +45,8 @@ func (s Service) transferRoutes(m *http.ServeMux) {
 			fail(w, ErrInput)
 			return
 		}
-		result(w, s.MoveBatch(r.Context(), moves), nil)
+		out, err := s.moveBatch(r.Context(), moves)
+		result(w, out, err)
 	})
 	m.HandleFunc("POST /transfers/{request}/lost", func(w http.ResponseWriter, r *http.Request) {
 		v, ok := read[struct {
@@ -116,12 +117,26 @@ type Outcome struct {
 }
 
 func (s Service) MoveBatch(ctx context.Context, moves []Move) []Outcome {
+	out, _ := s.moveBatch(ctx, moves)
+	return out
+}
+
+func (s Service) moveBatch(ctx context.Context, moves []Move) ([]Outcome, error) {
 	out := make([]Outcome, len(moves))
-	err := s.refresh(ctx, moves)
 	for i, m := range moves {
-		state := "rejected"
-		if err == nil {
-			if e := s.write(ctx, func(tx *sql.Tx, now time.Time) error {
+		out[i] = Outcome{m.Request, "rejected"}
+	}
+	if err := s.refresh(ctx, moves); err != nil {
+		return out, nil
+	}
+	// Keep ordinary per-move rejections, but never commit a partial batch on HTTP 409.
+	err := s.write(ctx, func(tx *sql.Tx, now time.Time) error {
+		for i, m := range moves {
+			if _, err := tx.ExecContext(ctx, "SAVEPOINT move"); err != nil {
+				return err
+			}
+			state := "rejected"
+			err := func() error {
 				var prior Move
 				prior.Request = m.Request
 				e := tx.QueryRowContext(ctx, `SELECT source,route_id,exit_policy,t.state FROM transfers t JOIN policies p ON p.assignment=t.target WHERE request=?`, m.Request).Scan(&prior.Source, &prior.Route, &prior.Exit, &state)
@@ -136,13 +151,29 @@ func (s Service) MoveBatch(ctx context.Context, moves []Move) []Outcome {
 				}
 				state = "pending"
 				return stage(ctx, tx, m, now)
-			}); e != nil {
-				state = "rejected"
+			}()
+			if err == unsupportedUnlimited {
+				return err
+			}
+			if err != nil {
+				if _, err = tx.ExecContext(ctx, "ROLLBACK TO move"); err != nil {
+					return err
+				}
+			} else {
+				out[i].State = state
+			}
+			if _, err = tx.ExecContext(ctx, "RELEASE move"); err != nil {
+				return err
 			}
 		}
-		out[i] = Outcome{m.Request, state}
+		return nil
+	})
+	if err != nil {
+		for i := range out {
+			out[i].State = "rejected"
+		}
 	}
-	return out
+	return out, err
 }
 
 func stage(ctx context.Context, tx *sql.Tx, m Move, now time.Time) error {

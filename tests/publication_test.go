@@ -84,6 +84,15 @@ func checkSubscription(t *testing.T, api admin.Service, member, route string, sy
 	if !strings.HasPrefix(get("/sub/"+l.Subscription, 200), "vless://") || !strings.Contains(get("/mihomo/"+l.Subscription, 200), "test.invalid") || links("").Fetched == 0 {
 		t.Fatal("subscription")
 	}
+	if _, err := api.DB.Exec("UPDATE endpoints SET protocol='trojan' WHERE route=?", route); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(fetchProfile("curl", "?raw=1").Body.String(), "trojan://") || strings.Contains(fetchProfile("curl", "?format=vless").Body.String(), "trojan://") {
+		t.Fatal("protocol filter")
+	}
+	if _, err := api.DB.Exec("UPDATE endpoints SET protocol='vless' WHERE route=?", route); err != nil {
+		t.Fatal(err)
+	}
 	endpoint := map[string]any{"version": 3, "host": "test.invalid", "port": 443, "sni": "test.invalid", "transport": "tcp", "clientFlow": "xtls-rprx-vision"}
 	path := "/routes/" + route + "/endpoint"
 	pair, err := ecdh.X25519().GenerateKey(rand.Reader)

@@ -46,6 +46,8 @@ func fail(w http.ResponseWriter, err error) {
 		status, code = 409, "node_busy"
 	case errors.Is(err, unsupportedAgentUpdate):
 		status, code = 409, "agent_update_unsupported"
+	case errors.Is(err, unsupportedUnlimited):
+		status, code = 409, "unlimited_unsupported"
 	case errors.Is(err, unsupportedFirewall):
 		status, code = 409, "firewall_unsupported"
 	case errors.Is(err, unsupportedSNIProbe):
@@ -73,7 +75,12 @@ func fail(w http.ResponseWriter, err error) {
 }
 
 func read[T any](w http.ResponseWriter, r *http.Request) (T, bool) {
-	var input *T
+	return readInto(w, r, *new(T))
+}
+
+// Seed required numeric fields with an invalid value when zero grants unlimited access.
+func readInto[T any](w http.ResponseWriter, r *http.Request, initial T) (T, bool) {
+	input := &initial
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
 		respond(w, 415, map[string]string{"error": "json_required"})
@@ -309,13 +316,13 @@ func (s Service) Handler() http.Handler {
 		result(w, v, err)
 	})
 	mux.HandleFunc("POST /seats", func(w http.ResponseWriter, r *http.Request) {
-		if v, ok := read[Opening](w, r); ok {
+		if v, ok := readInto(w, r, Opening{Quota: -1, Expires: -1}); ok {
 			id, e := s.Open(r.Context(), v)
 			created(w, id, e)
 		}
 	})
 	mux.HandleFunc("POST /seats/{id}/renewals", func(w http.ResponseWriter, r *http.Request) {
-		if v, ok := read[Renewal](w, r); ok {
+		if v, ok := readInto(w, r, Renewal{Expected: -1, Expires: -1}); ok {
 			done(w, s.Renew(r.Context(), r.PathValue("id"), v))
 		}
 	})
@@ -329,7 +336,7 @@ func (s Service) Handler() http.Handler {
 		}
 	})
 	mux.HandleFunc("PUT /seats/{id}/quota", func(w http.ResponseWriter, r *http.Request) {
-		if v, ok := read[QuotaChange](w, r); ok {
+		if v, ok := readInto(w, r, QuotaChange{Expected: -1, Quota: -1}); ok {
 			done(w, s.Adjust(r.Context(), r.PathValue("id"), v))
 		}
 	})

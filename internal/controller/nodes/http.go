@@ -142,6 +142,7 @@ func (s Service) Register(w http.ResponseWriter, r *http.Request) {
 		ok          bool
 		table, name string
 	}{
+		{managed && h.Minor >= 4 && slices.Contains(h.Capabilities, protocol.UnlimitedPolicy), "unlimited_publishers", protocol.UnlimitedPolicy},
 		{telemetry, "telemetry_publishers", protocol.Telemetry},
 		{sni, "sni_probe_publishers", protocol.SNIProbeCap},
 		{updater, "agent_update_publishers", protocol.AgentUpdater},
@@ -150,6 +151,7 @@ func (s Service) Register(w http.ResponseWriter, r *http.Request) {
 		{pub && h.Minor >= 4 && slices.Contains(h.Capabilities, protocol.FirewallManager) && slices.Contains(h.Capabilities, protocol.FirewallWhitelist), "firewall_whitelist_publishers", protocol.FirewallWhitelist},
 		{pub && slices.Contains(h.Capabilities, protocol.FirewallManager), "firewall_publishers", protocol.FirewallManager},
 		{pub && slices.Contains(h.Capabilities, protocol.InboundPublisher), "inbound_publishers", protocol.InboundPublisher},
+		{pub && h.Minor >= 4 && slices.Contains(h.Capabilities, protocol.InboundPublisher) && slices.Contains(h.Capabilities, protocol.InboundV2Publisher), "inbound_v2_publishers", protocol.InboundV2Publisher},
 		{pub && h.Minor >= 4 && slices.Contains(h.Capabilities, protocol.InboundPublisher) && slices.Contains(h.Capabilities, protocol.InboundRemover), "inbound_removers", protocol.InboundRemover},
 		{pub && slices.Contains(h.Capabilities, protocol.RoutingPublisher), "routing_publishers", protocol.RoutingPublisher},
 		{managed && slices.Contains(h.Capabilities, protocol.CoreManager), "core_publishers", protocol.CoreManager},
@@ -221,7 +223,7 @@ func (s Service) List(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var n Node
 
-		if err := rows.Scan(&n.ID, &n.Major, &n.Minor, &n.LastSeen, &n.Managed, &n.Publisher, &n.RoutingCapable, &n.CoreCapable, &n.Region, &n.RegionManual, &n.Role, &n.CertificateID, &n.TelemetryCapable, &n.AgentUpdateCapable, &n.AgentVersion, &n.AgentUpdateState, &n.AgentUpdateTarget, &n.AgentUpdateError, &n.AgentUpdateAt, &n.FirewallCapable, &n.FirewallState, &n.FirewallConflicts, &n.PublicIPs, &n.LocalIPs, &n.ExitCapable, &n.FirewallWhitelistCapable, &n.SNIProbeCapable); err != nil {
+		if err := rows.Scan(&n.ID, &n.Major, &n.Minor, &n.LastSeen, &n.Managed, &n.Publisher, &n.RoutingCapable, &n.CoreCapable, &n.Region, &n.RegionManual, &n.Role, &n.CertificateID, &n.TelemetryCapable, &n.AgentUpdateCapable, &n.AgentVersion, &n.AgentUpdateState, &n.AgentUpdateTarget, &n.AgentUpdateError, &n.AgentUpdateAt, &n.FirewallCapable, &n.FirewallState, &n.FirewallConflicts, &n.PublicIPs, &n.LocalIPs, &n.InboundV2Capable, &n.ExitCapable, &n.FirewallWhitelistCapable, &n.SNIProbeCapable); err != nil {
 			http.Error(w, "invalid row", 500)
 			return
 		}

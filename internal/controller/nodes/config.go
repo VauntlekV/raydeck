@@ -132,6 +132,14 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 		}
 		if e == nil && data != "" {
 			e = json.Unmarshal([]byte(data), &v.Inbound)
+			if e == nil && v.Inbound != nil && v.Inbound.RequiresV2() {
+				var supported bool
+				e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM inbound_v2_publishers WHERE node=?)", node).Scan(&supported)
+				if !supported {
+					v.Version = 0
+					v.Inbound = nil
+				}
+			}
 		}
 		if e != nil && e != sql.ErrNoRows {
 			w.WriteHeader(500)
@@ -165,6 +173,26 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 	if d.Decode(&v) != nil || d.Decode(new(any)) != io.EOF || v.Version < 1 || (v.PortError != "" && (v.Applied || !v.PortError.Valid())) {
 		w.WriteHeader(400)
 		return
+	}
+	// A reconnect may have downgraded capabilities since this edit was fetched.
+	var payload string
+	e = tx.QueryRowContext(ctx, `SELECT payload FROM inbound_edits JOIN releases USING(node,version)
+ WHERE node=?1 AND version=?2 AND state='pending'
+ AND NOT EXISTS(SELECT 1 FROM inbound_v2_publishers WHERE node=?1)`, node, v.Version).Scan(&payload)
+	if e != nil && e != sql.ErrNoRows {
+		w.WriteHeader(500)
+		return
+	}
+	if e == nil {
+		var edit protocol.InboundEdit
+		if json.Unmarshal([]byte(payload), &edit) != nil {
+			w.WriteHeader(500)
+			return
+		}
+		if edit.RequiresV2() {
+			w.WriteHeader(409)
+			return
+		}
 	}
 	state := "failed"
 	if v.Applied {

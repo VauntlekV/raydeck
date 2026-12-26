@@ -32,10 +32,16 @@ var page = template.Must(template.New("lookup").Funcs(template.FuncMap{
 		}
 		return time.UnixMilli(ms).In(time.FixedZone("UTC+8", 28800)).Format("2006-01-02 15:04:05")
 	},
+	"expiry": func(ms int64) string {
+		if ms == 0 {
+			return "长期有效"
+		}
+		return time.UnixMilli(ms).In(time.FixedZone("UTC+8", 28800)).Format("2006-01-02 15:04:05")
+	},
 	"size": func(n int64) string {
 		return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.3f", float64(n)/(1<<30)), "0"), ".") + " GiB"
 	},
-	"low": func(left, total int64) bool { return left <= total/10 },
+	"low": func(left, total int64) bool { return total > 0 && left <= total/10 },
 	"reason": func(r string) string {
 		return map[string]string{"expired": "已到期", "paused": "已暂停", "exhausted": "额度耗尽", "ip_blocked": "IP 受限", "unassigned": "待分配"}[r]
 	},
@@ -46,6 +52,7 @@ type LookupData struct {
 	Unified         bool
 	SubscriptionURL string
 	MihomoURL       string
+	RawURL          string
 	VlessURL        string
 	NodeCount       int
 	GeneratedAt     int64

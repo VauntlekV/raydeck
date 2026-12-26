@@ -23,14 +23,18 @@ func Record(ctx context.Context, tx *sql.Tx, node string, u protocol.Usage, now 
 	var day *int
 	err := tx.QueryRowContext(ctx, `SELECT p.seat_id,t.opened_at,t.expires_at,m.reset_day,EXISTS(SELECT 1 FROM transfers WHERE source=p.assignment AND state='lost')
  FROM policies p JOIN delivery_routes r ON r.id=p.route_id JOIN terms t ON t.seat_id=p.seat_id
- LEFT JOIN seat_meta m ON m.seat_id=p.seat_id WHERE p.assignment=? AND r.node_id=? AND t.opened_at<=? AND t.expires_at>?`, u.Assignment, node, u.Period, u.Period).Scan(&seat, &opened, &expires, &day, &frozen)
+ LEFT JOIN seat_meta m ON m.seat_id=p.seat_id WHERE p.assignment=? AND r.node_id=? AND t.opened_at<=? AND (t.expires_at=0 OR t.expires_at>?)`, u.Assignment, node, u.Period, u.Period).Scan(&seat, &opened, &expires, &day, &frozen)
 	if err != nil {
 		return err
 	}
 	if frozen {
 		return nil
 	}
-	start, reset, err := seats.Window(time.UnixMilli(opened), time.UnixMilli(min(u.Sampled, expires-1)))
+	at := u.Sampled
+	if expires > 0 {
+		at = min(at, expires-1)
+	}
+	start, reset, err := seats.Window(time.UnixMilli(opened), time.UnixMilli(at))
 	if err != nil || start.UnixMilli() != u.Period {
 		return ErrInvalid
 	}
@@ -61,7 +65,7 @@ func Record(ctx context.Context, tx *sql.Tx, node string, u protocol.Usage, now 
 	// Agent counters retain their original anchor. Charge each delta to the controller period at sampling.
 	period := u.Period
 	if day != nil {
-		start = time.UnixMilli(min(u.Sampled, expires-1))
+		start = time.UnixMilli(at)
 	}
 	if err = seats.EnsurePeriod(ctx, tx, seat, start); err != nil {
 		return err
@@ -89,11 +93,11 @@ func AddDelta(ctx context.Context, tx *sql.Tx, seat string, opened, expires, per
 		return ErrInvalid
 	}
 	var err error
-	if !now.Before(reset) && now.UnixMilli() < expires {
+	if !now.Before(reset) && (expires == 0 || now.UnixMilli() < expires) {
 		// Only the new part above the historical allowance is owed this month.
 		var debt int64
-		err = tx.QueryRowContext(ctx, `SELECT max(0,upload_bytes+download_bytes+carried+?+?-quota_bytes)
- -max(0,upload_bytes+download_bytes+carried-quota_bytes) FROM usage_periods WHERE seat_id=? AND starts_at=?`, upload, download, seat, period).Scan(&debt)
+		err = tx.QueryRowContext(ctx, `SELECT CASE WHEN quota_bytes=0 THEN 0 ELSE max(0,upload_bytes+download_bytes+carried+?+?-quota_bytes)
+ -max(0,upload_bytes+download_bytes+carried-quota_bytes) END FROM usage_periods WHERE seat_id=? AND starts_at=?`, upload, download, seat, period).Scan(&debt)
 		if err != nil {
 			return err
 		}

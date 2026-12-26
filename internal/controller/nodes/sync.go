@@ -154,9 +154,10 @@ func (s Service) transact(ctx context.Context, node string, results []protocol.R
 	}
 	now := s.Now()
 	var minor int
+	var unlimited bool
 	var seen int64
-	err = tx.QueryRowContext(ctx, `SELECT n.minor,n.last_seen FROM managed_nodes m JOIN nodes n ON n.id=m.node_id
- WHERE m.node_id=? AND ready=1 AND n.major=? `, node, protocol.Major).Scan(&minor, &seen)
+	err = tx.QueryRowContext(ctx, `SELECT n.minor,n.last_seen,EXISTS(SELECT 1 FROM unlimited_publishers WHERE node=n.id) FROM managed_nodes m JOIN nodes n ON n.id=m.node_id
+ WHERE m.node_id=? AND ready=1 AND n.major=? `, node, protocol.Major).Scan(&minor, &seen, &unlimited)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +177,7 @@ func (s Service) transact(ctx context.Context, node string, results []protocol.R
  JOIN policies p ON p.assignment=a.id AND p.route_id=a.route_id AND p.revoked=0
  JOIN active_routes r ON r.id=a.route_id
  JOIN terms t ON t.seat_id=a.seat_id
- WHERE a.id=? AND r.node_id=? AND t.opened_at=? AND t.expires_at>?)`, b.BlockedUntil, b.Assignment, node, b.Opened, now.UnixMilli())
+ WHERE a.id=? AND r.node_id=? AND t.opened_at=? AND (t.expires_at=0 OR t.expires_at>?))`, b.BlockedUntil, b.Assignment, node, b.Opened, now.UnixMilli())
 			if err != nil {
 				return nil, err
 			}
@@ -202,7 +203,7 @@ func (s Service) transact(ctx context.Context, node string, results []protocol.R
 	list := []protocol.Policy{}
 	if len(results) == 0 {
 		rows, err := tx.QueryContext(ctx, `SELECT payload FROM policies p JOIN delivery_routes r ON r.id=p.route_id
- WHERE r.node_id=? AND (state!='applied' OR ? >= 3 AND assignment IN (SELECT assignment FROM refresh_requests)) ORDER BY last_sent,assignment LIMIT ?`, node, minor, protocol.Batch)
+ WHERE r.node_id=? AND (state!='applied' OR ? >= 3 AND assignment IN (SELECT assignment FROM refresh_requests)) ORDER BY last_sent,assignment`, node, minor)
 		if err != nil {
 			return nil, err
 		}
@@ -216,7 +217,29 @@ func (s Service) transact(ctx context.Context, node string, results []protocol.R
 			if err = json.Unmarshal([]byte(raw), &p); err != nil {
 				return nil, err
 			}
+			if !unlimited && p.RequiresUnlimited() {
+				if !p.Revoked {
+					continue
+				}
+				if p.Expires == 0 {
+					p.Expires = p.Opened + 1
+					// The shortened term cannot contain a later override period.
+					p.OverrideStart, p.OverrideBytes = 0, 0
+				}
+				if p.Quota == 0 {
+					p.Quota = 1
+				}
+				if p.OverrideBytes < 0 {
+					p.OverrideStart, p.OverrideBytes = 0, 0
+				}
+			}
 			list = append(list, p)
+			if len(list) == protocol.Batch {
+				break
+			}
+		}
+		if err = rows.Close(); err != nil {
+			return nil, err
 		}
 		if err = rows.Err(); err != nil {
 			return nil, err

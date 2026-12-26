@@ -38,8 +38,8 @@ func (s Service) Members(ctx context.Context) ([]Member, error) {
 }
 
 func (s Service) Routes(ctx context.Context) ([]Route, error) {
-	return query(ctx, s.DB, "SELECT id,group_id,node_id,inbound_tag,coalesce(e.host,''),coalesce(e.port,0),coalesce(e.transport,''),coalesce(e.client_flow,''),coalesce(e.sni,''),coalesce(e.public_key,''),coalesce(e.short_id,''),coalesce(e.x_path,''),coalesce(e.x_host,''),coalesce(e.x_mode,'') FROM active_routes r LEFT JOIN endpoints e ON e.route=r.id ORDER BY group_id,node_id,inbound_tag", func(r *sql.Rows, m *Route) error {
-		return r.Scan(&m.ID, &m.GroupID, &m.NodeID, &m.InboundTag, &m.Host, &m.Port, &m.Transport, &m.ClientFlow, &m.SNI, &m.PublicKey, &m.ShortID, &m.XPath, &m.XHost, &m.XMode)
+	return query(ctx, s.DB, "SELECT id,group_id,node_id,inbound_tag,coalesce((SELECT server_port FROM inbound_edits JOIN releases USING(node,version) WHERE route=r.id AND state='applied' ORDER BY version DESC LIMIT 1),0),coalesce(e.host,''),coalesce(e.port,0),coalesce(e.transport,''),coalesce(e.client_flow,''),coalesce(e.sni,''),coalesce(e.public_key,''),coalesce(e.short_id,''),coalesce(e.x_path,''),coalesce(e.x_host,''),coalesce(e.x_mode,''),"+endpointV2Columns+" FROM active_routes r LEFT JOIN endpoints e ON e.route=r.id ORDER BY group_id,node_id,inbound_tag", func(r *sql.Rows, m *Route) error {
+		return r.Scan(append([]any{&m.ID, &m.GroupID, &m.NodeID, &m.InboundTag, &m.ServerPort, &m.Host, &m.Port, &m.Transport, &m.ClientFlow, &m.SNI, &m.PublicKey, &m.ShortID, &m.XPath, &m.XHost, &m.XMode}, endpointV2Scan(&m.Endpoint)...)...)
 	})
 }
 
@@ -76,12 +76,18 @@ type Seat struct {
 }
 
 func remaining(quota, carried, upload, download int64) int64 {
+	if quota == 0 {
+		return 0
+	}
 	return max(0, max(0, max(0, quota-carried)-upload)-download)
 }
 
 func (v *Seat) evaluate(now int64) error {
 	// Expired seats display the final period rather than a fresh allowance.
-	at := min(now, v.Expires-1)
+	at := now
+	if v.Expires > 0 {
+		at = min(now, v.Expires-1)
+	}
 	start, reset, err := seats.WindowForDay(time.UnixMilli(v.Opened), time.UnixMilli(at), v.ResetDay)
 	if err != nil {
 		return err
@@ -94,13 +100,13 @@ func (v *Seat) evaluate(now int64) error {
 	if v.Paused {
 		v.Reasons = append(v.Reasons, "paused")
 	}
-	if now >= v.Expires {
+	if v.Expires > 0 && now >= v.Expires {
 		v.Reasons = append(v.Reasons, "expired")
 	}
 	if v.Block != nil && *v.Block > now {
 		v.Reasons = append(v.Reasons, "ip_blocked")
 	}
-	if v.Remaining == 0 {
+	if v.Quota > 0 && v.Remaining == 0 {
 		v.Reasons = append(v.Reasons, "exhausted")
 	}
 	if v.Current == nil {
@@ -129,7 +135,8 @@ func listSeats(ctx context.Context, db reader, member, id string, now int64) ([]
  FROM active_seats s JOIN terms t ON t.seat_id=s.id AND t.opened_at=(SELECT max(opened_at) FROM terms WHERE seat_id=s.id)
  LEFT JOIN seat_meta sm ON sm.seat_id=s.id
  LEFT JOIN usage_periods u ON u.seat_id=s.id AND u.opened_at=t.opened_at
- AND u.starts_at<=min(?1,t.expires_at-1) AND u.resets_at>min(?1,t.expires_at-1)
+ AND u.starts_at<=CASE WHEN t.expires_at=0 THEN ?1 ELSE min(?1,t.expires_at-1) END
+ AND u.resets_at>CASE WHEN t.expires_at=0 THEN ?1 ELSE min(?1,t.expires_at-1) END
  LEFT JOIN assignments a ON a.seat_id=s.id AND a.ended_at IS NULL
  LEFT JOIN pending_assignments p ON p.seat_id=s.id
  LEFT JOIN policies pol ON pol.assignment=(SELECT assignment FROM connected_policies WHERE seat_id=s.id AND (revoked=0 OR state!='applied') ORDER BY revoked,staged DESC,assignment LIMIT 1)

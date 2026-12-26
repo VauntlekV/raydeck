@@ -54,7 +54,7 @@ func (s Service) importRoutes(m *http.ServeMux) {
 		result(w, v, e)
 	})
 	m.HandleFunc("POST /imports/{id}/confirm", func(w http.ResponseWriter, r *http.Request) {
-		if v, ok := read[ownership](w, r); ok {
+		if v, ok := readInto(w, r, ownership{Quota: -1, Expires: -1}); ok {
 			seat, e := s.confirmImport(r.Context(), r.PathValue("id"), v)
 			created(w, seat, e)
 		}
@@ -63,7 +63,7 @@ func (s Service) importRoutes(m *http.ServeMux) {
 func (s Service) confirmImport(ctx context.Context, id string, v ownership) (string, error) {
 	seat := rand.Text()
 	err := s.write(ctx, func(tx *sql.Tx, now time.Time) error {
-		if !valid(v.Member, v.Route) || v.Opened <= 0 || v.Opened > now.UnixMilli() || v.Quota <= 0 || v.Expires <= v.Opened {
+		if !valid(v.Member, v.Route) || v.Opened <= 0 || v.Opened > now.UnixMilli() || v.Quota < 0 || v.Expires != 0 && v.Expires <= v.Opened {
 			return ErrInput
 		}
 		var up, down, quota, expires int64
@@ -88,7 +88,10 @@ func (s Service) confirmImport(ctx context.Context, id string, v ownership) (str
 		if _, err = tx.ExecContext(ctx, "INSERT INTO terms(seat_id,opened_at,expires_at) VALUES(?,?,?)", seat, v.Opened, v.Expires); err != nil {
 			return err
 		}
-		at := min(now.UnixMilli(), v.Expires-1)
+		at := now.UnixMilli()
+		if v.Expires > 0 {
+			at = min(at, v.Expires-1)
+		}
 		if err = seats.EnsurePeriod(ctx, tx, seat, time.UnixMilli(at)); err != nil {
 			return err
 		}

@@ -13,6 +13,7 @@ import (
 )
 
 type NodeNetwork struct {
+	InboundV2Capable         bool            `json:"inboundV2Capable"`
 	PublicIPs                json.RawMessage `json:"publicIps"`
 	LocalIPs                 json.RawMessage `json:"localIps"`
 	ExitCapable              bool            `json:"exitCapable"`
@@ -21,7 +22,7 @@ type NodeNetwork struct {
 
 const NodeNetworkSQL = `CAST(coalesce((SELECT public_ips_json FROM node_ips WHERE node_id=nodes.id),'[]') AS BLOB),
  CAST(coalesce((SELECT local_ips_json FROM node_ips WHERE node_id=nodes.id),'[]') AS BLOB),
- EXISTS(SELECT 1 FROM exit_publishers WHERE node=nodes.id),EXISTS(SELECT 1 FROM firewall_whitelist_publishers WHERE node=nodes.id)`
+ EXISTS(SELECT 1 FROM inbound_v2_publishers WHERE node=nodes.id), EXISTS(SELECT 1 FROM exit_publishers WHERE node=nodes.id),EXISTS(SELECT 1 FROM firewall_whitelist_publishers WHERE node=nodes.id)`
 
 type nodeDetail struct {
 	NodeNetwork
@@ -48,6 +49,7 @@ type nodeDetail struct {
 }
 
 type nodeDetailInbound struct {
+	Protocol       string `json:"protocol"`
 	RouteID        string `json:"routeId"`
 	GroupID        string `json:"groupId"`
 	InboundTag     string `json:"inboundTag"`
@@ -144,7 +146,7 @@ func (d *nodeDetail) load(ctx context.Context, tx *sql.Tx, id string, now time.T
  EXISTS(SELECT 1 FROM publishers WHERE node=nodes.id),EXISTS(SELECT 1 FROM core_publishers WHERE node=nodes.id),
  coalesce(meta.region,''),coalesce(meta.region_manual,0),coalesce(meta.role,'edge'),coalesce(c.cn,''),`+AgentStatusSQL+`,`+FirewallSQL+`,`+NodeNetworkSQL+`,CAST(coalesce(json_extract(f.payload_json,'$.whitelistedPorts'),'[]') AS BLOB),coalesce(f.reported_at,0),coalesce(f.error,''),CAST(coalesce(json_extract(f.payload_json,'$.managedPorts'),'[]') AS BLOB)
  FROM nodes LEFT JOIN node_firewall_status f ON f.node_id=nodes.id LEFT JOIN node_agent_updates u ON u.node_id=nodes.id LEFT JOIN managed_nodes m ON m.node_id=nodes.id LEFT JOIN node_meta meta ON meta.node_id=nodes.id
- LEFT JOIN node_certificates c ON c.node_id=nodes.id WHERE nodes.id=?`, id).Scan(&d.ID, &d.Major, &d.Minor, &d.LastSeen, &d.Managed, &d.Publisher, &d.CoreCapable, &d.Region, &d.RegionManual, &d.Role, &d.CertificateID, &d.TelemetryCapable, &d.AgentUpdateCapable, &d.AgentVersion, &d.AgentUpdateState, &d.AgentUpdateTarget, &d.AgentUpdateError, &d.AgentUpdateAt, &d.Firewall.Capable, &d.Firewall.State, &d.Firewall.Conflicts, &d.PublicIPs, &d.LocalIPs, &d.ExitCapable, &d.FirewallWhitelistCapable, &d.Firewall.WhitelistedPorts, &d.Firewall.ReportedAt, &d.Firewall.Error, &d.Firewall.ManagedPorts)
+ LEFT JOIN node_certificates c ON c.node_id=nodes.id WHERE nodes.id=?`, id).Scan(&d.ID, &d.Major, &d.Minor, &d.LastSeen, &d.Managed, &d.Publisher, &d.CoreCapable, &d.Region, &d.RegionManual, &d.Role, &d.CertificateID, &d.TelemetryCapable, &d.AgentUpdateCapable, &d.AgentVersion, &d.AgentUpdateState, &d.AgentUpdateTarget, &d.AgentUpdateError, &d.AgentUpdateAt, &d.Firewall.Capable, &d.Firewall.State, &d.Firewall.Conflicts, &d.PublicIPs, &d.LocalIPs, &d.InboundV2Capable, &d.ExitCapable, &d.FirewallWhitelistCapable, &d.Firewall.WhitelistedPorts, &d.Firewall.ReportedAt, &d.Firewall.Error, &d.Firewall.ManagedPorts)
 	if err != nil {
 		return err
 	}
@@ -202,7 +204,7 @@ func (d *nodeDetail) load(ctx context.Context, tx *sql.Tx, id string, now time.T
 		}
 	}
 	d.Inbounds, err = query(ctx, tx, `SELECT r.id,r.group_id,r.inbound_tag,coalesce(e.host,''),coalesce(e.port,0),
- coalesce(a.listen,''),coalesce(a.server_port,0),coalesce(e.transport,''),coalesce(e.client_flow,''),coalesce(e.sni,''),
+ coalesce(a.listen,''),coalesce(a.server_port,0),coalesce(e.protocol,'vless'),coalesce(e.transport,''),coalesce(e.client_flow,''),coalesce(e.sni,''),
  coalesce(l.state,''),coalesce(l.version,0),coalesce(err.reason,''),
  (SELECT count(*) FROM assignments WHERE route_id=r.id AND ended_at IS NULL),
  (SELECT count(*) FROM (SELECT seat_id FROM assignments WHERE backup_route_id=r.id AND ended_at IS NULL
@@ -214,7 +216,7 @@ func (d *nodeDetail) load(ctx context.Context, tx *sql.Tx, id string, now time.T
  LEFT JOIN inbound_edits a ON a.node=r.node_id AND a.version=(
  SELECT max(version) FROM inbound_edits JOIN releases USING(node,version) WHERE node=r.node_id AND route=r.id AND state='applied')
  WHERE r.node_id=? ORDER BY r.group_id,r.inbound_tag`, func(r *sql.Rows, i *nodeDetailInbound) error {
-		return r.Scan(&i.RouteID, &i.GroupID, &i.InboundTag, &i.Host, &i.Port, &i.Listen, &i.ServerPort, &i.Transport, &i.ClientFlow, &i.SNI, &i.PublishState, &i.PublishVersion, &i.PortError, &i.ActiveSeats, &i.BackupSeats)
+		return r.Scan(&i.RouteID, &i.GroupID, &i.InboundTag, &i.Host, &i.Port, &i.Listen, &i.ServerPort, &i.Protocol, &i.Transport, &i.ClientFlow, &i.SNI, &i.PublishState, &i.PublishVersion, &i.PortError, &i.ActiveSeats, &i.BackupSeats)
 	}, id)
 	if err != nil {
 		return err

@@ -5,10 +5,22 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/google/uuid"
-	"raydeck/internal/protocol"
+	"math"
 	"time"
+
+	"github.com/google/uuid"
+	"raydeck/internal/controller/seats"
+	"raydeck/internal/protocol"
 )
+
+var unsupportedUnlimited = errors.New("unlimited policy unsupported")
+
+func satAdd(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
 
 // Never issue a second grant while a previous one still needs revocation.
 func queueNew(ctx context.Context, tx *sql.Tx, id string, now time.Time) error {
@@ -47,23 +59,50 @@ func queuePolicy(ctx context.Context, tx *sql.Tx, seat string, now time.Time) er
 func queueOne(ctx context.Context, tx *sql.Tx, seat string, now time.Time, staged bool) error {
 	var p protocol.Policy
 	var existing string
+	var uStart, periodQuota, carried, upload, download int64
+	var unlimited bool
 	err := tx.QueryRowContext(ctx, `SELECT p.assignment,r.inbound_tag,p.exit_policy,p.version,p.payload,
  t.opened_at,t.expires_at,s.quota_bytes,coalesce(s.ip_limit,0),s.manual_pause,
- coalesce(u.starts_at,0),coalesce(max(0,u.quota_bytes-u.carried-(u.upload_bytes-coalesce(w.upload,0))-(u.download_bytes-coalesce(w.download,0))),0)
+ coalesce(u.starts_at,0),coalesce(u.quota_bytes,0),coalesce(u.carried,0),coalesce(u.upload_bytes,0),coalesce(u.download_bytes,0),
+ EXISTS(SELECT 1 FROM unlimited_publishers WHERE node=r.node_id)
  FROM policies p JOIN routes r ON r.id=p.route_id JOIN seats s ON s.id=p.seat_id
  JOIN terms t ON t.seat_id=s.id
  LEFT JOIN usage_periods u ON u.seat_id=s.id AND u.opened_at=t.opened_at AND u.starts_at<=? AND u.resets_at>?
- LEFT JOIN usage_watermarks w ON w.assignment=p.assignment AND w.period=u.starts_at
- WHERE p.seat_id=? AND p.revoked=0 AND p.staged=? ORDER BY t.opened_at DESC LIMIT 1`, now.UnixMilli(), now.UnixMilli(), seat, staged).Scan(&p.Assignment, &p.Tag, &p.Exit, &p.Version, &existing, &p.Opened, &p.Expires, &p.Quota, &p.IPLimit, &p.Paused, &p.OverrideStart, &p.OverrideBytes)
+ WHERE p.seat_id=? AND p.revoked=0 AND p.staged=? ORDER BY t.opened_at DESC LIMIT 1`, now.UnixMilli(), now.UnixMilli(), seat, staged).Scan(&p.Assignment, &p.Tag, &p.Exit, &p.Version, &existing, &p.Opened, &p.Expires, &p.Quota, &p.IPLimit, &p.Paused, &uStart, &periodQuota, &carried, &upload, &download, &unlimited)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if p.OverrideBytes == p.Quota {
-		p.OverrideStart = 0
-		p.OverrideBytes = 0
+	at := now.UnixMilli()
+	if p.Expires > 0 {
+		at = min(at, p.Expires-1)
+	}
+	if uStart > 0 && at >= p.Opened {
+		// Agent periods always follow the opening date, even with a custom reset day.
+		start, _, err := seats.WindowForDay(time.UnixMilli(p.Opened), time.UnixMilli(at), nil)
+		if err != nil {
+			return err
+		}
+		agentStart := start.UnixMilli()
+		if periodQuota > 0 {
+			var wUpload, wDownload int64
+			err = tx.QueryRowContext(ctx, "SELECT upload,download FROM usage_watermarks WHERE assignment=? AND period=?", p.Assignment, agentStart).Scan(&wUpload, &wDownload)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+			rem := remaining(periodQuota, carried, upload, download)
+			limit := satAdd(satAdd(wUpload, wDownload), rem)
+			if p.Quota == 0 || uStart != agentStart || limit != p.Quota {
+				p.OverrideStart, p.OverrideBytes = agentStart, limit
+			}
+		} else if p.Quota > 0 {
+			p.OverrideStart, p.OverrideBytes = agentStart, -1
+		}
+	}
+	if !unlimited && p.RequiresUnlimited() {
+		return unsupportedUnlimited
 	}
 	if existing != "" {
 		var old protocol.Policy
@@ -142,7 +181,7 @@ func AcceptResult(ctx context.Context, tx *sql.Tx, node string, result protocol.
 	}
 	if staged && !revoked {
 		var publishable bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM policies p JOIN endpoints e ON e.route=p.route_id WHERE p.assignment=? AND (e.client_flow='none' OR ?='' OR e.sni!=''))`, result.Assignment, result.Flow).Scan(&publishable); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM policies p JOIN endpoints e ON e.route=p.route_id WHERE p.assignment=? AND (e.protocol!='vless' OR e.client_flow='none' OR ?='' OR e.sni!=''))`, result.Assignment, result.Flow).Scan(&publishable); err != nil {
 			return err
 		}
 		if !result.Applied || result.UUID == "" || !publishable {

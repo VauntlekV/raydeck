@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"raydeck/internal/controller/seats"
 )
 
 type linkStatus struct {
@@ -64,18 +66,25 @@ func (s Service) extraRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("PUT /seats/{id}/default-quota", func(w http.ResponseWriter, r *http.Request) {
 		v, ok := read[struct {
-			Quota int64 `json:"quotaBytes"`
+			Quota *int64 `json:"quotaBytes"`
 		}](w, r)
 		if !ok {
 			return
 		}
-		if v.Quota <= 0 {
+		if v.Quota == nil || *v.Quota < 0 {
 			fail(w, ErrInput)
 			return
 		}
 		ctx := r.Context()
-		done(w, s.write(ctx, func(tx *sql.Tx, _ time.Time) error {
-			return changed(tx.ExecContext(ctx, "UPDATE seats SET quota_bytes=? WHERE id=? AND member_id IS NOT NULL", v.Quota, r.PathValue("id")))
+		id := r.PathValue("id")
+		done(w, s.write(ctx, func(tx *sql.Tx, now time.Time) error {
+			if err := seats.EnsurePeriod(ctx, tx, id, now); err != nil && err != sql.ErrNoRows {
+				return err
+			}
+			if err := changed(tx.ExecContext(ctx, "UPDATE seats SET quota_bytes=? WHERE id=? AND member_id IS NOT NULL", *v.Quota, id)); err != nil {
+				return err
+			}
+			return queuePolicy(ctx, tx, id, now)
 		}))
 	})
 	mux.HandleFunc("PUT /assignments/{id}/backup", func(w http.ResponseWriter, r *http.Request) {

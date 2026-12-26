@@ -33,10 +33,10 @@ func Extend(ctx context.Context, tx *sql.Tx, id string, now time.Time, expected 
 		return ErrStale
 	}
 	timestamp, end := now.UnixMilli(), until.UnixMilli()
-	if end <= timestamp || (!first && (timestamp < opened || end <= expires)) {
+	if (end != 0 && end <= timestamp) || (!first && (timestamp < opened || end == expires || end != 0 && end < expires)) {
 		return ErrDates
 	}
-	if !first && timestamp < expires {
+	if !first && (expires == 0 || timestamp < expires) {
 		_, err = tx.ExecContext(ctx, "UPDATE terms SET expires_at=? WHERE seat_id=? AND opened_at=?", end, id, opened)
 		return err
 	}
@@ -59,7 +59,7 @@ func EnsurePeriod(ctx context.Context, tx *sql.Tx, id string, at time.Time) erro
 	stamp := at.UnixMilli()
 	err := tx.QueryRowContext(ctx, `SELECT opened_at, quota_bytes,reset_day FROM terms
  JOIN seats ON seats.id=terms.seat_id
- LEFT JOIN seat_meta m ON m.seat_id=seats.id WHERE terms.seat_id=? AND opened_at<=? AND expires_at>?`, id, stamp, stamp).Scan(&opened, &quota, &day)
+ LEFT JOIN seat_meta m ON m.seat_id=seats.id WHERE terms.seat_id=? AND opened_at<=? AND (expires_at=0 OR expires_at>?)`, id, stamp, stamp).Scan(&opened, &quota, &day)
 	if err != nil {
 		return err
 	}

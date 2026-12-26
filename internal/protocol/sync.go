@@ -1,13 +1,14 @@
 package protocol
 
 const (
-	PullPath   = "/v1/policies"
-	AckPath    = "/v1/results"
-	UsagePath  = "/v1/usage"
-	BlockPath  = "/v1/blocks"
-	BlockMinor = 4
-	Managed    = "managed-v1"
-	Batch      = 128
+	PullPath        = "/v1/policies"
+	AckPath         = "/v1/results"
+	UsagePath       = "/v1/usage"
+	BlockPath       = "/v1/blocks"
+	BlockMinor      = 4
+	Managed         = "managed-v1"
+	UnlimitedPolicy = "unlimited-v1"
+	Batch           = 128
 )
 
 type Policy struct {
@@ -24,6 +25,11 @@ type Policy struct {
 	Paused        bool   `json:"paused"`
 	Revoked       bool   `json:"revoked"`
 }
+
+func (p Policy) RequiresUnlimited() bool {
+	return p.Expires == 0 || p.Quota == 0 || p.OverrideBytes < 0
+}
+
 type Result struct {
 	Assignment string `json:"assignment"`
 	Version    int64  `json:"version"`

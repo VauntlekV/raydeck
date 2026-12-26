@@ -56,17 +56,17 @@ func (s Service) summary(w http.ResponseWriter, r *http.Request) {
 		if v.Paused {
 			out.Paused++
 		}
-		if v.Expires <= out.At {
+		if v.Expires > 0 && v.Expires <= out.At {
 			out.Expired++
 			continue
 		}
 		if v.EffectiveRoute != nil {
 			out.Effective++
 		}
-		if v.Expires <= now.Add(7*24*time.Hour).UnixMilli() {
+		if v.Expires > 0 && v.Expires <= now.Add(7*24*time.Hour).UnixMilli() {
 			out.Expiring++
 		}
-		if v.Remaining <= v.Quota/10 {
+		if v.Quota > 0 && v.Remaining <= v.Quota/10 {
 			out.Low++
 		}
 		if v.Upload > math.MaxInt64-out.Upload || v.Download > math.MaxInt64-out.Download || v.Carried > math.MaxInt64-out.Carried || v.Remaining > math.MaxInt64-out.Remaining {

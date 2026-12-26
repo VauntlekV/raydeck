@@ -14,7 +14,7 @@ import (
 )
 
 func TestManualTransfer(t *testing.T) {
-	for _, scenario := range []string{"return", "cross-month", "lost", "exhausted", "cancel"} {
+	for _, scenario := range []string{"return", "cross-month", "lost", "exhausted", "cancel", "unlimited"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			must := func(e error) {
@@ -33,6 +33,7 @@ func TestManualTransfer(t *testing.T) {
 			const gib = 1 << 30
 			_, e = db.Exec(`INSERT INTO nodes(id,major,minor,last_seen) VALUES('a',1,4,0),('b',1,4,0);
  INSERT INTO managed_nodes VALUES('a',1),('b',1);
+ INSERT INTO unlimited_publishers VALUES('a'),('b');
  INSERT INTO routes VALUES('r1','group','a','in'),('r2','group','b','in');
  INSERT INTO endpoints(route,host,port,sni,public_key,short_id) VALUES('r1','a.invalid',443,'','',''),('r2','b.invalid',443,'','','');
  INSERT INTO members VALUES('m','fixture');
@@ -41,7 +42,11 @@ func TestManualTransfer(t *testing.T) {
 			online := func() { _, err := db.Exec("UPDATE nodes SET last_seen=?", now.UnixMilli()); must(err) }
 			online()
 			ip := 2
-			seat, e := api.Open(ctx, admin.Opening{MemberID: "m", GroupID: "group", Quota: 100 * gib, IPLimit: &ip, Expires: now.AddDate(0, 4, 0).UnixMilli()})
+			opening := admin.Opening{MemberID: "m", GroupID: "group", Quota: 100 * gib, IPLimit: &ip, Expires: now.AddDate(0, 4, 0).UnixMilli()}
+			if scenario == "unlimited" {
+				opening.Quota, opening.Expires = 0, 0
+			}
+			seat, e := api.Open(ctx, opening)
 			must(e)
 			source, e := api.Propose(ctx, seat, admin.Proposal{RouteID: "r1", Exit: "direct"})
 			must(e)
@@ -61,6 +66,19 @@ func TestManualTransfer(t *testing.T) {
 				}
 				_, err := s.transact(ctx, node, []protocol.Result{{Assignment: p.Assignment, Version: p.Version, Applied: ok, UUID: keys[p.Assignment]}}, nil, nil)
 				must(err)
+			}
+			if scenario == "unlimited" {
+				_, e = db.Exec("DELETE FROM unlimited_publishers WHERE node='a'")
+				must(e)
+				list, err := s.transact(ctx, "a", nil, nil, nil)
+				must(err)
+				var sent int64
+				must(db.QueryRow("SELECT last_sent FROM policies WHERE assignment=?", source).Scan(&sent))
+				if len(list) != 0 || sent != 0 {
+					t.Fatal("legacy agent received unlimited grant")
+				}
+				_, e = db.Exec("INSERT INTO unlimited_publishers VALUES('a')")
+				must(e)
 			}
 			orig := pull("a")
 			ack("a", orig, true)
@@ -142,13 +160,30 @@ func TestManualTransfer(t *testing.T) {
 			}
 			ack("b", cleanup, true)
 			submit(move, "failed")
+			if scenario == "unlimited" {
+				_, e = db.Exec("DELETE FROM unlimited_publishers WHERE node='b'")
+				must(e)
+				req := httptest.NewRequest("POST", "/transfers", strings.NewReader(`[{"request":"unsupported","source":"`+source+`","route":"r2","exit":"direct"}]`))
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				api.Handler().ServeHTTP(w, req)
+				if w.Code != 409 || !strings.Contains(w.Body.String(), "unlimited_unsupported") {
+					t.Fatal(w.Code, w.Body.String())
+				}
+				_, e = db.Exec("INSERT INTO unlimited_publishers VALUES('b')")
+				must(e)
+			}
 			move.Request = "switch"
 			_, e = db.Exec("UPDATE nodes SET last_seen=0 WHERE id='a'")
 			must(e)
 			submit(move, "pending")
 			submit(move, "pending")
 			dest := pull("b")
-			if dest.OverrideBytes != 64*gib || dest.IPLimit != 2 || dest.Opened != orig.Opened || dest.Expires != orig.Expires {
+			if scenario == "unlimited" {
+				if dest.Quota != 0 || dest.Expires != 0 || dest.OverrideStart != 0 || dest.OverrideBytes != 0 {
+					t.Fatal("unlimited grant changed")
+				}
+			} else if dest.OverrideBytes != 64*gib || dest.IPLimit != 2 || dest.Opened != orig.Opened || dest.Expires != orig.Expires {
 				t.Fatal("wrong inheritance")
 			}
 			check("a.invalid")
@@ -177,6 +212,33 @@ func TestManualTransfer(t *testing.T) {
 					t.Fatal("duplicate seat")
 				}
 				return v[0]
+			}
+			if scenario == "unlimited" {
+				if v := get(); v.Upload != 41*gib || v.Remaining != 0 || len(v.Reasons) != 0 {
+					t.Fatal(v)
+				}
+				now = now.AddDate(0, 1, 0)
+				online()
+				_, e = db.Exec("DELETE FROM unlimited_publishers WHERE node='a'")
+				must(e)
+				for _, limit := range []int64{-1, 100} {
+					_, e = db.Exec("UPDATE policies SET payload=json_set(payload,'$.overrideStart',?,'$.overrideBytes',?) WHERE assignment=?", now.UnixMilli(), limit, source)
+					must(e)
+					revoke := pull("a")
+					if !revoke.Revoked || revoke.Expires != orig.Opened+1 || revoke.Quota != 1 || revoke.OverrideStart != 0 || revoke.OverrideBytes != 0 {
+						t.Fatal("incompatible revoke")
+					}
+				}
+				var unchanged bool
+				must(db.QueryRow("SELECT json_extract(payload,'$.quota')=0 AND json_extract(payload,'$.expires')=0 FROM policies WHERE assignment=?", source).Scan(&unchanged))
+				if !unchanged {
+					t.Fatal("stored revoke changed")
+				}
+				report("a", source, 2, 120)
+				if v := get(); v.Carried != 0 || v.Upload != 0 || len(v.Reasons) != 0 {
+					t.Fatal(v)
+				}
+				return
 			}
 			if get().Remaining != 59*gib {
 				t.Fatal("snapshot not inherited")
@@ -225,7 +287,7 @@ func TestManualTransfer(t *testing.T) {
 				return
 			case "exhausted":
 				p := pull("b")
-				if p.OverrideStart != orig.Opened || p.OverrideBytes != 0 || get().Remaining != 0 {
+				if p.OverrideStart != orig.Opened || p.OverrideBytes != 5*gib || get().Remaining != 0 {
 					t.Fatal("not exhausted")
 				}
 				ack("b", p, true)

@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
@@ -83,7 +84,7 @@ func TestExtraRoutes(t *testing.T) {
 	}
 	ip, quota := "/seats/"+seat+"/ip-limit", "/seats/"+seat+"/default-quota"
 	const backup = "/assignments/current/backup"
-	for path, bodies := range map[string][]string{ip: {`null`, `{}`, `[]`, `{"ipLimit":0}`, `{"ipLimit":-1}`, `{"ipLimit":1.5}`}, quota: {`{}`, `{"quotaBytes":null}`, `{"quotaBytes":0}`, `{"quotaBytes":-1}`}, backup: {`{}`, `{"backupRouteId":""}`, `{"backupRouteId":" b"}`}} {
+	for path, bodies := range map[string][]string{ip: {`null`, `{}`, `[]`, `{"ipLimit":0}`, `{"ipLimit":-1}`, `{"ipLimit":1.5}`}, quota: {`{}`, `{"quotaBytes":null}`, `{"quotaBytes":-1}`}, backup: {`{}`, `{"backupRouteId":""}`, `{"backupRouteId":" b"}`}} {
 		for _, body := range bodies {
 			call("PUT", path, body, 400)
 		}
@@ -102,6 +103,11 @@ func TestExtraRoutes(t *testing.T) {
 	}
 	call("PUT", ip, `{"ipLimit":null}`, 204)
 	check(`(SELECT ip_limit IS NULL FROM seats) AND (SELECT version=3 FROM policies)`)
+	equalJSON(request(t, h, "PUT", quota, `{"quotaBytes":0}`, 409), `{"error":"unlimited_unsupported"}`)
+	equalJSON(request(t, h, "PUT", "/seats/"+seat+"/quota", fmt.Sprintf(`{"startsAt":%d,"expectedBytes":100,"quotaBytes":0}`, now.UnixMilli()), 409), `{"error":"unlimited_unsupported"}`)
+	equalJSON(request(t, h, "POST", "/seats/"+seat+"/renewals", fmt.Sprintf(`{"expectedExpiresAt":%d,"expiresAt":0}`, now.AddDate(0, 3, 0).UnixMilli()), 409), `{"error":"unlimited_unsupported"}`)
+	exec("UPDATE nodes SET minor=4; INSERT INTO unlimited_publishers VALUES('n')")
+	call("PUT", quota, `{"quotaBytes":0}`, 204)
 	call("PUT", quota, `{"quotaBytes":107374182400}`, 204)
 	check(`(SELECT quota_bytes=107374182400 FROM seats) AND (SELECT quota_bytes=100 FROM usage_periods)`)
 	call("DELETE", "/members/a", "", 204)
@@ -111,6 +117,9 @@ func TestExtraRoutes(t *testing.T) {
  INSERT INTO endpoints(route,host,port,sni,public_key,short_id) VALUES('free','example.org',443,'','','');
  INSERT INTO releases VALUES('n',1,'','applied');INSERT INTO inbound_edits VALUES('n',1,'free','','',443);
  INSERT INTO legacy_clients VALUES('l','','','','','',1,0,0,0,0,0,0,'',NULL,'x',NULL,NULL,NULL)`)
+	if !strings.Contains(call("GET", "/routes", "", 200), `"serverPort":443`) {
+		t.Fatal("missing applied server port")
+	}
 	request(t, h, "DELETE", "/nodes/n", `{"routes":["r","b","free","x"]}`, 409)
 	call("DELETE", "/routes/x", "", 204)
 	check(`EXISTS(SELECT 1 FROM endpoints) AND EXISTS(SELECT 1 FROM inbound_edits)`)

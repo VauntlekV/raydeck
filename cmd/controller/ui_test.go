@@ -31,7 +31,7 @@ func TestBrowserM2(t *testing.T) {
 	if _, err = db.Exec("INSERT INTO routes VALUES('detach','g','remove-me','test-in')"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec("INSERT INTO nodes(id,major,minor,last_seen,agent_version) VALUES('managed',1,4,?,'v0.3.0'); INSERT INTO managed_nodes VALUES('managed',1); INSERT INTO telemetry_publishers VALUES('managed'); INSERT INTO agent_update_publishers VALUES('managed')", time.Now().UnixMilli()); err != nil {
+	if _, err = db.Exec("INSERT INTO nodes(id,major,minor,last_seen,agent_version) VALUES('managed',1,4,?,'v0.3.0'); INSERT INTO managed_nodes VALUES('managed',1); INSERT INTO unlimited_publishers VALUES('managed'); INSERT INTO telemetry_publishers VALUES('managed'); INSERT INTO agent_update_publishers VALUES('managed')", time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	ui, err := frontend.Handler()

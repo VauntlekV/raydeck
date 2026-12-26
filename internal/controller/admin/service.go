@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"raydeck/internal/controller/seats"
+	"raydeck/internal/protocol"
 )
 
 type Service struct {
@@ -72,16 +73,8 @@ type Member struct {
 }
 
 type Route struct {
-	Transport  string `json:"transport"`
-	ClientFlow string `json:"clientFlow"`
-	SNI        string `json:"sni"`
-	PublicKey  string `json:"publicKey"`
-	ShortID    string `json:"shortId"`
-	XPath      string `json:"xPath"`
-	XHost      string `json:"xHost"`
-	XMode      string `json:"xMode"`
-	Host       string `json:"host"`
-	Port       int    `json:"port"`
+	protocol.Endpoint
+	ServerPort int    `json:"serverPort,omitempty"`
 	ID         string `json:"id"`
 	GroupID    string `json:"groupId"`
 	NodeID     string `json:"nodeId"`
@@ -143,7 +136,7 @@ type Opening struct {
 }
 
 func (s Service) Open(ctx context.Context, o Opening) (string, error) {
-	if !valid(o.MemberID, o.GroupID) || o.Quota <= 0 || o.IPLimit != nil && *o.IPLimit <= 0 {
+	if !valid(o.MemberID, o.GroupID) || o.Quota < 0 || o.Expires < 0 || o.IPLimit != nil && *o.IPLimit <= 0 {
 		return "", ErrInput
 	}
 	id := rand.Text()
@@ -163,7 +156,7 @@ type Renewal struct {
 }
 
 func (s Service) Renew(ctx context.Context, id string, r Renewal) error {
-	if r.Expected <= 0 || r.Expires <= 0 {
+	if r.Expected < 0 || r.Expires < 0 || r.Expected == r.Expires {
 		return ErrInput
 	}
 	return s.write(ctx, func(tx *sql.Tx, now time.Time) error {
@@ -196,7 +189,7 @@ type QuotaChange struct {
 }
 
 func (s Service) Adjust(ctx context.Context, id string, q QuotaChange) error {
-	if q.Start <= 0 || q.Expected <= 0 || q.Quota <= 0 || q.Expected == q.Quota {
+	if q.Start <= 0 || q.Expected < 0 || q.Quota < 0 || q.Expected == q.Quota {
 		return ErrInput
 	}
 	return s.write(ctx, func(tx *sql.Tx, now time.Time) error {

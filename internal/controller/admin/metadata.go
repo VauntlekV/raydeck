@@ -39,7 +39,7 @@ func renameNode(ctx context.Context, tx *sql.Tx, old, next string) error {
 		tables []string
 	}{
 		{"node_id", []string{"routes", "managed_nodes", "node_meta", "node_ips", "node_exit_status", "managed_exits", "node_core_status", "node_core_jobs", "node_routing_status", "node_carrier_routes", "node_sni_probes", "node_firewall_status", "node_firewall_takeovers", "node_agent_updates", "outbound_nodes", "routing_rule_nodes", "retired_delivery"}},
-		{"node", []string{"agent_enrollment", "publishers", "inbound_publishers", "inbound_removers", "inbound_removals", "core_publishers", "telemetry_publishers", "sni_probe_publishers", "firewall_publishers", "agent_update_publishers", "routing_publishers", "releases", "exit_publishers", "firewall_whitelist_publishers", "exit_edits", "inbound_edits", "routing_edits", "release_errors"}},
+		{"node", []string{"agent_enrollment", "publishers", "inbound_publishers", "inbound_v2_publishers", "unlimited_publishers", "inbound_removers", "inbound_removals", "core_publishers", "telemetry_publishers", "sni_probe_publishers", "firewall_publishers", "agent_update_publishers", "routing_publishers", "releases", "exit_publishers", "firewall_whitelist_publishers", "exit_edits", "inbound_edits", "routing_edits", "release_errors"}},
 		{"source", []string{"legacy_clients"}},
 	} {
 		for _, table := range ref.tables {
@@ -100,7 +100,7 @@ ON CONFLICT(seat_id) DO UPDATE SET reset_day=excluded.reset_day`, v.Day, id)); e
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE usage_periods SET resets_at=?1 WHERE seat_id=?2 AND starts_at<=?3 AND resets_at>?3
- AND opened_at IN (SELECT opened_at FROM terms WHERE seat_id=?2 AND expires_at>?3)`, reset.UnixMilli(), id, now.UnixMilli())
+ AND opened_at IN (SELECT opened_at FROM terms WHERE seat_id=?2 AND (expires_at=0 OR expires_at>?3))`, reset.UnixMilli(), id, now.UnixMilli())
 		return err
 	}))
 }
