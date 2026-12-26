@@ -205,7 +205,7 @@ def proxy(caddy, public, agent, upstream):
     if agent.endswith("/agent"):
         sites.setdefault(agent[:-6], []).append("/agent")
     if not sites:
-        sys.exit("尚未配置订阅地址或 WebSocket Agent 地址，请先指定 --public-origin https://sub.example.com（或在菜单 3 配置）")
+        sys.exit("尚未配置订阅域名或 WebSocket Agent 地址，请先配置订阅域名或指定 --public-origin")
     for site, paths in sites.items():
         if caddy:
             print(f"""{site} {{
@@ -489,7 +489,7 @@ def configure(command, *, version=None, admin_port=None, public_port=None, agent
         if value is not None:
             return value
         if tty:
-            hint = "随机" if default == "random" else (default or "未设置")
+            hint = "随机" if default == "random" else (strip_scheme(default) or "跳过")
             _, _, _, c_b, _, _, c_0 = _colors()
             print(f" {c_b}›{c_0} {label} [{hint}]: ", end="", flush=True)
             answer = tty.readline().strip()
@@ -500,9 +500,10 @@ def configure(command, *, version=None, admin_port=None, public_port=None, agent
         return default
 
     previous_public = public
-    public = origin(option(public_origin, "订阅地址（如 https://sub.example.com，- 清空）", public, "public"), "public")
-    agent = origin(option(agent_origin, "Agent 地址（直连填域名，反代填 域名/agent，- 禁用）", agent, "agent"), "agent")
-    monitor = origin(option(monitor_origin, "探针地址（如 https://tz.example.com，- 清空）", monitor, "monitor"), "monitor")
+    public = origin(option(public_origin, "订阅域名（sub.example.com，- 清空）", public, "public"), "public")
+    default_agent = agent or (f"{public}/agent" if public and agent_origin is None and tty else "")
+    agent = origin(option(agent_origin, "Agent 地址（- 禁用）", default_agent, "agent"), "agent")
+    monitor = origin(option(monitor_origin, "探针域名（tz.example.com，- 清空）", monitor, "monitor"), "monitor")
     mode = agent_mode(agent)
     if agent_origin is None and agent == env.get("RAYDECK_AGENT_ORIGIN", ""):
         mode = env.get("RAYDECK_AGENT_MODE") or agent_mode(agent, legacy=True)
@@ -688,17 +689,18 @@ def ui_state_badge(active, on="运行中", off="未运行"):
     return f"{c_g}{on}{c_0}" if active else f"{c_r}{off}{c_0}"
 
 
+def strip_scheme(url):
+    return re.sub(r"^https?://", "", url or "")
+
+
 def normalize_origin_input(raw, kind):
     value = raw.strip()
     if not value or value == "-":
         return value
     if "://" not in value and not any(ch.isspace() for ch in value):
         if kind == "monitor" and re.match(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/?$", value, re.I):
-            fixed = "http://" + value
-        else:
-            fixed = "https://" + value
-        ui_info(f"已自动补全协议：{fixed}")
-        return fixed
+            return "http://" + value
+        return "https://" + value
     return value
 
 
@@ -736,8 +738,35 @@ def tunnel(address, styled=False):
         print(f"管理地址 {url}")
 
 
-def access_info():
-    s = status()
+def has_proxy_target(s):
+    return bool(s["publicOrigin"] or s["agentOrigin"].endswith("/agent"))
+
+
+def prompt_proxy(ask, pause, s=None, heading="反代配置"):
+    s = s or status()
+    if not has_proxy_target(s):
+        return False
+    print()
+    ui_title(heading, f"上游监听 {s['publicListen']}")
+    print()
+    ui_item("1", "生成 Caddy 配置")
+    ui_item("2", "生成 Nginx 配置")
+    action = ask("生成反代配置（1 Caddy / 2 Nginx，回车跳过）").strip()
+    if action not in ("1", "2"):
+        return False
+    ui_clear()
+    ui_title("Caddy 反代配置" if action == "1" else "Nginx 反代配置", "复制到反代服务器并重载即可生效")
+    print()
+    try:
+        proxy(action == "1", s["publicOrigin"], s["agentOrigin"], s["publicListen"])
+    except SystemExit as exc:
+        ui_err(str(exc))
+    pause()
+    return True
+
+
+def access_info(s=None, show_setup_token=True):
+    s = s or status()
     _, c_g, c_y, _, c_w, c_d, c_0 = _colors()
     ui_title("Raydeck 接入信息")
     print()
@@ -747,8 +776,8 @@ def access_info():
     ui_kv("管理监听", s["adminListen"])
     ui_kv("订阅监听", s["publicListen"])
     if s["publicOrigin"]:
-        lock_text = f"{c_y}已锁定{c_0}" if s["publicOriginLocked"] else f"{c_d}未锁定{c_0}"
-        ui_kv("订阅地址", f"{s['publicOrigin']}  ({lock_text})")
+        suffix = f"  {c_y}（已锁定）{c_0}" if s["publicOriginLocked"] else ""
+        ui_kv("订阅地址", f"{s['publicOrigin']}{suffix}")
     else:
         ui_kv("订阅地址", f"{c_d}未设置{c_0}")
     mode_label = AGENT_MODES.get(s["agentMode"], s["agentMode"])
@@ -760,19 +789,55 @@ def access_info():
     setup_label = SETUP[s["setupState"]]
     if s["setupState"] == "initialized":
         setup_text = f"{c_g}{setup_label}{c_0}"
-    elif s["setupState"] in ("pending", "expired"):
+    elif s["setupState"] in ("pending", "expired", "missing"):
         setup_text = f"{c_y}{setup_label}{c_0}"
     else:
         setup_text = f"{c_d}{setup_label}{c_0}"
     ui_kv("首次绑定", setup_text)
+    if show_setup_token and s["setupState"] == "pending":
+        token = setup(True)
+        if re.fullmatch("[A-Z2-7]{26,64}", token):
+            ui_kv("绑定令牌", f"{c_w}{token}{c_0}")
     ui_group("管理台访问（通过本地 SSH 隧道）")
     tunnel(s["adminListen"], styled=True)
-    if s["setupState"] == "pending":
-        print()
-        ui_warn("管理员尚未绑定，请返回主菜单选 5 查看首次绑定令牌")
-    elif s["setupState"] == "expired":
-        print()
-        ui_warn("首次绑定令牌已过期，请返回主菜单选 5 重新签发")
+    return s
+
+
+def access_menu(ask, confirm, pause):
+    while True:
+        ui_clear()
+        s = access_info()
+        state = s["setupState"]
+        if state == "pending":
+            action = ask("按回车返回主页，输入 r 重新签发绑定令牌").strip().lower()
+            if action == "r":
+                if confirm("重新签发并作废旧令牌", default=False):
+                    try:
+                        with update_lock():
+                            print()
+                            reset_token()
+                            ui_ok("已重新签发首次绑定令牌（24 小时内有效）")
+                        pause()
+                    except SystemExit as exc:
+                        ui_err(str(exc))
+                        pause()
+                continue
+            return
+        if state in ("expired", "missing"):
+            if confirm("首次绑定令牌不可用，立即重新签发", default=True):
+                try:
+                    with update_lock():
+                        print()
+                        reset_token()
+                        ui_ok("已重新签发首次绑定令牌（24 小时内有效）")
+                    pause()
+                except SystemExit as exc:
+                    ui_err(str(exc))
+                    pause()
+                continue
+            return
+        pause()
+        return
 
 
 def logs(unit):
@@ -793,46 +858,48 @@ def change(**options):
 def install_menu(ask, confirm, pause, present, retained):
     ui_clear()
     current = MARKER.read_text().split()[1] if present else ""
-    default = current or "latest"
-    ui_title("重装 / 升级主控" if present else "安装 Raydeck 主控",
-             "保留现有配置、账号、数据库与 Agent CA" if (present or retained) else "所有选项均可直接回车使用默认值，安装后随时可改")
+    ui_title("升级 / 重装主控" if present else "安装 Raydeck 主控",
+             "保留现有账号、配置、数据库与 Agent CA" if (present or retained) else "管理与订阅端口自动随机分配，安装后可随时修改")
     print()
     if present:
-        ui_info(f"当前已安装版本：{current}（支持同版本重装或升级，不支持降级）")
+        ui_info(f"当前版本：{current}（直接回车升级到 latest，填 {current} 可重装当前版本）")
     elif retained:
-        ui_info("检测到历史保留数据，本次安装将自动沿用原有配置与数据库")
-    version = ask(f"目标版本（回车默认 {default}，或填 latest / vX.Y.Z）").strip() or default
+        ui_info("检测到历史保留数据，本次安装将自动沿用原账号、配置与数据库")
+    version = ask("目标版本 [latest]").strip() or "latest"
     options = {}
     if not (present or retained):
-        print()
-        ui_info("管理与订阅端口默认在 20000–29999 随机分配且仅监听本机回环")
-        options["admin_port"] = ask("管理端口（回车随机）").strip() or "random"
-        options["public_port"] = ask("订阅端口（回车随机）").strip() or "random"
-        print()
-        ui_info("订阅地址用于对外发订阅，如 https://sub.example.com（填裸域名会自动补全 https://）")
-        raw_pub = ask("订阅 HTTPS 地址（回车暂不设置）")
+        options["admin_port"] = "random"
+        options["public_port"] = "random"
+        raw_pub = ask("订阅域名（sub.example.com，回车跳过）")
         options["public_origin"] = normalize_origin_input(raw_pub, "public")
-        print()
-        ui_info("Agent 接入：直连填域名，反代 WebSocket 填 域名/agent")
-        raw_agent = ask("Agent HTTPS 地址（回车暂不启用）")
-        options["agent_origin"] = normalize_origin_input(raw_agent, "agent")
-        if options["agent_origin"]:
-            options["agent_port"] = ask("Agent 监听端口（回车默认 18444）").strip() or "18444"
-        print()
-        ui_info("探针地址如 https://tz.example.com（本机回环可用 http://127.0.0.1:端口）")
-        raw_mon = ask("探针地址（回车暂不设置）")
-        options["monitor_origin"] = normalize_origin_input(raw_mon, "monitor")
-    print()
-    if not confirm(f"确认安装 Raydeck {version}"):
+        if options["public_origin"]:
+            pub_host = strip_scheme(options["public_origin"])
+            raw_agent = ask(f"Agent 地址 [{pub_host}/agent]（回车默认，- 禁用）").strip()
+            if raw_agent == "-":
+                options["agent_origin"] = ""
+            elif raw_agent == "":
+                options["agent_origin"] = f"{options['public_origin']}/agent"
+            else:
+                options["agent_origin"] = normalize_origin_input(raw_agent, "agent")
+        else:
+            raw_agent = ask("Agent 域名（node.example.com，回车跳过）").strip()
+            options["agent_origin"] = "" if raw_agent in ("", "-") else normalize_origin_input(raw_agent, "agent")
+        if options["agent_origin"] and not options["agent_origin"].endswith("/agent"):
+            options["agent_port"] = ask("Agent 直连端口 [18444]").strip() or "18444"
+        raw_mon = ask("探针域名（tz.example.com，回车跳过）").strip()
+        options["monitor_origin"] = "" if raw_mon in ("", "-") else normalize_origin_input(raw_mon, "monitor")
+    if not confirm(f"确认安装 Raydeck {version}", default=True):
         ui_info("已取消安装")
         pause()
         return
     with update_lock():
         configure("install", version=version, minimum=current, quiet=True, **options)
     ui_clear()
-    ui_ok(f"Raydeck {version} 安装完成")
-    access_info()
-    pause()
+    s = status()
+    ui_ok(f"Raydeck {s['version'] or version} 安装完成")
+    access_info(s)
+    if not prompt_proxy(ask, pause, s, heading="反代配置引导"):
+        pause()
 
 
 def ports_menu(ask, confirm, pause):
@@ -854,14 +921,15 @@ def ports_menu(ask, confirm, pause):
             return
         try:
             if choice == "4":
-                if not confirm("确认随机更换管理端口和订阅端口"):
+                if not confirm("确认随机更换管理端口和订阅端口", default=False):
                     continue
                 s = change(admin_port="random", public_port="random")
                 print()
                 ui_ok("已随机更换管理与订阅端口")
                 tunnel(s["adminListen"], styled=True)
-                ui_warn(f"请同步更新反代上游地址为 {s['publicListen']}")
-                pause()
+                ui_warn(f"反代上游端口已变为 {s['publicListen']}")
+                if not prompt_proxy(ask, pause, s, heading="更新反代配置"):
+                    pause()
             elif choice in ("1", "2", "3"):
                 if choice == "3":
                     if s["agentMode"] == "disabled":
@@ -878,11 +946,14 @@ def ports_menu(ask, confirm, pause):
                 ui_ok(f"{label}端口已更新")
                 if choice == "1":
                     tunnel(s["adminListen"], styled=True)
+                    pause()
                 elif choice == "2":
-                    ui_warn(f"请同步更新反代上游地址为 {s['publicListen']}")
+                    ui_warn(f"反代上游端口已变为 {s['publicListen']}")
+                    if not prompt_proxy(ask, pause, s, heading="更新反代配置"):
+                        pause()
                 elif choice == "3":
                     ui_info(f"当前 Agent 监听：{s['agentListen']}")
-                pause()
+                    pause()
         except SystemExit as exc:
             ui_err(str(exc))
             pause()
@@ -891,22 +962,24 @@ def ports_menu(ask, confirm, pause):
             pause()
 
 
-def origins_menu(ask, pause):
+def origins_menu(ask, confirm, pause):
     while True:
         ui_clear()
         s = status()
         locked = s["publicOriginLocked"]
-        ui_title("地址与接入配置", "修改对外订阅域名、Agent 接入方式与探针地址")
+        ui_title("域名与反代配置", f"订阅上游监听 {s['publicListen']}")
         print()
-        pub_desc = f"当前 {s['publicOrigin']}（{'已锁定' if locked else '未锁定'}）" if s["publicOrigin"] else "当前 未设置"
-        agent_desc = (f"当前 {AGENT_MODES.get(s['agentMode'], s['agentMode'])} · {s['agentOrigin']}"
-                      if s["agentOrigin"] else f"当前 {AGENT_MODES.get(s['agentMode'], s['agentMode'])}")
-        mon_desc = f"当前 {s['monitorOrigin']}" if s["monitorOrigin"] else "当前 未设置"
-        ui_item("1", "修改订阅地址", pub_desc)
-        ui_item("2", "解锁订阅地址" if locked else "锁定订阅地址",
-                "解锁后可在管理面板修改" if locked else "锁定后管理面板不可覆盖")
-        ui_item("3", "修改 Agent 地址", agent_desc)
-        ui_item("4", "修改探针地址", mon_desc)
+        pub_desc = s["publicOrigin"] + ("（已锁定）" if locked else "") if s["publicOrigin"] else "未设置"
+        agent_desc = (f"{AGENT_MODES.get(s['agentMode'], s['agentMode'])} · {s['agentOrigin']}"
+                      if s["agentOrigin"] else AGENT_MODES.get(s["agentMode"], s["agentMode"]))
+        mon_desc = s["monitorOrigin"] or "未设置"
+        ui_item("1", "订阅域名", pub_desc)
+        ui_item("2", "Agent 接入", agent_desc)
+        ui_item("3", "探针域名", mon_desc)
+        ui_item("4", "生成 Caddy 反代配置", "复制到 Caddyfile 即可生效")
+        ui_item("5", "生成 Nginx 反代配置", "复制到站点配置并补证书")
+        if locked:
+            ui_item("6", "解锁订阅域名", "允许在管理面板自由修改")
         print()
         ui_rule()
         ui_item("0", "返回 Raydeck 主页")
@@ -914,130 +987,70 @@ def origins_menu(ask, pause):
         if choice in ("", "0"):
             return
         try:
-            if choice == "2":
-                if not locked and not s["publicOrigin"]:
-                    ui_err("尚未设置订阅地址，请先选 1 设置后再锁定")
-                    pause()
-                    continue
-                change(lock_public_origin=not locked, unlock_public_origin=locked)
-                ui_ok("已解锁订阅地址（现在可在管理面板修改）" if locked else "已锁定订阅地址（管理面板不可覆盖）")
-                pause()
-            elif choice in ("1", "3", "4"):
-                print()
-                if choice == "1":
-                    ui_info("示例：https://sub.example.com（直接填域名会自动补全 https://）")
-                    prompt = "新的订阅地址（回车不改，输入 - 清空）"
-                    kind = "public"
-                elif choice == "3":
-                    ui_info("直连模式：https://agent.example.com（节点直连主控端口）")
-                    ui_info("反代模式：https://sub.example.com/agent（走 WebSocket 反代，末尾带 /agent）")
-                    prompt = "新的 Agent 地址（回车不改，输入 - 禁用）"
-                    kind = "agent"
-                else:
-                    ui_info("示例：https://tz.example.com（本机回环可用 http://127.0.0.1:端口）")
-                    prompt = "新的探针地址（回车不改，输入 - 清空）"
-                    kind = "monitor"
-                raw = ask(prompt)
-                value = normalize_origin_input(raw, kind)
+            if choice == "1":
+                raw = ask("订阅域名（sub.example.com，回车不改，- 清空）")
+                value = normalize_origin_input(raw, "public")
                 if not value:
                     continue
-                if choice == "1" and locked and value == "-":
-                    ui_err("订阅地址当前已锁定，请先选 2 解锁后再清空")
+                opts = {"public_origin": "" if value == "-" else value}
+                if locked and value == "-":
+                    if not confirm("订阅域名当前已锁定，解锁并清空", default=True):
+                        continue
+                    opts["unlock_public_origin"] = True
+                if opts["public_origin"]:
+                    opts["public_origin"] = origin(opts["public_origin"], "public")
+                    new_agent = f"{opts['public_origin']}/agent"
+                    old_default = f"{s['publicOrigin']}/agent" if s["publicOrigin"] else ""
+                    if s["agentOrigin"] in ("", old_default) and s["agentOrigin"] != new_agent:
+                        if confirm(f"同时将 Agent 设为 {strip_scheme(new_agent)}", default=True):
+                            opts["agent_origin"] = new_agent
+                s = change(**opts)
+                ui_ok("订阅域名已更新")
+                if not prompt_proxy(ask, pause, s, heading="反代配置引导"):
                     pause()
+            elif choice == "2":
+                pub = s["publicOrigin"]
+                if pub and s["agentOrigin"] != f"{pub}/agent":
+                    default_host = f"{strip_scheme(pub)}/agent"
+                    raw = ask(f"Agent 地址 [{default_host}]（回车默认，直连填域名，- 禁用）").strip()
+                    if raw == "":
+                        value = f"{pub}/agent"
+                    elif raw == "-":
+                        value = ""
+                    else:
+                        value = normalize_origin_input(raw, "agent")
+                else:
+                    raw = ask("Agent 地址（直连填域名，反代填 域名/agent，- 禁用，回车不改）").strip()
+                    if not raw:
+                        continue
+                    value = "" if raw == "-" else normalize_origin_input(raw, "agent")
+                s = change(agent_origin=value)
+                ui_ok("Agent 接入已更新")
+                if not prompt_proxy(ask, pause, s, heading="反代配置引导"):
+                    pause()
+            elif choice == "3":
+                raw = ask("探针域名（tz.example.com，回车不改，- 清空）")
+                value = normalize_origin_input(raw, "monitor")
+                if not value:
                     continue
-                key = {"1": "public_origin", "3": "agent_origin", "4": "monitor_origin"}[choice]
-                change(**{key: "" if value == "-" else value})
-                ui_ok("已更新接入配置")
+                change(monitor_origin="" if value == "-" else value)
+                ui_ok("探针域名已更新")
                 pause()
-        except SystemExit as exc:
-            ui_err(str(exc))
-            pause()
-        except (OSError, ValueError, KeyError, IndexError, RuntimeError, subprocess.CalledProcessError):
-            ui_err("更新接入配置失败，请检查输入和服务状态")
-            pause()
-
-
-def token_menu(ask, confirm, pause):
-    while True:
-        ui_clear()
-        state = setup()
-        ui_title("首次绑定令牌", "首次登录管理台时用于绑定管理员账号")
-        print()
-        if state == "initialized":
-            ui_ok("管理员已完成首次绑定，无需再使用绑定令牌")
-            pause()
-            return
-        if state == "unknown":
-            ui_warn("无法确认管理员状态，请检查主控服务和数据库状态")
-            pause()
-            return
-        if state == "pending":
-            ui_info("当前状态：待绑定（令牌 24 小时内有效）")
-        elif state == "expired":
-            ui_warn("当前状态：首次绑定令牌已过期，请重新签发")
-        else:
-            ui_warn("当前状态：首次绑定令牌缺失，请重新签发")
-        print()
-        if state == "pending":
-            ui_item("1", "查看当前绑定令牌", "打印现有的一次性令牌")
-        ui_item("2", "重新签发绑定令牌", "生成新令牌并作废旧令牌")
-        print()
-        ui_rule()
-        ui_item("0", "返回 Raydeck 主页")
-        action = ask("选择（0 或回车返回主页）").strip()
-        if action in ("", "0"):
-            return
-        try:
-            if state == "pending" and action == "1":
+            elif choice in ("4", "5"):
+                ui_clear()
+                ui_title("Caddy 反代配置" if choice == "4" else "Nginx 反代配置", "复制到反代服务器并重载即可生效")
                 print()
-                ui_info("首次绑定令牌（请尽快在管理台完成绑定）：")
-                show_token()
+                proxy(choice == "4", s["publicOrigin"], s["agentOrigin"], s["publicListen"])
                 pause()
-            elif action == "2" and confirm("确认重新签发并作废旧令牌"):
-                with update_lock():
-                    print()
-                    ui_ok("已重新签发首次绑定令牌：")
-                    reset_token()
+            elif choice == "6" and locked:
+                change(unlock_public_origin=True)
+                ui_ok("已解锁订阅域名")
                 pause()
         except SystemExit as exc:
             ui_err(str(exc))
             pause()
         except (OSError, ValueError, KeyError, IndexError, RuntimeError, subprocess.CalledProcessError):
-            ui_err("令牌操作失败，请检查主控状态")
-            pause()
-
-
-def proxy_menu(ask, pause):
-    while True:
-        ui_clear()
-        s = status()
-        ui_title("生成反代配置", "仅转发订阅、查量与 WebSocket Agent 入口，不暴露管理台")
-        print()
-        ui_info(f"当前上游监听：{s['publicListen']}")
-        if s["publicOrigin"]:
-            ui_info(f"当前订阅地址：{s['publicOrigin']}")
-        if s["agentOrigin"].endswith("/agent"):
-            ui_info(f"当前 Agent WebSocket：{s['agentOrigin']}")
-        if not s["publicOrigin"] and not s["agentOrigin"].endswith("/agent"):
-            ui_warn("尚未设置订阅地址或 WebSocket Agent 地址，请先回主页选 3 配置")
-        print()
-        ui_item("1", "生成 Caddy 配置片段")
-        ui_item("2", "生成 Nginx 配置片段")
-        print()
-        ui_rule()
-        ui_item("0", "返回 Raydeck 主页")
-        action = ask("选择（0 或回车返回主页）").strip()
-        if action in ("", "0"):
-            return
-        if action in ("1", "2"):
-            ui_clear()
-            ui_title("Caddy 反代配置" if action == "1" else "Nginx 反代配置",
-                     "可直接复制到反代服务器使用")
-            print()
-            try:
-                proxy(action == "1", s["publicOrigin"], s["agentOrigin"], s["publicListen"])
-            except SystemExit as exc:
-                ui_err(str(exc))
+            ui_err("更新配置失败，请检查输入和服务状态")
             pause()
 
 
@@ -1137,7 +1150,7 @@ def uninstall_menu(ask, confirm, pause, present):
         print()
         if present:
             ui_item("1", "卸载主控程序", "保留配置、数据库与 Agent CA")
-        ui_item("2", "彻底清理配置与数据", "删除 /etc/raydeck、/var/lib/raydeck 与 /opt/raydeck")
+        ui_item("2", "彻底删除配置与数据", "删除 /etc/raydeck、/var/lib/raydeck 与 /opt/raydeck")
         print()
         ui_rule()
         ui_item("0", "返回 Raydeck 主页")
@@ -1146,7 +1159,7 @@ def uninstall_menu(ask, confirm, pause, present):
             return False
         try:
             if present and action == "1":
-                if confirm("确认卸载主控程序（保留配置和数据）"):
+                if confirm("确认卸载主控程序（保留配置和数据）", default=False):
                     with update_lock():
                         uninstall(False)
                     pause()
@@ -1154,7 +1167,7 @@ def uninstall_menu(ask, confirm, pause, present):
             elif action == "2":
                 print()
                 ui_warn("此操作不可逆：所有配置、数据库与 Agent CA 将被永久删除！")
-                if ask("输入大写 PURGE 确认删除（直接回车取消）") == "PURGE":
+                if ask("输入 YES 确认彻底删除（回车取消）") == "YES":
                     with update_lock():
                         uninstall(True)
                     pause()
@@ -1173,30 +1186,29 @@ def _menu_summary(present, retained):
     _, _, c_y, _, c_w, c_d, c_0 = _colors()
     if not present:
         if retained:
-            ui_warn("主控未安装（检测到历史配置与数据，选 1 重装将自动保留）")
+            ui_warn("主控未安装（检测到历史数据，选 1 重装将自动沿用）")
         else:
             ui_info("主控未安装，请先选 1 完成部署")
         return None
     try:
         s = status()
     except (SystemExit, OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError):
-        ui_warn("主控已安装，但读取详细状态失败（可进菜单 7 查看服务日志）")
+        ui_warn("主控已安装，但读取详细状态失败（可进菜单 4 查看服务日志）")
         return None
     ver = s["version"] or "版本未知"
     upd = "" if s["updateSocketActive"] else f"  ·  {c_y}更新 socket 未运行{c_0}"
     ui_info(f"版本 {c_w}{ver}{c_0}  ·  主控 {ui_state_badge(s['active'])}{upd}")
     ui_info(f"监听  管理 {s['adminListen']}  ·  订阅 {s['publicListen']}")
     if s["publicOrigin"]:
-        lock = "已锁定" if s["publicOriginLocked"] else "未锁定"
-        sub_text = f"{s['publicOrigin']}（{lock}）"
+        sub_text = s["publicOrigin"] + (f"{c_y}（已锁定）{c_0}" if s["publicOriginLocked"] else "")
     else:
         sub_text = f"{c_d}未设置{c_0}"
     agent_text = AGENT_MODES.get(s["agentMode"], s["agentMode"])
     ui_info(f"订阅  {sub_text}  ·  Agent {agent_text}")
     if s["setupState"] == "pending":
-        ui_warn("管理员尚未完成首次绑定，请选 5 查看绑定令牌")
-    elif s["setupState"] == "expired":
-        ui_warn("首次绑定令牌已过期，请选 5 重新签发")
+        ui_warn("管理员尚未完成首次绑定，选 1 查看接入信息与令牌")
+    elif s["setupState"] in ("expired", "missing"):
+        ui_warn("首次绑定令牌已过期或缺失，选 1 重新签发")
     return s
 
 
@@ -1216,8 +1228,12 @@ def menu():
             raise EOFError
         return line.rstrip("\n")
 
-    def confirm(prompt):
-        return ask(prompt + "？[y/N]").strip().lower() == "y"
+    def confirm(prompt, default=False):
+        hint = "[Y/n]" if default else "[y/N]"
+        ans = ask(f"{prompt}？{hint}").strip().lower()
+        if not ans:
+            return default
+        return ans in ("y", "yes")
 
     def pause():
         _, _, _, _, _, c_d, c_0 = _colors()
@@ -1232,30 +1248,23 @@ def menu():
             ui_title("Raydeck 主控管理")
             summary = _menu_summary(present, retained)
             if present:
-                setup_desc = {
-                    "initialized": "已完成绑定",
-                    "pending": "待绑定 · 查看或重置",
-                    "expired": "已过期 · 重新签发",
-                    "missing": "缺失 · 重新签发",
-                }.get(summary["setupState"] if summary else "", "查看或重新签发")
-                ui_group("安装与配置")
-                ui_item("1", "重装 / 升级主控", "保留账号、配置与数据")
-                ui_item("2", "修改监听端口", "管理 / 订阅 / Agent 端口")
-                ui_item("3", "地址与接入配置", "订阅域名、Agent 与探针")
-                ui_group("访问与反代")
-                ui_item("4", "查看接入信息", "完整状态与 SSH 隧道命令")
-                ui_item("5", "首次绑定令牌", setup_desc)
-                ui_item("6", "生成反代配置", "Caddy / Nginx 配置模板")
-                ui_group("运维与节点")
-                ui_item("7", "主控服务管理", "启动、停止、重启与日志")
-                ui_item("8", "本机 Agent", "状态、重启与日志")
-                ui_item("9", "卸载主控", "保留数据或彻底清理")
+                pending_bind = summary and summary["setupState"] in ("pending", "expired", "missing")
+                access_desc = "SSH 隧道、配置与首次绑定令牌" if pending_bind else "SSH 隧道与当前配置"
+                ui_group("常用操作")
+                ui_item("1", "接入信息与令牌" if pending_bind else "查看接入信息", access_desc)
+                ui_item("2", "域名与反代配置", "订阅域名、Agent、探针与 Caddy/Nginx")
+                ui_item("3", "修改监听端口", "管理 / 订阅 / Agent 端口")
+                ui_group("运维管理")
+                ui_item("4", "主控服务管理", "启动、停止、重启与日志")
+                ui_item("5", "本机 Agent", "状态、重启与日志")
+                ui_item("6", "升级 / 重装主控", "默认升级到最新版，保留数据")
+                ui_item("7", "卸载主控", "保留数据或彻底清理")
             else:
                 print()
-                ui_item("1", "安装主控", "保留历史配置与数据" if retained else "下载发行版并初始化服务")
-                ui_item("8", "本机 Agent", "管理本机 Agent 服务")
+                ui_item("1", "安装主控", "保留历史配置与数据" if retained else "下载最新版并引导配置")
+                ui_item("2", "本机 Agent", "管理本机 Agent 服务")
                 if retained:
-                    ui_item("9", "清理保留数据", "删除历史配置与数据库")
+                    ui_item("3", "清理保留数据", "删除历史配置与数据库")
             print()
             ui_rule()
             ui_item("0", "退出菜单", "直接回车也可退出")
@@ -1263,29 +1272,30 @@ def menu():
                 choice = ask("请选择（0 或回车退出）").strip()
                 if choice in ("", "0", "q", "Q"):
                     return
+                if not present:
+                    if choice == "1":
+                        install_menu(ask, confirm, pause, present, retained)
+                    elif choice == "2":
+                        agent_menu(ask, pause)
+                    elif choice == "3" and retained:
+                        if uninstall_menu(ask, confirm, pause, present):
+                            return
+                    continue
                 if choice == "1":
-                    install_menu(ask, confirm, pause, present, retained)
-                elif choice == "8":
+                    access_menu(ask, confirm, pause)
+                elif choice == "2":
+                    origins_menu(ask, confirm, pause)
+                elif choice == "3":
+                    ports_menu(ask, confirm, pause)
+                elif choice == "4":
+                    service_menu(ask, pause)
+                elif choice == "5":
                     agent_menu(ask, pause)
-                elif choice == "9" and (present or retained):
+                elif choice == "6":
+                    install_menu(ask, confirm, pause, present, retained)
+                elif choice == "7":
                     if uninstall_menu(ask, confirm, pause, present):
                         return
-                elif not present:
-                    continue
-                elif choice == "2":
-                    ports_menu(ask, confirm, pause)
-                elif choice == "3":
-                    origins_menu(ask, pause)
-                elif choice == "4":
-                    ui_clear()
-                    access_info()
-                    pause()
-                elif choice == "5":
-                    token_menu(ask, confirm, pause)
-                elif choice == "6":
-                    proxy_menu(ask, pause)
-                elif choice == "7":
-                    service_menu(ask, pause)
             except (EOFError, KeyboardInterrupt):
                 return
             except SystemExit as exc:
