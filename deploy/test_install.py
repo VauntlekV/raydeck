@@ -219,6 +219,20 @@ class ManagementTest(unittest.TestCase):
         self.ns["open"].assert_any_call("/dev/tty")
         return out
 
+    def strip_ansi(self, text):
+        return self.ns["ANSI_RE"].sub("", text)
+
+    def test_origin_error_messages_and_stay_in_submenu(self):
+        with self.assertRaisesRegex(SystemExit, "以 https:// 开头"):
+            self.ns["origin"]("my.vauntlek.cc", "public")
+        with self.assertRaisesRegex(SystemExit, "不要带路径或空格"):
+            self.ns["origin"]("https://my.vauntlek.cc/extra", "public")
+        # 在菜单 3 输入非法地址后报错并停留在菜单 3，随后输入合法裸域名成功生效，再回车返回并退出
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.menu("3\n1\nhttps://bad.example/foo\n\n1\nmy.vauntlek.cc\n\n\n\n")
+        self.assertIn("不要带路径或空格", errors.getvalue())
+        self.assertEqual(self.status()["publicOrigin"], "https://my.vauntlek.cc")
+
     def test_menu_tty_and_status(self):
         with self.assertRaisesRegex(SystemExit, "交互终端"):
             self.cli("menu")
@@ -226,34 +240,68 @@ class ManagementTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "交互终端"):
             self.cli("menu", tty=True)
         self.ns["open"].reset_mock()
-        out = self.menu("4\n6\n1\n0\n")
-        self.assertIn("版本 v1.0.0", out)
-        self.assertIn("更新 socket 运行中", out)
+        # 4 查看接入信息 -> 回车继续 -> 6 生成反代 -> 1 Caddy -> 回车继续 -> 回车返回主页 -> 0 退出
+        raw = self.menu("4\n\n6\n1\n\n\n0\n")
+        self.assertIn("\x1b[2J\x1b[H", raw)
+        out = self.strip_ansi(raw)
+        self.assertIn("当前版本", out)
+        self.assertIn("v1.0.0", out)
+        self.assertIn("更新 socket", out)
+        self.assertIn("运行中", out)
         self.assertIn("reverse_proxy [::1]:22002", out)
+        self.assertIn("0 或回车返回主页", out)
+        self.assertIn("按回车继续", out)
         self.assertNotIn("hidden", out)
         self.assertEqual(self.ns["open"].call_count, 1)
 
     def test_menu_configuration(self):
-        out = self.menu("2\n1\n23001\n2\n2\n23002\n3\n1\nhttps://sub.example\n3\n2\n0\n")
+        # 进菜单 2 连续修改管理端口与订阅端口后回车返回主页，再进菜单 3 改订阅地址（测试裸域名自动补全）并锁定，再退出
+        raw = self.menu(
+            "2\n"
+            "1\n23001\n\n"
+            "2\n23002\n\n"
+            "\n"
+            "3\n"
+            "1\nsub.example\n\n"
+            "2\n\n"
+            "\n"
+            "\n"
+        )
+        out = self.strip_ansi(raw)
         self.assertIn("127.0.0.1:23001:127.0.0.1:23001", out)
-        self.assertIn("反代上游 [::1]:23002", out)
+        self.assertIn("反代上游地址为 [::1]:23002", out)
+        self.assertIn("已自动补全协议：https://sub.example", out)
         self.assertTrue(self.status()["publicOriginLocked"])
+        self.assertEqual(self.status()["publicOrigin"], "https://sub.example")
+        # 锁定状态下尝试清空应提示先解锁，且留在菜单 3 内可继续操作
         with contextlib.redirect_stderr(io.StringIO()) as errors:
-            self.menu("3\n1\n-\n0\n")
+            self.menu("3\n1\n-\n\n0\n0\n")
         self.assertIn("解锁", errors.getvalue())
         self.assertEqual(self.status()["publicOrigin"], "https://sub.example")
-        self.menu("3\n2\n3\n1\n-\n3\n3\nhttps://node.example/agent\n3\n4\nhttps://mon.example\n0\n")
+        # 解锁 -> 清空订阅 -> 设置 Agent 裸域名/agent -> 设置探针回环地址 -> 返回退出
+        self.menu(
+            "3\n"
+            "2\n\n"
+            "1\n-\n\n"
+            "3\nnode.example/agent\n\n"
+            "4\n127.0.0.1:8080\n\n"
+            "\n"
+            "0\n"
+        )
         state = self.status()
         self.assertEqual(state["publicOrigin"], "")
         self.assertEqual(state["agentMode"], "websocket")
-        self.assertEqual(state["monitorOrigin"], "https://mon.example")
+        self.assertEqual(state["agentOrigin"], "https://node.example/agent")
+        self.assertEqual(state["monitorOrigin"], "http://127.0.0.1:8080")
 
     def test_menu_services_and_logs(self):
         run = self.ns["run"] = Mock(return_value=b"ok\n/Sub/x\n/MIHOMO/x\n/lookup/x\nToken\nAuthorization\nINVITE\n")
         with patch("subprocess.call", return_value=1):
-            self.assertIn("一次性安装命令", self.menu("8\n0\n"))
+            self.assertIn("一次性安装命令", self.strip_ansi(self.menu("8\n\n0\n")))
         with patch("subprocess.call", return_value=0):
-            out = self.menu("8\n1\n8\n2\n8\n3\n8\n4\n7\n4\n0\n")
+            # 进菜单 8 连续执行 1/2/3/4 后回车返回主页，再进菜单 7 选 4 看日志，返回并退出
+            raw = self.menu("8\n1\n\n2\n\n3\n\n4\n\n\n7\n4\n\n\n0\n")
+        out = self.strip_ansi(raw)
         self.assertIn("raydeck-xray.service 运行中", out)
         self.assertEqual(out.count("[敏感日志已隐藏]"), 18)
         self.assertNotIn("/Sub/", out)
@@ -261,36 +309,36 @@ class ManagementTest(unittest.TestCase):
         for unit in ("raydeck.service", "raydeck-agent.service", "raydeck-xray.service"):
             run.assert_any_call("journalctl", "-u", unit, "-n", "50", "--no-pager")
         self.assertTrue(all(c.args == ("/dev/tty",) for c in self.ns["open"].call_args_list))
-        self.menu("7\n3\n0\n")
-        run.assert_called_with("systemctl", "restart", "raydeck.service")
+        self.menu("7\n3\n\n\n0\n")
+        run.assert_any_call("systemctl", "restart", "raydeck.service")
         self.ns["open"].assert_called_with("/run/raydeck-update.lock", "a")
 
     def test_menu_token(self):
         self.token.write_text("A" * 32)
         self.token.chmod(0o600)
-        self.assertIn("A" * 32, self.menu("5\n1\n0\n"))
+        self.assertIn("A" * 32, self.strip_ansi(self.menu("5\n1\n\n\n0\n")))
         self.ns["reset_token"] = Mock()
-        self.menu("5\n2\nn\n5\n2\ny\n0\n")
+        self.menu("5\n2\nn\n2\ny\n\n\n0\n")
         self.ns["reset_token"].assert_called_once()
         self.sql("INSERT INTO console_owner VALUES(1)")
-        self.assertNotIn("A" * 32, self.menu("5\n0\n"))
+        self.assertNotIn("A" * 32, self.strip_ansi(self.menu("5\n\n0\n")))
 
     def test_menu_reinstall_and_uninstall(self):
         link = self.ns["SHORTCUT"]
         installer = self.ns["APP"] / "install-controller.sh"
         self.ns["download"] = Mock(return_value=("v1.0.0", {installer: (b"installed", 0o755)}))
-        self.menu("1\n\ny\n0\n")
+        self.menu("1\n\ny\n\n0\n")
         self.ns["download"].assert_called_once_with("v1.0.0", "v1.0.0")
         self.assertEqual(link.resolve(), installer)
-        self.menu("9\n1\ny\n")
+        self.menu("9\n1\ny\n\n")
         self.assertFalse(link.is_symlink())
         self.assertTrue(self.db.exists())
         link.write_text("other")
-        self.menu("1\n\ny\n0\n")
+        self.menu("1\n\ny\n\n0\n")
         self.assertEqual(link.read_text(), "other")
-        self.menu("9\n2\nPURGE \n0\n")
+        self.menu("9\n2\nPURGE \n\n\n0\n")
         self.assertTrue(self.db.exists())
-        self.menu("9\n2\nPURGE\n")
+        self.menu("9\n2\nPURGE\n\n")
         self.assertFalse(self.db.exists())
         self.assertEqual(link.read_text(), "other")
 
@@ -310,16 +358,17 @@ class ManagementTest(unittest.TestCase):
     def test_menu_lock_contention(self):
         fcntl.flock(self.lock, fcntl.LOCK_EX)
         with contextlib.redirect_stderr(io.StringIO()) as errors:
-            out = self.menu("7\n2\n4\n0\n")
+            raw = self.menu("7\n2\n\n\n4\n\n0\n")
+        out = self.strip_ansi(raw)
         self.assertIn("正在进行", errors.getvalue())
-        self.assertIn("版本 v1.0.0", out)
+        self.assertIn("v1.0.0", out)
         self.assertFalse(any(c.args[0] == "systemctl" for c in self.ns["run"].call_args_list))
 
     def test_fresh_menu(self):
         self.cli("uninstall", "--purge")
         self.ns["configure"] = Mock()
         self.ns["access_info"] = Mock()
-        self.menu("1\n\n\n\nhttps://sub.example\n\nhttps://mon.example\ny\n0\n")
+        self.menu("1\n\n\n\nsub.example\n\nmon.example\ny\n\n0\n")
         self.ns["configure"].assert_called_once_with("install", minimum="", quiet=True, version="latest",
             admin_port="random", public_port="random", public_origin="https://sub.example",
             agent_origin="", monitor_origin="https://mon.example")
