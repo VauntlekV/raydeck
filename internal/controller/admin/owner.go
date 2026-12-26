@@ -33,8 +33,13 @@ func validPassword(password string) bool {
 	return n >= 12 && n <= 128 && strings.TrimSpace(password) != ""
 }
 
+var (
+	argon2Time   uint32 = 3
+	argon2Memory uint32 = 64 * 1024
+)
+
 func passwordHash(password string, salt []byte) []byte {
-	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 1, 32)
+	return argon2.IDKey([]byte(password), salt, argon2Time, argon2Memory, 1, 32)
 }
 
 // RFC 6238 with the common six-digit SHA-1 profile.

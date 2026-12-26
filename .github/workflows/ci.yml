@@ -8,73 +8,118 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  verify:
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.detect.outputs.skip }}
+      build_agents: ${{ steps.detect.outputs.build_agents }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           fetch-tags: true
 
-      - name: Check for release tag
-        id: release_tag
-        if: github.event_name == 'push'
+      - name: Detect scope
+        id: detect
+        shell: bash
         run: |
-          if git tag --points-at HEAD | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if [[ "${{ github.event_name }}" == "push" ]] && git tag --points-at HEAD | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "build_agents=false" >> "$GITHUB_OUTPUT"
             echo "Stable release tag detected on HEAD; skipping duplicate CI because Release runs the full verification suite."
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            changed=$(git diff --name-only "${base}...${{ github.sha }}")
           else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+            before="${{ github.event.before }}"
+            if [[ -z "$before" || "$before" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
+              echo "build_agents=true" >> "$GITHUB_OUTPUT"
+              echo "No comparable base commit; enabling static agent build."
+              exit 0
+            fi
+            changed=$(git diff --name-only "${before}..${{ github.sha }}")
           fi
 
+          if printf '%s\n' "$changed" | grep -Eq '^(agent/|deploy/build-agent\.sh$|deploy/build-distribution\.sh$|deploy/install-agent\.sh$|deploy/publish-xray\.sh$|\.github/workflows/ci\.yml$)'; then
+            echo "build_agents=true" >> "$GITHUB_OUTPUT"
+            echo "Agent or agent-packaging changes detected; enabling static agent build."
+          else
+            echo "build_agents=false" >> "$GITHUB_OUTPUT"
+            echo "No agent packaging changes; skipping static dual-arch release build."
+          fi
+
+  go:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/setup-go@v5
-        if: steps.release_tag.outputs.skip != 'true'
         with:
           go-version-file: go.mod
 
-      - uses: dtolnay/rust-toolchain@stable
-        if: steps.release_tag.outputs.skip != 'true'
-        with:
-          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
-          components: rustfmt, clippy
+      - name: Test and vet Go
+        run: |
+          go test -race ./...
+          go vet ./...
 
-      - uses: Swatinem/rust-cache@v2
-        if: steps.release_tag.outputs.skip != 'true'
-        with:
-          workspaces: agent
-
-      - uses: mlugg/setup-zig@v2
-        if: steps.release_tag.outputs.skip != 'true'
-        with:
-          version: 0.14.1
-
-      - name: Install musl compiler
-        if: steps.release_tag.outputs.skip != 'true'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+  frontend-deploy:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
-        if: steps.release_tag.outputs.skip != 'true'
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Build and test frontend
-        if: steps.release_tag.outputs.skip != 'true'
         working-directory: frontend
         run: |
           npm ci --no-audit --no-fund
           npm test
           npm run build
 
-      - name: Test and vet Go
-        if: steps.release_tag.outputs.skip != 'true'
+      - name: Check deploy scripts and test updater
         run: |
-          go test -race ./...
-          go vet ./...
+          sh -n deploy/install-agent.sh deploy/install-controller.sh deploy/publish-xray.sh deploy/build-agent.sh deploy/build-distribution.sh
+          python3 -B -m unittest discover -s deploy
+
+  rust:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent
+          prefix-key: v1-rust-check
+          add-job-id-key: false
+
+      - name: Install musl compiler
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Check Rust Agent
-        if: steps.release_tag.outputs.skip != 'true'
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
         working-directory: agent
@@ -83,8 +128,31 @@ jobs:
           cargo clippy --locked --target x86_64-unknown-linux-musl --all-targets -- -D warnings
           cargo test --locked --target x86_64-unknown-linux-musl
 
+  build-agents:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.build_agents == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent
+          prefix-key: v1-rust-release
+          add-job-id-key: false
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.1
+
+      - name: Install musl compiler
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
       - name: Build static Agents
-        if: steps.release_tag.outputs.skip != 'true'
         run: |
           sh deploy/build-distribution.sh
           for script in local/release/install.sh local/release/install-controller.sh; do
@@ -94,7 +162,3 @@ jobs:
               exit 1
             fi
           done
-
-      - name: Test updater
-        if: steps.release_tag.outputs.skip != 'true'
-        run: python3 -B -m unittest discover -s deploy
