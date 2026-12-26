@@ -1,6 +1,7 @@
 package migrations
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io/fs"
@@ -32,7 +33,17 @@ func migrate(db *sql.DB, files fs.FS) error {
 	if err != nil {
 		return err
 	}
-	tx, err := db.Begin()
+	// Rebuild parent tables on one connection without cascading deletes.
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "PRAGMA foreign_keys=OFF"); err != nil {
+		return err
+	}
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -67,5 +78,18 @@ func migrate(db *sql.DB, files fs.FS) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if version < len(names) {
+		var invalid bool
+		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)").Scan(&invalid); err != nil {
+			return err
+		}
+		if invalid {
+			return fmt.Errorf("foreign key violation after migration")
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, "PRAGMA foreign_keys=ON")
+	return err
 }
