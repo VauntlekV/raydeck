@@ -1,0 +1,6 @@
+CREATE TABLE nodes (
+ id TEXT PRIMARY KEY,
+ major INTEGER NOT NULL,
+ minor INTEGER NOT NULL,
+ last_seen INTEGER NOT NULL
+);

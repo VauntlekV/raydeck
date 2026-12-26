@@ -1,0 +1,13 @@
+ALTER TABLE nodes ADD COLUMN agent_version TEXT NOT NULL DEFAULT '';
+CREATE TABLE telemetry_publishers (node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE);
+CREATE TABLE agent_update_publishers (node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE);
+CREATE TABLE node_agent_updates (
+  node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  target_version TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  requested_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE controller_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);

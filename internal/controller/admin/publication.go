@@ -1,0 +1,227 @@
+package admin
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"raydeck/internal/controller/subscriptions"
+	"slices"
+	"strings"
+	"time"
+)
+
+type links struct {
+	PublicOrigin string `json:"publicOrigin,omitempty"`
+	Subscription string `json:"subscription"`
+	Lookup       string `json:"lookup"`
+	Fetched      int64  `json:"fetched"`
+}
+
+func (s Service) links(ctx context.Context, member, reset string) (links, error) {
+	l := links{PublicOrigin: s.PublicOrigin}
+	err := s.write(ctx, func(tx *sql.Tx, _ time.Time) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO access_links(member,subscription,lookup) SELECT id,?,? FROM members WHERE id=?
+ ON CONFLICT(member) DO NOTHING`, rand.Text(), rand.Text(), member)
+		if err != nil {
+			return err
+		}
+		switch reset {
+		case "subscription":
+			_, err = tx.ExecContext(ctx, "UPDATE access_links SET subscription=?,fetched=0 WHERE member=?", rand.Text(), member)
+		case "lookup":
+			_, err = tx.ExecContext(ctx, "UPDATE access_links SET lookup=? WHERE member=?", rand.Text(), member)
+		case "":
+		default:
+			return ErrInput
+		}
+		if err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, "SELECT subscription,lookup,fetched FROM access_links WHERE member=?", member).Scan(&l.Subscription, &l.Lookup, &l.Fetched)
+	})
+	return l, err
+}
+
+func (s Service) publicationRoutes(m *http.ServeMux) {
+	m.HandleFunc("POST /members/{id}/links", func(w http.ResponseWriter, r *http.Request) {
+		if v, ok := read[struct {
+			Reset string `json:"reset"`
+		}](w, r); ok {
+			l, e := s.links(r.Context(), r.PathValue("id"), v.Reset)
+			result(w, l, e)
+		}
+	})
+	s.endpointRoutes(m)
+	m.HandleFunc("GET /members/{id}/preview", func(w http.ResponseWriter, r *http.Request) {
+		var token string
+		if e := s.DB.QueryRowContext(r.Context(), "SELECT subscription FROM access_links WHERE member=?", r.PathValue("id")).Scan(&token); e != nil {
+			fail(w, e)
+			return
+		}
+		data, e := s.publicData(r.Context(), "sub", token, false, nil)
+		result(w, string(data), e)
+	})
+	s.configRoutes(m)
+}
+
+func publicKind(r *http.Request, path string) string {
+	html := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html")
+	if path == "lookup" && html {
+		return "html"
+	}
+	if path != "sub" {
+		return path
+	}
+	ua := strings.ToLower(r.UserAgent())
+	match := func(clients ...string) bool {
+		return slices.ContainsFunc(clients, func(c string) bool { return strings.Contains(ua, c) })
+	}
+	q := r.URL.Query()
+	switch {
+	case q.Get("format") == "vless":
+		return "sub"
+	case q.Get("format") == "mihomo" || match("clash", "mihomo", "stash", "flclash", "meta"):
+		return "mihomo"
+	case q.Get("raw") == "1" || !html || match("v2ray", "shadowrocket", "sing-box", "surge", "quantumult", "nekobox", "hiddify", "loon", "karing", "curl", "wget"):
+		return "sub"
+	default:
+		return "unified"
+	}
+}
+
+func userInfo(seats []Seat, now int64) string {
+	var up, down, total, expire int64
+	active := slices.ContainsFunc(seats, func(v Seat) bool { return v.Expires > now })
+	for _, v := range seats {
+		if active && v.Expires <= now {
+			continue
+		}
+		up += v.Upload
+		down += v.Download + v.Carried
+		total += v.Quota
+		if expire == 0 || v.Expires < expire {
+			expire = v.Expires
+		}
+	}
+	return fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", up, down, total, expire/1000)
+}
+
+func (s Service) Public() http.Handler {
+	m := http.NewServeMux()
+	for _, path := range []string{"sub", "mihomo", "lookup"} {
+		m.HandleFunc("GET /"+path+"/{token}", func(w http.ResponseWriter, r *http.Request) {
+			kind := publicKind(r, path)
+			data, e := s.publicData(r.Context(), kind, r.PathValue("token"), r.Method == "GET", w.Header())
+			if e != nil {
+				http.NotFound(w, r)
+				return
+			}
+			if kind == "html" || kind == "unified" {
+				kind = "html"
+				w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+			}
+			media := map[string]string{"sub": "text/plain; charset=utf-8", "mihomo": "application/yaml", "lookup": "application/json", "html": "text/html; charset=utf-8"}[kind]
+			w.Header().Set("Content-Type", media)
+			w.Write(data)
+		})
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		m.ServeHTTP(w, r)
+	})
+}
+
+func (s Service) publicData(ctx context.Context, kind, token string, track bool, header http.Header) ([]byte, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	q := "SELECT member FROM access_links WHERE subscription=?"
+	if kind == "lookup" || kind == "html" {
+		q = "SELECT member FROM access_links WHERE lookup=?"
+	}
+	var member string
+	if err = tx.QueryRowContext(ctx, q, token).Scan(&member); err != nil {
+		return nil, err
+	}
+	now := s.Now().UnixMilli()
+	seats, err := listSeats(ctx, tx, member, "", now)
+	if err != nil {
+		return nil, err
+	}
+	origin := strings.TrimRight(s.PublicOrigin, "/")
+	subURL := origin + "/sub/" + token
+	if kind == "lookup" || kind == "html" || kind == "unified" {
+		out := []subscriptions.Statement{}
+		for _, v := range seats {
+			out = append(out, subscriptions.Statement{Group: v.GroupID, Quota: v.Quota, Upload: v.Upload, Download: v.Download, Remaining: v.Remaining, Carried: v.Carried, Expires: v.Expires, Reset: v.Reset, Sampled: v.LastSampled, Reasons: v.Reasons})
+		}
+		if kind != "lookup" {
+			page := subscriptions.LookupData{Statements: out, GeneratedAt: now, NodeCount: len(out), Unified: kind == "unified"}
+			if page.Unified {
+				page.SubscriptionURL = subURL
+				page.MihomoURL = origin + "/mihomo/" + token
+				page.VlessURL = subURL + "?format=vless"
+			}
+			return subscriptions.LookupPage(page)
+		}
+		return json.Marshal(out)
+	}
+	list := []subscriptions.Client{}
+	for _, v := range seats {
+		if v.EffectiveRoute == nil {
+			continue
+		}
+		c := subscriptions.Client{Name: v.GroupID}
+		err = tx.QueryRowContext(ctx, `SELECT e.host,e.port,e.sni,e.public_key,e.short_id,e.transport,e.client_flow,e.x_path,e.x_host,e.x_mode,i.uuid,i.flow FROM identities i JOIN policies p USING(assignment) JOIN endpoints e ON e.route=p.route_id WHERE p.assignment=? AND p.revoked=0 AND p.state='applied'`, v.Current.ID).Scan(&c.Host, &c.Port, &c.SNI, &c.PublicKey, &c.ShortID, &c.Transport, &c.ClientFlow, &c.XPath, &c.XHost, &c.XMode, &c.UUID, &c.Flow)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch c.ClientFlow {
+		case "none":
+			c.Flow = ""
+		case "xtls-rprx-vision":
+			c.Flow = c.ClientFlow
+		}
+		if c.Flow != "" && c.SNI == "" {
+			continue
+		}
+		list = append(list, c)
+	}
+	var template string
+	if kind == "mihomo" {
+		err = tx.QueryRowContext(ctx, "SELECT yaml FROM subscription_templates WHERE id=1").Scan(&template)
+		if err == sql.ErrNoRows {
+			template = defaultTemplate
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if track {
+		if _, err = tx.ExecContext(ctx, "UPDATE access_links SET fetched=? WHERE member=?", now, member); err != nil {
+			return nil, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	if header != nil {
+		header.Set("Subscription-Userinfo", userInfo(seats, now))
+		header.Set("Profile-Title", "Raydeck")
+		header.Set("Profile-Web-Page-Url", subURL)
+	}
+	if template != "" {
+		return subscriptions.RenderTemplate(list, template), nil
+	}
+	return subscriptions.Render(list, kind == "mihomo"), nil
+}

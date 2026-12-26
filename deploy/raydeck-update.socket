@@ -1,0 +1,12 @@
+[Unit]
+Description=Raydeck controller update requests
+
+[Socket]
+ListenStream=/run/raydeck-update.sock
+SocketUser=root
+SocketGroup=raydeck
+SocketMode=0660
+Accept=yes
+
+[Install]
+WantedBy=sockets.target

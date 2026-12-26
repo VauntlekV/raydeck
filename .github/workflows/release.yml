@@ -1,0 +1,134 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.1
+
+      - name: Install musl compiler
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Validate release tag
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Invalid stable release tag: $tag (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+
+      - name: Run unit tests
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          (cd frontend && npm ci --no-audit --no-fund && npm test)
+          go test -race ./...
+          go vet ./...
+          cargo fmt --manifest-path agent/Cargo.toml --check
+          cargo clippy --locked --manifest-path agent/Cargo.toml --target x86_64-unknown-linux-musl --all-targets -- -D warnings
+          cargo test --locked --manifest-path agent/Cargo.toml --target x86_64-unknown-linux-musl
+          python3 -B -m unittest discover -s deploy
+
+      - name: Build release artifacts
+        env:
+          RAYDECK_GITHUB_REPO: ${{ github.repository }}
+          RAYDECK_RELEASE_TAG: ${{ github.ref_name }}
+          RAYDECK_REVISION: ${{ github.ref_name }}
+          RAYDECK_COMMIT: ${{ github.sha }}
+          RAYDECK_WRITE_FRONTEND: "1"
+          RAYDECK_BUILD_RELEASE: "1"
+          RAYDECK_SKIP_NPM_CI: "1"
+        run: sh deploy/build-distribution.sh
+
+      - name: Verify release artifacts
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          cd local/release
+          sha256sum -c SHA256SUMS
+          sh -n install.sh
+          if grep -Eq '@(REPO|TAG|AMD64|ARM64|PUBLISH)@' install.sh; then
+            echo "Unreplaced placeholder found in install.sh" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          sums = {}
+          for line in Path("SHA256SUMS").read_text().splitlines():
+              digest, name = line.split()
+              sums[name] = digest
+
+          manifest = json.loads(Path("release.json").read_text())
+          assert manifest["version"] == os.environ["TAG"], manifest
+          assert manifest["commit"] == os.environ["COMMIT"], manifest
+          assert isinstance(manifest["publishedAt"], int) and manifest["publishedAt"] > 0
+          for arch in ("linux-amd64", "linux-arm64"):
+              asset = manifest["assets"][arch]
+              assert sums[asset["file"]] == asset["sha256"], (arch, asset)
+          print("Release artifact self-check passed for", manifest["version"])
+          PY
+
+      - name: Publish immutable GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; refusing to overwrite immutable assets" >&2
+            exit 1
+          fi
+          prev=$(git tag -l --sort=-v:refname 'v*' | awk -v tag="$TAG" '
+            $0 == tag { found = 1; next }
+            found && /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print; found = 0 }
+          ')
+          if [[ -z "$prev" ]]; then
+            gh release create "$TAG" local/release/* --title "$TAG" --generate-notes
+            exit 0
+          fi
+          notes=$(mktemp)
+          trap 'rm -f "$notes"' EXIT
+          {
+            printf '## 变更记录\n\n'
+            git log --no-merges --pretty=format:'- %s (%h)' "${prev}..${TAG}"
+            printf '\n\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$GITHUB_REPOSITORY" "$prev" "$TAG"
+          } > "$notes"
+          gh release create "$TAG" local/release/* --title "$TAG" --notes-file "$notes"

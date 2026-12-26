@@ -1,0 +1,24 @@
+{
+  "port": 19085,
+  "clients": [
+    {
+      "assignment": "demo-seat-01",
+      "tag": "demo-in",
+      "email": "demo@example.invalid",
+      "uuid": "678fd5fc-3352-4c91-b1af-7a21e0cb52c7",
+      "flow": "",
+      "level": 0
+    }
+  ],
+  "grants": [
+    {
+      "assignment": "demo-seat-01",
+      "version": 1,
+      "opened": 1796054400000,
+      "expires": 1827590400000,
+      "quota": 1073741824,
+      "ipLimit": 2,
+      "paused": true
+    }
+  ]
+}

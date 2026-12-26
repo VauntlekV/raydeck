@@ -1,0 +1,727 @@
+export type ThemeMode = "light" | "system" | "dark";
+export type ResolvedTheme = "light" | "dark";
+
+export type NavPageId =
+  | "overview"
+  | "members"
+  | "nodes"
+  | "routes"
+  | "exits"
+  | "routing"
+  | "subscriptions"
+  | "ops";
+
+export type Member = {
+  id: string;
+  nickname: string;
+  note?: string;
+  createdAt?: number;
+};
+
+export type NodeStatus = "online" | "offline" | "waiting" | "incompatible";
+
+export type NodeRole = "edge" | "exit" | "both";
+
+export type AgentUpdateState =
+  | ""
+  | "pending"
+  | "updating"
+  | "restarting"
+  | "succeeded"
+  | "failed";
+
+export type FirewallState = "" | "active" | "inactive" | "absent" | "error";
+
+export type FirewallPort = {
+  port: number;
+  protocol: "tcp" | "udp";
+};
+
+export type FirewallTakeoverItem = {
+  port: number;
+  protocol: "tcp" | "udp";
+  rule: string;
+  comment: string;
+};
+
+export type FirewallConflict = {
+  port: number;
+  protocol: "tcp" | "udp";
+  comment: string;
+  rule: string;
+  takeoverPending?: boolean;
+};
+
+export type NodeDetailFirewall = {
+  capable: boolean;
+  state: FirewallState;
+  reportedAt: number;
+  error: string;
+  managedPorts: FirewallPort[];
+  conflicts: FirewallConflict[];
+};
+
+export type NodeRemoval = {
+  bindings: string[];
+  routes: Pick<Route, "id" | "inboundTag">[];
+  exits: Pick<ManagedExit, "id" | "name">[];
+};
+
+export type NodeInfo = {
+  certificateId?: string;
+  id: string;
+  region?: string;
+  regionManual?: boolean;
+  role?: NodeRole;
+  status: NodeStatus;
+  major: number;
+  minor: number;
+  lastSeen: number;
+  managed: boolean;
+  publisher: boolean;
+  routingCapable?: boolean;
+  coreCapable?: boolean;
+  telemetryCapable?: boolean;
+  agentUpdateCapable?: boolean;
+  agentVersion?: string;
+  agentUpdateState?: AgentUpdateState;
+  agentUpdateTarget?: string;
+  agentUpdateError?: string;
+  agentUpdateAt?: number;
+  firewallCapable?: boolean;
+  firewallState?: FirewallState;
+  firewallConflicts?: FirewallConflict[];
+  sniProbeCapable?: boolean;
+};
+
+export type SNICandidate = {
+  domain: string;
+  group: "speed" | "near";
+  latencyMs: number;
+};
+
+export type NodeSNIProbeView = {
+  nodeId: string;
+  capable: boolean;
+  probedAt: number;
+  probePending: boolean;
+  region: "" | "us-west" | "jp" | "hk" | "sg";
+  tested: number;
+  candidates: SNICandidate[];
+  error: string;
+};
+
+export type ManagedExitProtocol = "ss2022" | "vless" | "socks";
+
+export type ManagedExitIPStrategy =
+  | "auto"
+  | "ipv4_only"
+  | "ipv6_only"
+  | "ipv4_first"
+  | "ipv6_first"
+  | "warp";
+
+export type ManagedExit = {
+  id: string;
+  nodeId: string;
+  name: string;
+  tag: string;
+  protocol: ManagedExitProtocol;
+  listenPort: number;
+  address: string;
+  credential: string;
+  ipStrategy: ManagedExitIPStrategy;
+  allowOnlyDeployedEdges: boolean;
+  enabled: boolean;
+  updatedAt: number;
+};
+
+export type OwnerInfo = {
+  username: string;
+  totpEnabled: boolean;
+  updatedAt: number;
+};
+
+export type Endpoint = {
+  version: number;
+  state: string;
+  nodeBusy?: boolean;
+  portError?: string;
+  listen: string;
+  serverPort: number;
+  host: string;
+  port: number;
+  transport: string;
+  clientFlow: string;
+  xPath: string;
+  xHost: string;
+  xMode: string;
+  sni: string;
+  publicKey: string;
+  shortId: string;
+};
+
+export type Route = {
+  id: string;
+  groupId: string;
+  nodeId: string;
+  inboundTag: string;
+  host: string;
+  port: number;
+  transport?: string;
+  clientFlow?: string;
+  sni?: string;
+  publicKey?: string;
+  shortId?: string;
+  xPath?: string;
+  xHost?: string;
+  xMode?: string;
+};
+
+export type Assignment = {
+  id: string;
+  routeId: string;
+  backupRouteId: string | null;
+  exitPolicy: string;
+};
+
+export type SyncState =
+  | ""
+  | "pending"
+  | "failed"
+  | "applied"
+  | "revoking"
+  | "resubmit";
+
+export type QuotaAdjustment = {
+  changedAt: number;
+  previousBytes: number;
+  newBytes: number;
+};
+
+export type UsageReviewItem = {
+  assignment: string;
+  period: number;
+  sequence: number;
+  anomalies: number;
+  seatId: string;
+  uploadBytes: number;
+  downloadBytes: number;
+  sampled: number;
+  rejectedSequence: number;
+  rejectedUploadBytes: number;
+  rejectedDownloadBytes: number;
+  rejectedSampled: number;
+};
+
+export type UsageSettlement = {
+  assignment: string;
+  period: number;
+  sequence: number;
+  anomalies: number;
+  addUploadBytes: number;
+  addDownloadBytes: number;
+  settledAt: number;
+};
+
+export type SeatHistoryPeriod = {
+  openedAt: number;
+  expiresAt: number;
+  startsAt: number;
+  resetsAt: number;
+  quotaBytes: number;
+  uploadBytes: number;
+  downloadBytes: number;
+  carriedBytes: number;
+  remainingBytes: number;
+  lastSampled: number;
+  review: boolean;
+  changes: QuotaAdjustment[];
+};
+
+export type Seat = {
+  syncState: SyncState;
+  lastSampled: number;
+  review: boolean;
+  id: string;
+  memberId: string;
+  groupId: string;
+  paused: boolean;
+  openedAt?: number;
+  startsAt: number;
+  expiresAt: number;
+  resetsAt: number;
+  defaultQuotaBytes?: number;
+  resetDay?: number | null;
+  quotaBytes: number;
+  remainingBytes: number;
+  carriedBytes: number;
+  uploadBytes: number;
+  downloadBytes: number;
+  ipLimit: number | null;
+  ipBlockUntil?: number | null;
+  reasons: string[];
+  current: Assignment | null;
+  pending: Assignment | null;
+  effectiveRouteId: string | null;
+};
+
+export type LinkSet = {
+  publicOrigin?: string;
+  subscription: string;
+  lookup: string;
+  fetched: number;
+};
+
+export type MemberLinkSummary = {
+  memberId: string;
+  initialized: boolean;
+  fetched: number;
+  publicOrigin: string;
+};
+
+export type SubscriptionTemplateResponse = {
+  yaml: string;
+  isDefault: boolean;
+};
+
+export type TransferState =
+  | "pending"
+  | "revoking"
+  | "lost"
+  | "settled"
+  | "failed"
+  | "canceled";
+
+export type Transfer = {
+  request: string;
+  source: string;
+  route: string;
+  exit?: string;
+  seat: string;
+  target?: string;
+  created: number;
+  switched: number | null;
+  settled?: number | null;
+  baseline: number;
+  period?: number;
+  state: TransferState;
+};
+
+export type StatsSummary = {
+  at: number;
+  members: number;
+  seats: number;
+  effective: number;
+  expired: number;
+  expiring: number;
+  low: number;
+  paused: number;
+  review: number;
+  revoking: number;
+  moving: number;
+  uploadBytes: number;
+  downloadBytes: number;
+  carriedBytes: number;
+  remainingBytes: number;
+};
+
+export type StatsTrendMonth = {
+  month: string;
+  seats: number;
+  periods: number;
+  quotaBytes: number;
+  uploadBytes: number;
+  downloadBytes: number;
+  carriedBytes: number;
+};
+
+export type AuditEvent = {
+  id: number;
+  at: number;
+  action: string;
+  target: string;
+  version: number;
+  result: string;
+};
+
+export type ProbeMetrics = {
+  cpu: number;
+  mem_used: number;
+  mem_total: number;
+  disk_used: number;
+  disk_total: number;
+  net_rx?: number;
+  net_tx?: number;
+};
+
+export type ProbePingSample = {
+  ts: number;
+  latency_ms: number | null;
+};
+
+export type ProbePing = {
+  task_id: number;
+  name: string;
+  latency_ms: number | null;
+  loss: number;
+  checked_at: number;
+  history?: ProbePingSample[];
+};
+
+export type CarrierSlotKey = "ct4" | "cu4" | "cm4" | "ct6" | "cu6" | "cm6";
+
+export type CarrierRouteTier =
+  | "premium"
+  | "optimized"
+  | "standard"
+  | "detour"
+  | "unknown";
+
+export type CarrierRouteEntry = {
+  slot: CarrierSlotKey;
+  line: string;
+  tier: CarrierRouteTier;
+  asn?: string;
+  detail?: string;
+  probedAt: number;
+};
+
+export type NodeCarrierRoutesView = {
+  nodeId: string;
+  probedAt: number;
+  probePending: boolean;
+  routes: CarrierRouteEntry[];
+};
+
+export type CarrierTraceTargets = {
+  ct4: string;
+  cu4: string;
+  cm4: string;
+  ct6: string;
+  cu6: string;
+  cm6: string;
+};
+
+export type CarrierTraceTargetsSettings = {
+  targets: CarrierTraceTargets;
+  defaults: CarrierTraceTargets;
+  custom: boolean;
+};
+
+export type ProbeNode = {
+  id: number;
+  name: string;
+  online: boolean;
+  last_seen: number;
+  month_rx: number;
+  month_tx: number;
+  total_rx: number;
+  total_tx: number;
+  metrics: ProbeMetrics | null;
+  pings?: ProbePing[];
+};
+
+export type NodeDetailInbound = {
+  routeId: string;
+  groupId: string;
+  inboundTag: string;
+  host: string;
+  port: number;
+  listen: string;
+  serverPort: number;
+  transport: string;
+  clientFlow: string;
+  sni: string;
+  publishState: string;
+  publishVersion: number;
+  portError: string;
+  activeSeats: number;
+  backupSeats: number;
+};
+
+export type NodeDetailOutbound = {
+  id: string;
+  tag: string;
+  name: string;
+  protocol: string;
+  address: string;
+  port: number;
+  source: "builtin" | "managed" | "external";
+  managedExitId?: string;
+  exitNodeId?: string;
+  builtin: boolean;
+  probed: boolean;
+  reachable: boolean;
+  latencyMs: number;
+  loss?: number;
+  samples?: number;
+  txBps?: number;
+  rxBps?: number;
+  checkedAt: number;
+  error?: string;
+};
+
+export type NodeDetailHostedExit = {
+  id: string;
+  name: string;
+  tag: string;
+  protocol: ManagedExitProtocol;
+  listenPort: number;
+  address: string;
+  ipStrategy: ManagedExitIPStrategy;
+  enabled: boolean;
+  deployedEdgeIds: string[];
+};
+
+export type NodeDetailRouting = {
+  routingCapable: boolean;
+  syncState: "applied" | "pending" | "failed" | "dirty" | "unsupported";
+  releaseVersion: number;
+  reportedAt: number;
+  probePending: boolean;
+  lastError: string;
+  rules: DesiredRuleView[];
+};
+
+export type NodeDetailMember = {
+  memberId: string;
+  nickname: string;
+  note: string;
+  seatId: string;
+  groupId: string;
+  routeId: string;
+  inboundTag: string;
+  binding: "main" | "pending" | "backup";
+  exitPolicy: string;
+  syncState: SyncState;
+  paused: boolean;
+  reasons: string[];
+  quotaBytes: number;
+  remainingBytes: number;
+  uploadBytes: number;
+  downloadBytes: number;
+  expiresAt: number;
+};
+
+export type NodeDetail = {
+  id: string;
+  certificateId?: string;
+  region: string;
+  regionManual?: boolean;
+  role: NodeRole;
+  status: NodeStatus;
+  major: number;
+  minor: number;
+  lastSeen: number;
+  managed: boolean;
+  publisher: boolean;
+  routingCapable: boolean;
+  coreCapable: boolean;
+  telemetryCapable?: boolean;
+  agentUpdateCapable?: boolean;
+  agentVersion?: string;
+  agentUpdateState?: AgentUpdateState;
+  agentUpdateTarget?: string;
+  agentUpdateError?: string;
+  agentUpdateAt?: number;
+  firewall?: NodeDetailFirewall;
+  inbounds: NodeDetailInbound[];
+  outbounds: NodeDetailOutbound[];
+  hostedExits: NodeDetailHostedExit[];
+  routing: NodeDetailRouting;
+  members: NodeDetailMember[];
+};
+
+export type MonitorResponse = {
+  fetchedAt: number;
+  nodes: ProbeNode[];
+};
+
+export type SystemInfo = {
+  revision: string;
+  ownerUsername: string;
+  publicOrigin: string;
+  monitorConfigured: boolean;
+  enrollmentEnabled: boolean;
+  agentAutoUpdate?: boolean;
+  serverTime: number;
+};
+
+export type Outbound = {
+  id: string;
+  tag: string;
+  name: string;
+  protocol: string;
+  address: string;
+  port: number;
+  configJson: string;
+  remark: string;
+  nodeIds: string[];
+  updatedAt: number;
+  ruleCount: number;
+  source?: "builtin" | "managed" | "external";
+  managedExitId?: string;
+  sortOrder?: number;
+  credential?: string;
+};
+
+export type RoutingRule = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  outboundTag: string;
+  domains: string[];
+  ips: string[];
+  ports: string;
+  network: string;
+  protocols: string[];
+  inboundTags: string[];
+  remark: string;
+  nodeIds: string[];
+  memberIds: string[];
+  updatedAt: number;
+};
+
+export type OutboundProbe = {
+  tag: string;
+  protocol: string;
+  address?: string;
+  port?: number;
+  reachable: boolean;
+  latencyMs: number;
+  loss?: number;
+  samples?: number;
+  txBps?: number;
+  rxBps?: number;
+  error?: string;
+  checkedAt: number;
+};
+
+export type ActiveRuleReport = {
+  index: number;
+  ruleTag?: string;
+  outboundTag: string;
+  domain?: string[];
+  ip?: string[];
+  port?: string;
+  network?: string;
+  protocol?: string[];
+  inboundTag?: string[];
+  user?: string[];
+};
+
+export type DesiredOutboundView = {
+  id: string;
+  tag: string;
+  name: string;
+  protocol: string;
+  address: string;
+  port: number;
+  builtin: boolean;
+};
+
+export type DesiredRuleView = {
+  id: string;
+  priority: number;
+  name: string;
+  enabled: boolean;
+  outboundTag: string;
+  domains: string[];
+  ips: string[];
+  ports: string;
+  network: string;
+  protocols: string[];
+  inboundTags: string[];
+  memberIds: string[];
+  memberNames: string[];
+  resolvedUsers: string[];
+  activeOnNode: boolean;
+  skipReason: string;
+};
+
+export type NodeRoutingView = {
+  nodeId: string;
+  routingCapable: boolean;
+  syncState: "applied" | "pending" | "failed" | "dirty" | "unsupported";
+  desiredHash: string;
+  appliedHash: string;
+  releaseVersion: number;
+  lastError: string;
+  reportedAt: number;
+  probePending: boolean;
+  desiredOutbounds: DesiredOutboundView[];
+  liveOutbounds: OutboundProbe[];
+  desiredRules: DesiredRuleView[];
+  liveRules: ActiveRuleReport[];
+};
+
+export type CoreStatus = {
+  reportedAt: number;
+  xrayVersion: string;
+  xrayBinary: string;
+  xrayState: string;
+  xrayHealthy: boolean;
+  xrayStartedAt: number;
+  agentVersion: string;
+  arch: string;
+  geoipUpdatedAt: number;
+  geoipSize: number;
+  geositeUpdatedAt: number;
+  geositeSize: number;
+  capabilities: string[];
+};
+
+export type CoreJobView = {
+  id: string;
+  nodeId: string;
+  action:
+    | "inspect"
+    | "restart_xray"
+    | "upgrade_xray"
+    | "update_geodata"
+    | "fetch_logs"
+    | "fetch_config";
+  params?: Record<string, unknown>;
+  state: "pending" | "running" | "succeeded" | "failed";
+  message?: string;
+  error?: string;
+  logs?: string;
+  configBody?: string;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type CoreNodeSummary = {
+  nodeId: string;
+  nodeStatus: NodeStatus;
+  managed: boolean;
+  publisher: boolean;
+  routingCapable: boolean;
+  coreCapable: boolean;
+  reportedAt: number;
+  status: CoreStatus | null;
+  latestJob: CoreJobView | null;
+};
+
+export type XrayReleaseInfo = {
+  tag: string;
+  publishedAt: string;
+  prerelease: boolean;
+};
+
+export type UpdateState = {
+  current: string;
+  latest: string;
+  status: string;
+  checkedAt?: number;
+  releaseUrl?: string;
+  releaseNotes?: string;
+};
+
+export type ToastItem = {
+  id: string;
+  message: string;
+  tone: "info" | "success" | "warning" | "error";
+};

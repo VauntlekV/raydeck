@@ -1,0 +1,13 @@
+[Unit]
+Description=Raydeck controller update
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/raydeck/update.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+RuntimeMaxSec=300

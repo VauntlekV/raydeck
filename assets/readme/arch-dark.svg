@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="title desc">
+  <title id="title">Raydeck Architecture Overview</title>
+  <desc id="desc">Dark-theme system topology of Raydeck showing Owner console access, Public subscription portal, raydeck-controller with SQLite, and Autonomous Edge Nodes running Rust raydeck-agent and vanilla Xray over mTLS protocol 1.4.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 1 L9 5 L0 9 Z" fill="#9c998f"/>
+    </marker>
+    <marker id="arrow-signal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 1 L9 5 L0 9 Z" fill="#f06636"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Dark Carbon Chassis -->
+  <rect x="0" y="0" width="1200" height="420" rx="20" fill="#141311" stroke="#34332e" stroke-width="2"/>
+
+  <!-- Section Title Strip -->
+  <text x="28" y="42" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="14.5" font-weight="700" fill="#9c998f" letter-spacing="0.07em">SYSTEM TOPOLOGY · RAYDECK CONTROLLER + AUTONOMOUS RUST AGENTS</text>
+  <rect x="1032" y="22" width="140" height="26" rx="5" fill="#1b1a17" stroke="#34332e" stroke-width="1.2"/>
+  <text x="1102" y="39.5" text-anchor="middle" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#ff8c64">PROTOCOL V1.4</text>
+
+  <!-- Column 1: Entry Points -->
+  <g transform="translate(28 68)">
+    <!-- Owner Card -->
+    <rect x="0" y="0" width="242" height="142" rx="12" fill="#1b1a17" stroke="#34332e" stroke-width="1.5"/>
+    <circle cx="22" cy="28" r="4.5" fill="#f06636"/>
+    <text x="36" y="33" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#f7f6f1">管理员 · Owner</text>
+    <text x="18" y="66" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" font-size="14" fill="#bcb9ae">仅经 SSH 隧道 / 内网访问</text>
+    <rect x="16" y="84" width="210" height="36" rx="6" fill="#23221e" stroke="#34332e" stroke-width="1"/>
+    <text x="121" y="106.5" text-anchor="middle" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#eeede6">127.0.0.1:18080 · TOTP</text>
+
+    <!-- Member Card -->
+    <rect x="0" y="168" width="242" height="142" rx="12" fill="#1b1a17" stroke="#34332e" stroke-width="1.5"/>
+    <circle cx="22" cy="196" r="4.5" fill="#22c55e"/>
+    <text x="36" y="201" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#f7f6f1">成员 · Members</text>
+    <text x="18" y="234" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" font-size="14" fill="#bcb9ae">聚合 VLESS / Mihomo 订阅</text>
+    <rect x="16" y="252" width="210" height="36" rx="6" fill="#23221e" stroke="#34332e" stroke-width="1"/>
+    <text x="121" y="274.5" text-anchor="middle" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#eeede6">:18081 · 免登录查用量</text>
+  </g>
+
+  <!-- Connectors Col 1 -> Col 2 -->
+  <line x1="272" y1="139" x2="306" y2="139" stroke="#9c998f" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="272" y1="307" x2="306" y2="307" stroke="#9c998f" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Column 2: Raydeck Controller -->
+  <g transform="translate(314 68)">
+    <rect x="0" y="0" width="428" height="310" rx="14" fill="#1b1a17" stroke="#45433c" stroke-width="2"/>
+    <rect x="1" y="1" width="426" height="46" rx="13" fill="#22211d"/>
+    <rect x="1" y="34" width="426" height="13" fill="#22211d"/>
+    <line x1="1" y1="47" x2="427" y2="47" stroke="#34332e" stroke-width="1.5"/>
+
+    <!-- Mini Raydeck Brand Mark -->
+    <g transform="translate(14 11) scale(0.39)">
+      <rect x="2" y="2" width="60" height="60" rx="15" fill="#141311"/>
+      <rect x="3" y="3" width="58" height="58" rx="14" fill="none" stroke="#45433c" stroke-width="1.5"/>
+      <path d="M14 36 L27 15 H36 L23 36 Z" fill="#f06636"/>
+      <path d="M27 36 L40 15 H49 L36 36 Z" fill="#f7f6f1"/>
+      <path d="M40 36 L46 26.2 H50.5 L44.5 36 Z" fill="#f7f6f1" opacity="0.45"/>
+      <rect x="14" y="42" width="36" height="7" rx="2" fill="#f7f6f1"/>
+    </g>
+
+    <text x="46" y="30" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="16" font-weight="800" fill="#f7f6f1">raydeck-controller</text>
+    <text x="412" y="29" text-anchor="end" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#ff8c64">GO SINGLE BINARY</text>
+
+    <!-- Inner Modules Grid -->
+    <g transform="translate(16 64)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif">
+      <rect x="0" y="0" width="192" height="66" rx="8" fill="#23221e" stroke="#34332e" stroke-width="1.2"/>
+      <text x="14" y="27" font-size="15" font-weight="700" fill="#f7f6f1">内嵌 React 管理台</text>
+      <text x="14" y="49" font-size="12.5" fill="#9c998f">8 大视图 · 零外链依赖</text>
+
+      <rect x="204" y="0" width="192" height="66" rx="8" fill="#23221e" stroke="#34332e" stroke-width="1.2"/>
+      <text x="218" y="27" font-size="15" font-weight="700" fill="#f7f6f1">订阅与查量引擎</text>
+      <text x="218" y="49" font-size="12.5" fill="#9c998f">多席位聚合 · 自定义模板</text>
+
+      <rect x="0" y="80" width="192" height="66" rx="8" fill="#23221e" stroke="#34332e" stroke-width="1.2"/>
+      <text x="14" y="107" font-size="15" font-weight="700" fill="#f7f6f1">主控 SQLite 账本</text>
+      <text x="14" y="129" font-size="12.5" fill="#9c998f">UTC+8 周期 · 对账 · 留账</text>
+
+      <rect x="204" y="80" width="192" height="66" rx="8" fill="#23221e" stroke="#34332e" stroke-width="1.2"/>
+      <text x="218" y="107" font-size="15" font-weight="700" fill="#f7f6f1">CA 签发与调度</text>
+      <text x="218" y="129" font-size="12.5" fill="#9c998f">90d 自动续证 · 手动切线</text>
+
+      <!-- Bottom Ops Strip -->
+      <rect x="0" y="162" width="396" height="64" rx="8" fill="#322019" stroke="#8a4329" stroke-width="1.2"/>
+      <text x="14" y="188" font-size="14.5" font-weight="700" fill="#ff8c64">权限隔离运维链</text>
+      <text x="14" y="211" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#d4d0c5">GitHub Releases 自动更新 · raydeck-ops 热备恢复</text>
+    </g>
+  </g>
+
+  <!-- mTLS Connector Col 2 <-> Col 3 -->
+  <g>
+    <line x1="746" y1="223" x2="844" y2="223" stroke="#f06636" stroke-width="2.5" marker-start="url(#arrow-signal)" marker-end="url(#arrow-signal)"/>
+    <rect x="750" y="166" width="90" height="44" rx="6" fill="#1b1a17" stroke="#f06636" stroke-width="1.2"/>
+    <text x="795" y="185" text-anchor="middle" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#ff8c64">mTLS 1.4</text>
+    <text x="795" y="202" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#9c998f">主动建连</text>
+    <text x="795" y="248" text-anchor="middle" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#9c998f">50s 长轮询</text>
+    <text x="795" y="266" text-anchor="middle" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#9c998f">15m 增量报</text>
+  </g>
+
+  <!-- Column 3: Autonomous Edge Nodes -->
+  <g transform="translate(852 68)">
+    <!-- Back Stacked Node Card -->
+    <rect x="10" y="-8" width="308" height="310" rx="14" fill="#100f0d" stroke="#2d2c27" stroke-width="1.5"/>
+
+    <!-- Front Active Node Card -->
+    <rect x="0" y="0" width="314" height="310" rx="14" fill="#1b1a17" stroke="#45433c" stroke-width="2"/>
+    <rect x="1" y="1" width="312" height="46" rx="13" fill="#22211d"/>
+    <rect x="1" y="34" width="312" height="13" fill="#22211d"/>
+    <line x1="1" y1="47" x2="313" y2="47" stroke="#34332e" stroke-width="1.5"/>
+
+    <text x="16" y="30" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" font-size="17.5" font-weight="800" fill="#f7f6f1">线路节点 · Edge Node</text>
+    <circle cx="294" cy="24" r="5" fill="#22c55e"/>
+
+    <g transform="translate(16 64)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif">
+      <rect x="0" y="0" width="282" height="70" rx="8" fill="#23221e" stroke="#34332e" stroke-width="1.2"/>
+      <text x="14" y="27" font-size="15" font-weight="700" fill="#f7f6f1">raydeck-agent（Rust 全静态）</text>
+      <text x="14" y="50" font-size="13" fill="#9c998f">本机独立计量 · 到期/超额/IP 限流</text>
+
+      <rect x="0" y="84" width="282" height="64" rx="8" fill="#23221e" stroke="#34332e" stroke-width="1.2"/>
+      <text x="14" y="110" font-size="15" font-weight="700" fill="#f7f6f1">本地 SQLite 原始账本</text>
+      <text x="14" y="133" font-size="13" fill="#9c998f">主控离线自治 · 重连幂等补报</text>
+
+      <rect x="0" y="162" width="282" height="64" rx="8" fill="#141311" stroke="#45433c" stroke-width="1.2"/>
+      <text x="14" y="188" font-size="15" font-weight="700" fill="#f7f6f1">原版 Xray-core（隔离运行）</text>
+      <text x="14" y="211" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#bcb9ae">gRPC · 端口预检 · core-v1 升级</text>
+    </g>
+  </g>
+</svg>

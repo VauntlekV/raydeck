@@ -1,0 +1,20 @@
+{
+  "port": 19085,
+  "inbounds": [
+    {
+      "tag": "vision-in",
+      "exit": "direct",
+      "flow": "xtls-rprx-vision",
+      "postAuth": true,
+      "listen": "127.0.0.1:19090",
+      "backend": 19089
+    },
+    {
+      "tag": "xhttp-in",
+      "exit": "direct",
+      "postAuth": true,
+      "listen": "127.0.0.1:19091",
+      "backend": 19089
+    }
+  ]
+}

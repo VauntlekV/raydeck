@@ -1,0 +1,747 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="system">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>我的车位 · Raydeck</title>
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem("raydeck.portal.theme");
+    if (saved === "light" || saved === "dark" || saved === "system") {
+      document.documentElement.setAttribute("data-theme", saved);
+    }
+  } catch (e) {}
+})();
+</script>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f8f7f4, #0d0f12);
+  --surface: light-dark(#ffffff, #15181d);
+  --surface-soft: light-dark(#f2f0ec, #1d2128);
+  --surface-hover: light-dark(#eae7e1, #242933);
+  --ink: light-dark(#18191b, #f3f4f6);
+  --ink-2: light-dark(#4e5158, #b6bcc6);
+  --muted: light-dark(#767982, #878e9b);
+  --border: light-dark(rgba(24,25,27,0.09), rgba(255,255,255,0.09));
+  --border-strong: light-dark(rgba(24,25,27,0.16), rgba(255,255,255,0.16));
+  --accent: light-dark(#e85d1a, #ff8747);
+  --accent-deep: light-dark(#c94b10, #ff9d66);
+  --accent-soft: light-dark(rgba(232,93,26,0.10), rgba(255,135,71,0.15));
+  --accent-border: light-dark(rgba(232,93,26,0.28), rgba(255,135,71,0.34));
+  --good: light-dark(#157f54, #4ade9d);
+  --good-soft: light-dark(rgba(21,127,84,0.11), rgba(74,222,157,0.14));
+  --warn: light-dark(#b76a09, #fbbf24);
+  --warn-soft: light-dark(rgba(183,106,9,0.12), rgba(251,191,36,0.15));
+  --bad: light-dark(#cf3232, #f87171);
+  --bad-soft: light-dark(rgba(207,50,50,0.11), rgba(248,113,113,0.15));
+  --info: light-dark(#2c66d8, #6da2ff);
+  --info-soft: light-dark(rgba(44,102,216,0.10), rgba(109,162,255,0.14));
+  --shadow-sm: light-dark(0 1px 2px rgba(15,17,20,0.04), 0 1px 2px rgba(0,0,0,0.35));
+  --shadow-md: light-dark(0 10px 30px -12px rgba(15,17,20,0.10), 0 14px 36px -14px rgba(0,0,0,0.55));
+  --glow: light-dark(rgba(232,93,26,0.08), rgba(255,135,71,0.11));
+  --radius-xl: 20px;
+  --radius-lg: 14px;
+  --radius-md: 10px;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="system"] { color-scheme: light dark; }
+:root:has(#light:target) { color-scheme: light; }
+:root:has(#dark:target) { color-scheme: dark; }
+:root:has(#system:target) { color-scheme: light dark; }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  min-height: 100dvh;
+  background:
+    radial-gradient(640px 320px at 50% -60px, var(--glow), transparent 72%),
+    var(--bg);
+  color: var(--ink);
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  overflow-wrap: anywhere;
+}
+
+.wrap {
+  width: min(720px, 100%);
+  margin: 0 auto;
+  padding: 24px 18px 56px;
+  display: grid;
+  gap: 18px;
+}
+
+/* Header */
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 20px;
+  font-weight: 760;
+  letter-spacing: -0.03em;
+}
+.brandMark {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--accent), var(--accent-deep));
+  color: #fff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 6px 16px -6px var(--accent);
+}
+.brandSub {
+  display: block;
+  font-size: 11px;
+  font-weight: 540;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  margin-top: -2px;
+}
+
+.themeNav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+}
+.themeBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 540 12.5px/1.2 inherit;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+.themeBtn:hover { color: var(--ink); }
+.themeBtn[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 640;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Title bar */
+.topRow {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.topRow h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 760;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+.topSub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font: 560 13px/1.3 inherit;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.btn:hover {
+  background: var(--surface-soft);
+  border-color: var(--border-strong);
+}
+.btn:active { transform: translateY(1px); }
+.btn.primary {
+  background: linear-gradient(135deg, var(--accent), var(--accent-deep));
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 8px 20px -10px var(--accent);
+}
+.btn.primary:hover {
+  filter: brightness(1.06);
+  background: linear-gradient(135deg, var(--accent), var(--accent-deep));
+}
+.btn.soft {
+  background: var(--surface-soft);
+  border-color: var(--border);
+  color: var(--ink-2);
+  padding: 7px 11px;
+  font-size: 12.5px;
+}
+.btn.soft:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+.btn.copied {
+  background: var(--good-soft);
+  border-color: var(--good);
+  color: var(--good);
+}
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Cards */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  padding: 22px;
+  box-shadow: var(--shadow-md);
+  display: grid;
+  gap: 18px;
+  animation: rise 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.card:nth-of-type(2) { animation-delay: 0.05s; }
+.card:nth-of-type(3) { animation-delay: 0.1s; }
+.card:nth-of-type(4) { animation-delay: 0.15s; }
+@keyframes rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Unified subscription card */
+.subCard {
+  background: linear-gradient(155deg, var(--accent-soft), var(--surface) 58%);
+  border-color: var(--accent-border);
+}
+.subHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.subTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.subInputRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.urlInput {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font: 500 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.subActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.subHint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+/* Badges */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+.badge.good { background: var(--good-soft); color: var(--good); }
+.badge.warn { background: var(--warn-soft); color: var(--warn); }
+.badge.bad { background: var(--bad-soft); color: var(--bad); }
+.badge.accent { background: var(--accent-soft); color: var(--accent); }
+.badge.neutral { background: var(--surface-soft); color: var(--ink-2); }
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 24%, transparent);
+}
+
+/* Seat card internals */
+.seatHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.seatName {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 740;
+  letter-spacing: -0.02em;
+}
+.badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.balanceHero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.balanceText { display: grid; gap: 4px; min-width: 0; }
+.labelMuted { font-size: 12.5px; font-weight: 560; color: var(--muted); }
+.amount {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.amount strong {
+  font-size: 38px;
+  line-height: 1.1;
+  letter-spacing: -0.04em;
+  font-weight: 760;
+}
+.amount span { font-size: 15px; color: var(--muted); font-weight: 540; }
+
+/* Ring gauge */
+.ringBox {
+  position: relative;
+  width: 74px;
+  height: 74px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.ringBox svg { width: 74px; height: 74px; transform: rotate(-90deg); }
+.ringTrack { fill: none; stroke: var(--surface-soft); stroke-width: 7; }
+.ringFill {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 7;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ringFill.good { stroke: var(--good); }
+.ringFill.warn { stroke: var(--warn); }
+.ringFill.low { stroke: var(--bad); }
+.ringLabel {
+  position: absolute;
+  font-size: 13px;
+  font-weight: 720;
+  color: var(--ink);
+}
+
+/* Linear progress bar */
+.barWrap { display: grid; gap: 8px; }
+.barTrack {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-soft);
+  overflow: hidden;
+}
+.barFill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--good), #2ec987);
+  transition: width 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.barFill.warn { background: linear-gradient(90deg, var(--warn), #f59e0b); }
+.barFill.low { background: linear-gradient(90deg, var(--bad), var(--accent)); }
+.warnLine {
+  font-size: 12.5px;
+  font-weight: 580;
+  color: var(--bad);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Stats Grid */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.metric {
+  padding: 13px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 4px;
+}
+.metric dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--muted);
+}
+.metric dd {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 660;
+  color: var(--ink);
+}
+.carriedBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.seatFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.emptyCard {
+  text-align: center;
+  padding: 44px 20px;
+  color: var(--muted);
+}
+
+.pageFoot {
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+  padding-top: 4px;
+}
+
+@media (max-width: 540px) {
+  .wrap { padding: 16px 14px 44px; gap: 14px; }
+  .card { padding: 18px 16px; border-radius: 16px; }
+  .topRow h1 { font-size: 22px; }
+  .amount strong { font-size: 32px; }
+  .ringBox, .ringBox svg { width: 64px; height: 64px; }
+  .subInputRow { grid-template-columns: minmax(0, 1fr); }
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .metric { padding: 11px 12px; }
+  .metric dd { font-size: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card, .barFill, .ringFill { animation: none; transition: none; }
+}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header>
+    <div class="brand">
+      <div class="brandMark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 64 64" fill="none"><path d="M10 47 L30.8 11.4 C31.3 10.5 32.7 10.5 33.2 11.4 L54 47 L44.8 47 L32 24.8 L19.2 47 Z" fill="currentColor"/><path d="M21 53.5 L35.5 53.5" stroke="currentColor" stroke-width="5" stroke-linecap="round"/><circle cx="45.5" cy="53.5" r="4.6" fill="currentColor"/></svg>
+      </div>
+      <div>
+        Raydeck
+        <span class="brandSub">车位自助中心</span>
+      </div>
+    </div>
+
+    <nav class="themeNav" aria-label="外观主题">
+      <button type="button" class="themeBtn" data-set-theme="system" aria-pressed="true">跟随系统</button>
+      <button type="button" class="themeBtn" data-set-theme="light" aria-pressed="false">浅色</button>
+      <button type="button" class="themeBtn" data-set-theme="dark" aria-pressed="false">深色</button>
+    </nav>
+  </header>
+
+  <div class="topRow">
+    <div>
+      <h1>我的车位</h1>
+      <p class="topSub">实时查看剩余流量、周期重置时间{{if .Unified}}与一键导入订阅{{end}}</p>
+    </div>
+    <form method="get">
+      <button class="btn" type="submit">
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-17-2m-1 6a9 9 0 0 0 17 2"/></svg>
+        刷新用量
+      </button>
+    </form>
+  </div>
+
+  {{if .Unified}}
+  <section class="card subCard" aria-label="统一订阅与导入">
+    <div class="subHead">
+      <div class="subTitle">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        万能订阅链接
+      </div>
+      <span class="badge accent">订阅 · 查询二合一</span>
+    </div>
+
+    <div class="subInputRow">
+      <input id="unified-url" class="urlInput" aria-label="统一订阅地址" readonly value="{{.SubscriptionURL}}">
+      <button type="button" class="btn primary" data-copy="{{.SubscriptionURL}}" data-label="复制订阅">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+        <span>复制订阅</span>
+      </button>
+    </div>
+
+    <div class="subActions">
+      <a class="btn soft" id="clash-import" data-clash-url="{{.MihomoURL}}" href="clash://install-config?name=Raydeck">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+        一键导入 Clash / Mihomo
+      </a>
+      <button type="button" class="btn soft" data-copy="{{.MihomoURL}}" data-label="复制 Mihomo">
+        <span>复制 Mihomo</span>
+      </button>
+      <button type="button" class="btn soft" data-copy="{{.VlessURL}}" data-label="复制纯 VLESS">
+        <span>复制纯 VLESS</span>
+      </button>
+    </div>
+
+    <p class="subHint">
+      只需收藏上面这一条链接：在浏览器打开即可查看流量，粘贴到 Clash / Mihomo / FlClash / Shadowrocket / v2rayN 会自动识别格式并同步显示剩余流量与到期时间。链接仅供本人使用，请勿外泄。
+    </p>
+  </section>
+  {{end}}
+
+  {{range .Statements}}
+  <article class="card seatCard" data-rem="{{.Remaining}}" data-quota="{{.Quota}}" data-expires="{{.Expires}}" data-sampled="{{.Sampled}}">
+    <div class="seatHead">
+      <h2 class="seatName">{{.Group}}</h2>
+      <div class="badges">
+        <span class="badge neutral countdownBadge" hidden></span>
+        {{if .Reasons}}
+          {{range .Reasons}}<span class="badge {{if or (eq . "expired") (eq . "exhausted")}}bad{{else}}warn{{end}}">{{reason .}}</span>{{end}}
+        {{else}}
+          <span class="badge good"><span class="dot"></span>正常生效</span>
+        {{end}}
+      </div>
+    </div>
+
+    <div class="balanceHero">
+      <div class="balanceText">
+        <span class="labelMuted">当前周期剩余流量</span>
+        <div class="amount">
+          <strong>{{size .Remaining}}</strong>
+          <span>/ {{size .Quota}}</span>
+        </div>
+      </div>
+
+      <div class="ringBox" aria-hidden="true">
+        <svg viewBox="0 0 80 80">
+          <circle class="ringTrack" cx="40" cy="40" r="32"/>
+          <circle class="ringFill {{if low .Remaining .Quota}}low{{else}}good{{end}}" cx="40" cy="40" r="32" stroke-dasharray="201.06" stroke-dashoffset="0"/>
+        </svg>
+        <span class="ringLabel">—</span>
+      </div>
+    </div>
+
+    <div class="barWrap">
+      <div class="barTrack" role="progressbar" aria-label="剩余流量比例" aria-valuemin="0" aria-valuemax="{{.Quota}}" aria-valuenow="{{.Remaining}}">
+        <div class="barFill {{if low .Remaining .Quota}}low{{end}}" style="width:100%"></div>
+      </div>
+      {{if low .Remaining .Quota}}
+      <div class="warnLine">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+        剩余额度不超过 10%，请合理安排用量或联系车主加额
+      </div>
+      {{end}}
+    </div>
+
+    <dl class="metrics">
+      <div class="metric">
+        <dt><svg width="13" height="13" viewBox="0 0 24 24" stroke="var(--info)" fill="none" stroke-width="2.2" aria-hidden="true"><path d="M12 21V3m-7 7 7-7 7 7"/></svg>本期上传</dt>
+        <dd>{{size .Upload}}</dd>
+      </div>
+      <div class="metric">
+        <dt><svg width="13" height="13" viewBox="0 0 24 24" stroke="var(--accent)" fill="none" stroke-width="2.2" aria-hidden="true"><path d="M12 3v18m-7-7 7 7 7-7"/></svg>本期下载</dt>
+        <dd>{{size .Download}}</dd>
+      </div>
+      <div class="metric">
+        <dt><svg width="13" height="13" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>到期时间</dt>
+        <dd>{{date .Expires}}</dd>
+      </div>
+      <div class="metric">
+        <dt><svg width="13" height="13" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>下次重置</dt>
+        <dd>{{date .Reset}}</dd>
+      </div>
+    </dl>
+
+    {{if .Carried}}
+    <div class="carriedBar">
+      <span>上期跨期结转补扣</span>
+      <span>{{size .Carried}}</span>
+    </div>
+    {{end}}
+
+    <footer class="seatFoot">
+      <span>统计时间：{{date .Sampled}} <span class="relSample"></span></span>
+      <span>时区 UTC+8</span>
+    </footer>
+  </article>
+  {{else}}
+  <div class="card emptyCard">当前账号名下暂无车位记录</div>
+  {{end}}
+
+  <div class="pageFoot">Raydeck Private Control Plane · 页面不缓存且不加载任何外部资源</div>
+</main>
+
+<script>
+(function(){
+  var root = document.documentElement;
+  var buttons = document.querySelectorAll("[data-set-theme]");
+  function syncThemeUI(mode) {
+    root.setAttribute("data-theme", mode);
+    buttons.forEach(function(btn){
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-set-theme") === mode ? "true" : "false");
+    });
+  }
+  syncThemeUI(root.getAttribute("data-theme") || "system");
+  buttons.forEach(function(btn){
+    btn.addEventListener("click", function(){
+      var mode = btn.getAttribute("data-set-theme") || "system";
+      syncThemeUI(mode);
+      try { localStorage.setItem("raydeck.portal.theme", mode); } catch (e) {}
+    });
+  });
+
+  // Build Clash deep link safely
+  var clashLink = document.getElementById("clash-import");
+  if (clashLink) {
+    var target = clashLink.getAttribute("data-clash-url") || "";
+    if (target) {
+      clashLink.href = "clash://install-config?url=" + encodeURIComponent(target) + "&name=Raydeck";
+    }
+  }
+
+  // Click input to select
+  var urlInput = document.getElementById("unified-url");
+  if (urlInput) {
+    urlInput.addEventListener("click", function(){ urlInput.select(); });
+  }
+
+  // Copy buttons
+  document.querySelectorAll("[data-copy]").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      var text = btn.getAttribute("data-copy") || "";
+      var label = btn.getAttribute("data-label") || "复制";
+      var span = btn.querySelector("span") || btn;
+      function done() {
+        btn.classList.add("copied");
+        span.textContent = "已复制";
+        window.setTimeout(function(){
+          btn.classList.remove("copied");
+          span.textContent = label;
+        }, 2000);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function(){
+          if (urlInput) { urlInput.focus(); urlInput.select(); }
+        });
+      } else if (urlInput) {
+        urlInput.focus();
+        urlInput.select();
+        try { document.execCommand("copy"); done(); } catch (e) {}
+      }
+    });
+  });
+
+  // Animate quota rings, bars, expiry countdown, relative sample time
+  var now = Date.now();
+  var circum = 2 * Math.PI * 32;
+  document.querySelectorAll(".seatCard").forEach(function(card){
+    var rem = Number(card.getAttribute("data-rem") || "0");
+    var quota = Math.max(1, Number(card.getAttribute("data-quota") || "1"));
+    var expires = Number(card.getAttribute("data-expires") || "0");
+    var sampled = Number(card.getAttribute("data-sampled") || "0");
+
+    var ratio = Math.max(0, Math.min(1, rem / quota));
+    var pct = Math.round(ratio * 100);
+    var tone = pct <= 10 ? "low" : pct <= 25 ? "warn" : "good";
+
+    var ring = card.querySelector(".ringFill");
+    var ringLabel = card.querySelector(".ringLabel");
+    var bar = card.querySelector(".barFill");
+    if (ring) {
+      ring.classList.remove("good", "warn", "low");
+      ring.classList.add(tone);
+      ring.style.strokeDasharray = circum.toFixed(2);
+      ring.style.strokeDashoffset = (circum * (1 - ratio)).toFixed(2);
+    }
+    if (ringLabel) ringLabel.textContent = pct + "%";
+    if (bar) {
+      bar.classList.remove("warn", "low");
+      if (tone !== "good") bar.classList.add(tone);
+      bar.style.width = (ratio > 0 ? Math.max(2, ratio * 100) : 0) + "%";
+    }
+
+    var badge = card.querySelector(".countdownBadge");
+    if (badge && expires > 0) {
+      var days = Math.ceil((expires - now) / 86400000);
+      badge.hidden = false;
+      if (days <= 0) {
+        badge.className = "badge bad";
+        badge.textContent = "已过期";
+      } else if (days <= 7) {
+        badge.className = "badge warn";
+        badge.textContent = "剩余 " + days + " 天";
+      } else {
+        badge.className = "badge neutral";
+        badge.textContent = "剩余 " + days + " 天";
+      }
+    }
+
+    var rel = card.querySelector(".relSample");
+    if (rel && sampled > 0) {
+      var diff = Math.max(0, now - sampled);
+      if (diff < 60000) rel.textContent = "（刚刚）";
+      else if (diff < 3600000) rel.textContent = "（" + Math.round(diff / 60000) + " 分钟前）";
+      else if (diff < 86400000) rel.textContent = "（" + Math.round(diff / 3600000) + " 小时前）";
+      else rel.textContent = "（" + Math.round(diff / 86400000) + " 天前）";
+    }
+  });
+})();
+</script>
+</body>
+</html>

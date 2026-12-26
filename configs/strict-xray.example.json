@@ -1,0 +1,11 @@
+{
+  "port": 19085,
+  "inbounds": [
+    {
+      "tag": "demo-in",
+      "exit": "direct",
+      "listen": "127.0.0.1:19086",
+      "backend": 19089
+    }
+  ]
+}

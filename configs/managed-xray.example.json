@@ -1,0 +1,6 @@
+{
+  "port": 19085,
+  "inbounds": [
+    {"tag": "demo-in", "exit": "direct", "level": 0, "flow": ""}
+  ]
+}

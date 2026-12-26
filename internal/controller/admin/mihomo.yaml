@@ -1,0 +1,129 @@
+# 国内日常使用。局域网设备直连，代理端口仅供本机使用。
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: warning
+ipv6: false
+unified-delay: true
+tcp-concurrent: true
+find-process-mode: strict
+geodata-mode: true
+geodata-loader: memconservative
+profile:
+  store-selected: true
+  store-fake-ip: true
+
+# 由客户端决定是否启用 TUN，导入订阅不会主动接管系统路由。
+tun:
+  enable: false
+  stack: mixed
+  auto-route: true
+  auto-detect-interface: true
+  dns-hijack:
+    - any:53
+    - tcp://any:53
+  route-exclude-address:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 169.254.0.0/16
+    - fc00::/7
+    - fe80::/10
+
+sniffer:
+  enable: true
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+      override-destination: true
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
+  skip-domain:
+    - '+.lan'
+    - '+.local'
+    - '+.home.arpa'
+    - '+.localhost'
+    - '+.localdomain'
+
+dns:
+  enable: true
+  ipv6: false
+  use-hosts: true
+  use-system-hosts: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  # 路由器、打印机、投屏、校时和联网检测需要真实地址。
+  fake-ip-filter:
+    - '*'
+    - '+.lan'
+    - '+.local'
+    - '+.home.arpa'
+    - '+.localhost'
+    - '+.localdomain'
+    - '+.in-addr.arpa'
+    - '+.ip6.arpa'
+    - 'time.*.com'
+    - '+.ntp.org'
+    - '+.msftconnecttest.com'
+    - '+.msftncsi.com'
+    - captive.apple.com
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  # 节点域名独立解析，避免依赖尚未建立的代理连接。
+  proxy-server-nameserver: &domestic
+    - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
+  direct-nameserver: *domestic
+  direct-nameserver-follow-policy: true
+  nameserver-policy:
+    'geosite:cn': *domestic
+    '*,+.lan,+.local,+.home.arpa,+.localhost,+.localdomain,+.in-addr.arpa,+.ip6.arpa':
+      - system
+  nameserver:
+    - 'https://1.1.1.1/dns-query#线路选择'
+    - 'https://8.8.8.8/dns-query#线路选择'
+
+# 仅列出当前可用线路。无可用线路时阻止未匹配流量直连。
+proxy-groups:
+  - name: 线路选择
+    type: select
+    proxies:
+      - {{ALL_PROXIES}}
+      - REJECT
+
+rules:
+  # 本机、私网、运营商共享地址、链路本地地址及组播。
+  - DOMAIN-REGEX,^[^.]+$,DIRECT
+  - DOMAIN-SUFFIX,localhost,DIRECT
+  - DOMAIN-SUFFIX,localdomain,DIRECT
+  - DOMAIN-SUFFIX,local,DIRECT
+  - DOMAIN-SUFFIX,lan,DIRECT
+  - DOMAIN-SUFFIX,home.arpa,DIRECT
+  - DOMAIN-SUFFIX,in-addr.arpa,DIRECT
+  - DOMAIN-SUFFIX,ip6.arpa,DIRECT
+  - IP-CIDR,0.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,169.254.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,224.0.0.0/4,DIRECT,no-resolve
+  - IP-CIDR,255.255.255.255/32,DIRECT,no-resolve
+  - IP-CIDR6,::1/128,DIRECT,no-resolve
+  - IP-CIDR6,fc00::/7,DIRECT,no-resolve
+  - IP-CIDR6,fe80::/10,DIRECT,no-resolve
+  - IP-CIDR6,ff00::/8,DIRECT,no-resolve
+  # 联网检测和校时直连，国内域名优先匹配，再按 IP 归属分流。
+  - DOMAIN-SUFFIX,msftconnecttest.com,DIRECT
+  - DOMAIN-SUFFIX,msftncsi.com,DIRECT
+  - DOMAIN,captive.apple.com,DIRECT
+  - DST-PORT,123,DIRECT
+  - DOMAIN-SUFFIX,cn,DIRECT
+  - GEOSITE,cn,DIRECT
+  - GEOSITE,geolocation-!cn,线路选择
+  - GEOIP,CN,DIRECT
+  - MATCH,线路选择

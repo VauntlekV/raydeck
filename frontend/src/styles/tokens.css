@@ -1,0 +1,167 @@
+:root {
+  --font-sans: "Archivo", "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+
+  /* Braun / Teenage Engineering Hardware Geometry & Motion */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --ease-press: cubic-bezier(0.3, 0, 0.2, 1);
+  --ease-snap: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.18, 1.24, 0.32, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 120ms;
+  --dur-mid: 220ms;
+  --dur-slow: 340ms;
+
+  /* === Daylight Warm Matte Aluminum Palette (Cohesive, Zero Harsh Black Blobs) === */
+  --chassis: #e8e6df;
+  --plate: #f7f6f1;
+  --plate-hover: #fcfbf8;
+  --plate-alt: #f0eee7;
+  --recess: #dedcd3;
+  --input-bg: #fcfbf8;
+  --nav-hover-bg: rgba(255, 255, 255, 0.65);
+  --row-hover-bg: rgba(255, 255, 255, 0.68);
+  --backdrop: rgba(28, 27, 24, 0.36);
+
+  /* Hero / Focal Surface — Harmonized Warm Tinted Stone (replaces harsh black OLED slab) */
+  --hero-surface: #f2eee6;
+  --hero-surface-hover: #f7f3eb;
+  --hero-seam: #d5cfc3;
+  --meter-track: #e1ded4;
+  --meter-track-border: #cfccc0;
+
+  /* Code & Log Surface (Soft Slate, never stark black) */
+  --code-bg: #252629;
+  --code-border: #36383d;
+  --code-text: #f0efe9;
+
+  /* High-Contrast Ink */
+  --ink: #1b1a17;
+  --ink-2: #43423c;
+  --ink-3: #5c5b53;
+
+  /* Physical Seams & Keycap Bevels */
+  --seam: #ceccc2;
+  --seam-strong: #aba99e;
+  --bevel: #bab8ad;
+  --screw-bg: #d9d7ce;
+  --screw-slot: #8f8d82;
+
+  /* Active / Selected Control Key — Cohesive Signal Tint (replaces jarring black/white inverted blocks) */
+  --key-active-bg: #fceae3;
+  --key-active-hover: #f9ded3;
+  --key-active-fg: #b8370c;
+  --key-active-border: #e47d59;
+  --key-active-bevel: #d68e74;
+
+  /* Strict Color Budget: ONE Signal Orange + ONE Power Green + ONE Fault Red */
+  --signal: #dc4b1b;
+  --signal-hover: #c63e12;
+  --signal-bevel: #9b2e0b;
+  --signal-tint: #fcebe4;
+  --signal-fg: #ffffff;
+
+  --power: #15803d;
+  --power-led: #16a34a;
+  --power-glow: rgba(22, 163, 74, 0.24);
+
+  --fault: #c52222;
+  --fault-glow: rgba(197, 34, 34, 0.22);
+  --fault-tint: #fbeaea;
+  --danger-border: #dfa3a3;
+  --danger-bevel: #cf8b8b;
+
+  --warn-glow: rgba(220, 75, 27, 0.24);
+
+  /* Chart Palette — Harmonized Warm Stone + Signal Orange Active */
+  --chart-bar-down: #a6a397;
+  --chart-bar-down-active: #dc4b1b;
+  --chart-hover-bg: rgba(220, 75, 27, 0.08);
+  --chart-hover-border: rgba(220, 75, 27, 0.26);
+  --probe-normal: #7b796f;
+
+  /* Ping Matrix Cell Colors (Daylight Calibrated) */
+  --ping-fast: #22a055;
+  --ping-good: #96b018;
+  --ping-mid: #d98218;
+  --ping-slow: #d9461f;
+}
+
+/* === Midnight Warm Graphite Palette (Cohesive Dark Mode — Zero Black Holes, Zero Stark White Bars) === */
+html[data-theme="dark"]:not([data-theme-hold="light"]),
+html[data-theme-hold="dark"] {
+  --chassis: #17181b;
+  --plate: #202227;
+  --plate-hover: #272a30;
+  --plate-alt: #1b1d21;
+  --recess: #141518;
+  --input-bg: #181a1e;
+  --nav-hover-bg: rgba(255, 255, 255, 0.06);
+  --row-hover-bg: rgba(255, 255, 255, 0.035);
+  --backdrop: rgba(8, 9, 11, 0.65);
+
+  /* Hero / Focal Surface — Slightly Elevated Warm Charcoal with Subtle Signal Warmth */
+  --hero-surface: #25272d;
+  --hero-surface-hover: #2b2e35;
+  --hero-seam: #383c46;
+  --meter-track: #2c2f37;
+  --meter-track-border: #383c46;
+
+  /* Code & Log Surface */
+  --code-bg: #15171b;
+  --code-border: #2e323b;
+  --code-text: #edece6;
+
+  /* Warm Crisp Off-White Ink */
+  --ink: #eeede7;
+  --ink-2: #bcbab2;
+  --ink-3: #96948c;
+
+  /* Graphite Seams & Soft Physical Bevels */
+  --seam: #2f323b;
+  --seam-strong: #444956;
+  --bevel: #101114;
+  --screw-bg: #262930;
+  --screw-slot: #5b606e;
+
+  /* Active / Selected Control Key — Cohesive Signal Tint */
+  --key-active-bg: rgba(242, 102, 54, 0.16);
+  --key-active-hover: rgba(242, 102, 54, 0.24);
+  --key-active-fg: #ff8c64;
+  --key-active-border: rgba(242, 102, 54, 0.55);
+  --key-active-bevel: #101114;
+
+  /* Tuned Signal & Status LEDs */
+  --signal: #f06636;
+  --signal-hover: #ff7748;
+  --signal-bevel: #9e3613;
+  --signal-tint: rgba(240, 102, 54, 0.14);
+  --signal-fg: #ffffff;
+
+  --power: #34d399;
+  --power-led: #22c55e;
+  --power-glow: rgba(34, 197, 94, 0.3);
+
+  --fault: #f87171;
+  --fault-glow: rgba(248, 113, 113, 0.3);
+  --fault-tint: rgba(248, 113, 113, 0.12);
+  --danger-border: rgba(248, 113, 113, 0.42);
+  --danger-bevel: #101114;
+
+  --warn-glow: rgba(240, 102, 54, 0.3);
+
+  /* Chart Palette — Muted Warm Slate + Soft Signal Orange Active (No Black Hole, No Blinding White Bars) */
+  --chart-bar-down: #595e6b;
+  --chart-bar-down-active: #f06636;
+  --chart-hover-bg: rgba(240, 102, 54, 0.11);
+  --chart-hover-border: rgba(240, 102, 54, 0.32);
+  --probe-normal: #7b808e;
+
+  /* Ping Matrix Cell Colors (Dark Calibrated — matches reference clarity) */
+  --ping-fast: #29b866;
+  --ping-good: #b5cc2e;
+  --ping-mid: #df9620;
+  --ping-slow: #eb532a;
+}

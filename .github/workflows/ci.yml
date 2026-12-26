@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-tags: true
+
+      - name: Check for release tag
+        id: release_tag
+        if: github.event_name == 'push'
+        run: |
+          if git tag --points-at HEAD | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Stable release tag detected on HEAD; skipping duplicate CI because Release runs the full verification suite."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-go@v5
+        if: steps.release_tag.outputs.skip != 'true'
+        with:
+          go-version-file: go.mod
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.release_tag.outputs.skip != 'true'
+        with:
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.release_tag.outputs.skip != 'true'
+        with:
+          workspaces: agent
+
+      - uses: mlugg/setup-zig@v2
+        if: steps.release_tag.outputs.skip != 'true'
+        with:
+          version: 0.14.1
+
+      - name: Install musl compiler
+        if: steps.release_tag.outputs.skip != 'true'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - uses: actions/setup-node@v4
+        if: steps.release_tag.outputs.skip != 'true'
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build and test frontend
+        if: steps.release_tag.outputs.skip != 'true'
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+
+      - name: Test and vet Go
+        if: steps.release_tag.outputs.skip != 'true'
+        run: |
+          go test -race ./...
+          go vet ./...
+
+      - name: Check Rust Agent
+        if: steps.release_tag.outputs.skip != 'true'
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        working-directory: agent
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --target x86_64-unknown-linux-musl --all-targets -- -D warnings
+          cargo test --locked --target x86_64-unknown-linux-musl
+
+      - name: Build static Agents
+        if: steps.release_tag.outputs.skip != 'true'
+        run: sh deploy/build-distribution.sh
+
+      - name: Test updater
+        if: steps.release_tag.outputs.skip != 'true'
+        run: python3 -B -m unittest discover -s deploy

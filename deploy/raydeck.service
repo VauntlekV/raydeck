@@ -1,0 +1,23 @@
+[Unit]
+Description=Raydeck Controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=raydeck
+Group=raydeck
+WorkingDirectory=/var/lib/raydeck
+EnvironmentFile=-/etc/raydeck/env
+ExecStart=/opt/raydeck/raydeck-controller
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/raydeck
+
+[Install]
+WantedBy=multi-user.target

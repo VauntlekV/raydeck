@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Raydeck Logo Mark Monochrome">
+  <path d="M8 38 L24.5 11.5 H36 L19.5 38 Z" fill="currentColor"/>
+  <path d="M24.5 38 L41 11.5 H52.5 L36 38 Z" fill="currentColor"/>
+  <path d="M41 38 L48.6 25.6 H54.4 L46.8 38 Z" fill="currentColor" opacity="0.45"/>
+  <rect x="8" y="45.5" width="46" height="9" rx="2.5" fill="currentColor"/>
+</svg>

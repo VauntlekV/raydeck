@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="390" viewBox="0 0 1200 390" role="img" aria-labelledby="title desc">
+  <title id="title">Raydeck — Autonomous Multi-Node Xray Control Plane</title>
+  <desc id="desc">Light-theme hero banner for Raydeck showing its geometric brand mark, positioning statement, core specifications, and a tactile hardware console preview.</desc>
+
+  <!-- Outer Matte Anodized Chassis -->
+  <rect x="0" y="0" width="1200" height="390" rx="22" fill="#eeede6"/>
+  <rect x="1.5" y="1.5" width="1197" height="387" rx="20.5" fill="none" stroke="#ceccc2" stroke-width="3"/>
+
+  <!-- Inner Precision Plate -->
+  <rect x="20" y="18" width="1160" height="354" rx="14" fill="#f7f6f1" stroke="#ceccc2" stroke-width="1.5"/>
+
+  <!-- Corner Instrument Screws -->
+  <g stroke="#aba99e" stroke-width="1.2">
+    <circle cx="38" cy="36" r="5.5" fill="#d9d7ce"/><line x1="34.5" y1="38" x2="41.5" y2="34" stroke="#8f8d82" stroke-width="1.5"/>
+    <circle cx="1162" cy="36" r="5.5" fill="#d9d7ce"/><line x1="1158.5" y1="38" x2="1165.5" y2="34" stroke="#8f8d82" stroke-width="1.5"/>
+    <circle cx="38" cy="354" r="5.5" fill="#d9d7ce"/><line x1="34.5" y1="356" x2="41.5" y2="352" stroke="#8f8d82" stroke-width="1.5"/>
+    <circle cx="1162" cy="354" r="5.5" fill="#d9d7ce"/><line x1="1158.5" y1="356" x2="1165.5" y2="352" stroke="#8f8d82" stroke-width="1.5"/>
+  </g>
+
+  <!-- Left Identity Block -->
+  <g id="title-block" transform="translate(64 56)">
+    <!-- Eyebrow Status Plate -->
+    <rect x="0" y="0" width="336" height="32" rx="6" fill="#fceae3" stroke="#e47d59" stroke-width="1.2"/>
+    <circle cx="17" cy="16" r="4.5" fill="#15803d"/>
+    <text x="31" y="21.2" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#b8370c" letter-spacing="0.06em">XRAY CONTROL PLANE · PROTOCOL V1.4</text>
+
+    <!-- Raydeck Brand Mark + Wordmark -->
+    <g transform="translate(0 54)">
+      <g transform="scale(1.0625)">
+        <rect x="2" y="2" width="60" height="60" rx="15" fill="#1b1a17"/>
+        <rect x="3" y="3" width="58" height="58" rx="14" fill="none" stroke="#34332e" stroke-width="1.5"/>
+        <path d="M14 36 L27 15 H36 L23 36 Z" fill="#f06636"/>
+        <path d="M27 36 L40 15 H49 L36 36 Z" fill="#f7f6f1"/>
+        <path d="M40 36 L46 26.2 H50.5 L44.5 36 Z" fill="#f7f6f1" opacity="0.45"/>
+        <rect x="14" y="42" width="36" height="7" rx="2" fill="#f7f6f1"/>
+      </g>
+      <text x="86" y="54" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" font-size="56" font-weight="800" fill="#1b1a17" letter-spacing="-0.03em">Raydeck</text>
+    </g>
+
+    <!-- Positioning Statement -->
+    <text x="0" y="160" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" font-size="22" font-weight="700" fill="#1b1a17">轻盈自治的多节点 Xray 控流调度台</text>
+    <text x="0" y="191" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" font-size="16.5" fill="#5c5b53">单 Go 主控统一调度成员席位、订阅与分流，</text>
+    <text x="0" y="217" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" font-size="16.5" fill="#5c5b53">全静态 Rust 节点离线自治计量、限流与平滑容灾。</text>
+
+    <!-- Spec Plates -->
+    <g transform="translate(0 242)" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="13" font-weight="600">
+      <rect x="0" y="0" width="120" height="34" rx="6" fill="#eeede6" stroke="#ceccc2" stroke-width="1.2"/>
+      <text x="60" y="21.5" text-anchor="middle" fill="#1b1a17">Go + SQLite</text>
+
+      <rect x="130" y="0" width="176" height="34" rx="6" fill="#eeede6" stroke="#ceccc2" stroke-width="1.2"/>
+      <text x="218" y="21.5" text-anchor="middle" fill="#1b1a17">Rust Static Agent</text>
+
+      <rect x="316" y="0" width="132" height="34" rx="6" fill="#eeede6" stroke="#ceccc2" stroke-width="1.2"/>
+      <text x="382" y="21.5" text-anchor="middle" fill="#1b1a17">Vanilla Xray</text>
+
+      <rect x="458" y="0" width="108" height="34" rx="6" fill="#eeede6" stroke="#ceccc2" stroke-width="1.2"/>
+      <text x="512" y="21.5" text-anchor="middle" fill="#1b1a17">mTLS v1.4</text>
+    </g>
+  </g>
+
+  <!-- Right Project Proof: Tactile Hardware Console Preview -->
+  <g id="project-proof" transform="translate(684 52)">
+    <!-- Recessed Bezel -->
+    <rect x="0" y="0" width="452" height="286" rx="12" fill="#eeede6" stroke="#aba99e" stroke-width="1.5"/>
+
+    <!-- Mini Console Topbar -->
+    <rect x="1" y="1" width="450" height="42" rx="11" fill="#f7f6f1"/>
+    <rect x="1" y="31" width="450" height="12" fill="#f7f6f1"/>
+    <line x1="1" y1="43" x2="451" y2="43" stroke="#ceccc2" stroke-width="1.5"/>
+
+    <circle cx="22" cy="22" r="4.5" fill="#15803d"/>
+    <text x="36" y="27" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="14.5" font-weight="700" fill="#1b1a17" letter-spacing="0.06em">RAYDECK CONSOLE</text>
+    <rect x="356" y="10" width="80" height="24" rx="5" fill="#fceae3" stroke="#e47d59" stroke-width="1"/>
+    <text x="396" y="26.5" text-anchor="middle" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#b8370c">3 NODES</text>
+
+    <!-- Console Hero Meter Plate -->
+    <rect x="16" y="57" width="420" height="86" rx="8" fill="#f2eee6" stroke="#d5cfc3" stroke-width="1.2"/>
+    <text x="30" y="79" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#5c5b53" letter-spacing="0.04em">CYCLE USAGE · UTC+8</text>
+    <text x="422" y="79" text-anchor="end" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#15803d">ONLINE</text>
+    <text x="30" y="111" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="25" font-weight="700" fill="#1b1a17">412.6 GiB</text>
+    <text x="184" y="111" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="14.5" fill="#5c5b53">/ 1.20 TiB</text>
+    <text x="422" y="111" text-anchor="end" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace" font-size="13" font-weight="700" fill="#b8370c">34.4%</text>
+
+    <!-- 16-Cell Segmented LED Meter -->
+    <g transform="translate(30 123)">
+      <rect x="0" y="0" width="20" height="9" rx="2" fill="#dc4b1b"/>
+      <rect x="24.8" y="0" width="20" height="9" rx="2" fill="#dc4b1b"/>
+      <rect x="49.6" y="0" width="20" height="9" rx="2" fill="#dc4b1b"/>
+      <rect x="74.4" y="0" width="20" height="9" rx="2" fill="#dc4b1b"/>
+      <rect x="99.2" y="0" width="20" height="9" rx="2" fill="#dc4b1b"/>
+      <rect x="124" y="0" width="20" height="9" rx="2" fill="#dc4b1b"/>
+      <rect x="148.8" y="0" width="20" height="9" rx="2" fill="#dedcd3" stroke="#ceccc2" stroke-width="0.8"/>
+      <rect x="173.6" y="0" width="20" height="9" rx="2" fill="#dedcd3" stroke="#ceccc2" stroke-width="0.8"/>
+      <rect x="198.4" y="0" width="20" height="9" rx="2" fill="#dedcd3" stroke="#ceccc2" stroke-width="0.8"/>
+      <rect x="223.2" y="0" width="20" height="9" rx="2" fill="#dedcd3" stroke="#ceccc2" stroke-width="0.8"/>
+      <rect x="248" y="0" width="20" height="9" rx="2" fill="#dedcd3" stroke="#ceccc2" stroke-width="0.8"/>
+      <rect x="272.8" y="0" width="20" height="9" rx="2" fill="#dedcd3" stroke="#ceccc2" stroke-width="0.8"/>
+      <rect x="297.6" y="0" width="20" height="9" rx="2" fill="#dedcd3" stroke="#ceccc2" stroke-width="0.8"/>
+      <rect x="322.4" y="0" width="20" height="9" rx="2" fill="#dedcd3" stroke="#ceccc2" stroke-width="0.8"/>
+      <rect x="347.2" y="0" width="20" height="9" rx="2" fill="#dedcd3" stroke="#ceccc2" stroke-width="0.8"/>
+      <rect x="372" y="0" width="20" height="9" rx="2" fill="#dedcd3" stroke="#ceccc2" stroke-width="0.8"/>
+    </g>
+
+    <!-- Node Channel Strips -->
+    <g transform="translate(16 155)" font-family="'JetBrains Mono', 'SFMono-Regular', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace">
+      <!-- Channel 01 -->
+      <rect x="0" y="0" width="420" height="36" rx="6" fill="#f7f6f1" stroke="#ceccc2" stroke-width="1"/>
+      <circle cx="17" cy="18" r="4" fill="#15803d"/>
+      <text x="31" y="22.5" font-size="13.5" font-weight="700" fill="#1b1a17">edge-hk-01</text>
+      <text x="148" y="22.5" font-size="12.5" fill="#5c5b53">VLESS · REALITY</text>
+      <text x="406" y="22.5" text-anchor="end" font-size="12.5" font-weight="700" fill="#15803d">mTLS OK</text>
+
+      <!-- Channel 02 -->
+      <rect x="0" y="44" width="420" height="36" rx="6" fill="#f7f6f1" stroke="#ceccc2" stroke-width="1"/>
+      <circle cx="17" cy="62" r="4" fill="#15803d"/>
+      <text x="31" y="66.5" font-size="13.5" font-weight="700" fill="#1b1a17">edge-jp-02</text>
+      <text x="148" y="66.5" font-size="12.5" fill="#5c5b53">STANDBY · READY</text>
+      <text x="406" y="66.5" text-anchor="end" font-size="12.5" font-weight="700" fill="#15803d">mTLS OK</text>
+
+      <!-- Telemetry Footer Bar -->
+      <rect x="0" y="88" width="420" height="29" rx="6" fill="#dedcd3" stroke="#ceccc2" stroke-width="1"/>
+      <text x="14" y="107" font-size="12.5" font-weight="600" fill="#43423c">15m delta sync · 2s IP block · offline autonomous</text>
+    </g>
+  </g>
+</svg>
