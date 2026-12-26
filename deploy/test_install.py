@@ -1,5 +1,11 @@
 """Exercise the standalone installer without touching host services or networking."""
+import contextlib
+import fcntl
 import gzip
+import io
+import os
+import sqlite3
+import sys
 import hashlib
 import json
 from pathlib import Path
@@ -34,6 +40,7 @@ class InstallTest(unittest.TestCase):
         binary = "raydeck-controller-linux-amd64.gz"
         files = {name: b"unit" for name in ns["UNITS"]}
         files["update.py"] = b"python"
+        files["install-controller.sh"] = b"installer"
         files[binary] = gzip.compress(b"controller")
         digest = lambda blob: hashlib.sha256(blob).hexdigest()
         files["release.json"] = json.dumps(dict(version="v1.0.0", publishedAt=123,
@@ -51,6 +58,11 @@ class InstallTest(unittest.TestCase):
             version, changes = ns["download"]("latest")
             self.assertEqual(version, "v1.0.0")
             self.assertEqual(changes[ns["BIN"]][0], b"controller")
+            self.assertEqual(changes[ns["APP"] / "install-controller.sh"], (b"installer", 0o755))
+            files["install-controller.sh"] = b"modified"
+            with self.assertRaisesRegex(SystemExit, "SHA-256 .*install-controller.sh"):
+                ns["download"]("latest")
+            files["install-controller.sh"] = b"installer"
             files["update.py"] = b"modified"
             with self.assertRaises(SystemExit):
                 ns["download"]("latest")
@@ -83,6 +95,8 @@ class InstallTest(unittest.TestCase):
             env = Path(tmp) / "env"
             db.write_bytes(b"old data")
             env.write_bytes(b"old config")
+            installer = Path(tmp) / "install-controller.sh"
+            installer.write_bytes(b"old installer")
             ns["SYSTEM"] = Path(tmp)
             for unit in ns["SERVICES"]:
                 (Path(tmp) / unit).touch()
@@ -99,15 +113,238 @@ class InstallTest(unittest.TestCase):
             ns["run"] = run
 
             def fail(version):
+                self.assertEqual(installer.read_bytes(), b"new installer")
                 db.write_bytes(b"migrated")
                 raise RuntimeError("not healthy")
 
             with patch.object(ns["runpy"], "run_path", return_value={"health": fail}), \
                     patch("sys.stderr", Mock()), patch("subprocess.call"):
                 with self.assertRaises(RuntimeError):
-                    ns["apply"]({env: (b"new", 0o600)}, "v1.0.0", None)
+                    ns["apply"]({env: (b"new", 0o600), installer: (b"new installer", 0o755)}, "v1.0.0", None)
             stop = ("systemctl", "stop", *ns["SERVICES"])
             self.assertIn((stop, b"migrated", b"new"), commands)
             self.assertEqual(commands[-1], (("systemctl", "start", "raydeck-update.socket"), b"old data", b"old config"))
             self.assertEqual(db.read_bytes(), b"old data")
             self.assertEqual(env.read_bytes(), b"old config")
+            self.assertEqual(installer.read_bytes(), b"old installer")
+
+    def test_no_bootstrap_for_management(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("apt-get", "id", "python3"):
+                path = Path(tmp) / name
+                path.write_text("#!/bin/sh\n" + {"id": "echo 0", "apt-get": "exit 99", "python3": "exit 0"}[name])
+                path.chmod(0o755)
+            for cmd in ("status --json", "configure", "show-setup-token", "reset-setup-token",
+                        "--print-caddy", "--print-nginx", "uninstall"):
+                subprocess.check_call(["/bin/sh", SCRIPT, *cmd.split()], env={"PATH": tmp})
+            self.assertEqual(subprocess.call(["/bin/sh", SCRIPT, "install"], env={"PATH": tmp}), 99)
+
+
+class ManagementTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        script = SCRIPT.read_text().split("<<'PY'\n", 1)[1].split("\ntry:\n    main()", 1)[0]
+        self.ns = ns = {}
+        exec(compile(script.replace("/var/lib/raydeck/local", str(root / "data/local")), str(SCRIPT), "exec"), ns)
+        ns.update(APP=root / "app", SYSTEM=root / "system", ENV=root / "etc/env",
+                  BIN=root / "app/raydeck-controller", MARKER=root / "app/installed")
+        self.env = ns["ENV"]
+        for path in (ns["APP"], ns["SYSTEM"], self.env.parent, ns["DATA"]):
+            path.mkdir(parents=True)
+        ns["BIN"].touch()
+        ns["MARKER"].write_text("linux-amd64 v1.0.0 digest 123")
+        self.env.write_text("RAYDECK_ADMIN_LISTEN=127.0.0.1:22001\nRAYDECK_PUBLIC_LISTEN=[::1]:22002\n"
+                            "RAYDECK_AGENT_MODE=local\nRAYDECK_AGENT_LISTEN=[::1]:18443\n"
+                            "RAYDECK_DEFAULT_PUBLIC_ORIGIN=https://default.example\nRAYDECK_SECRET=hidden\n")
+        self.db = ns["DATA"] / "controller.db"
+        self.token = ns["DATA"] / "setup.token"
+        self.sql("CREATE TABLE console_owner(id INTEGER PRIMARY KEY)")
+        self.sql("CREATE TABLE public_settings(id INTEGER PRIMARY KEY, public_origin TEXT, updated_at INTEGER)")
+
+        def run(*args):
+            if args[0] == "runuser":
+                self.assertEqual(args[1:4], ("-u", "raydeck", "--"))
+                return subprocess.check_output(args[4:], stderr=subprocess.PIPE)
+            if args[0] == "cp":
+                return subprocess.check_output(args)
+
+        self.lock = self.enterContext((root / "update.lock").open("a"))
+        ns.update(run=Mock(side_effect=run), service_state=Mock(return_value=True),
+                  occupied_ports=Mock(return_value=set()), open=Mock(return_value=self.lock), pwd=Mock(),
+                  runpy=Mock(run_path=Mock(return_value={"health": Mock()})))
+
+    def sql(self, query):
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
+            return db.execute(query).fetchone()
+
+    def cli(self, *args, tty=False):
+        out = io.StringIO()
+        out.isatty = lambda: tty
+        with patch.object(sys, "argv", ["installer", *args]), patch("os.geteuid", return_value=0), \
+                patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True), contextlib.redirect_stdout(out):
+            self.ns["main"]()
+        return out.getvalue().strip()
+
+    def status(self):
+        return json.loads(self.cli("status", "--json"))
+
+    def configure(self, *args):
+        self.assertEqual(self.cli("configure", "--quiet", "--non-interactive", *args), "")
+
+    def test_quiet_install(self):
+        installer = self.ns["APP"] / "install-controller.sh"
+        self.ns["download"] = Mock(return_value=("v1.0.0", {installer: (b"installed", 0o755)}))
+        self.assertEqual(self.cli("install", "--quiet", "--non-interactive"), "")
+        self.assertEqual(installer.read_bytes(), b"installed")
+        self.assertEqual(installer.stat().st_mode & 0o777, 0o755)
+
+    def test_unlock_rollback(self):
+        self.sql("INSERT INTO public_settings VALUES(1,'https://old.example',0)")
+        self.configure("--lock-public-origin", "--public-origin", "https://locked.example")
+        before = self.env.read_bytes()
+        self.ns["runpy"].run_path.return_value["health"].side_effect = RuntimeError("not healthy")
+        with contextlib.redirect_stderr(io.StringIO()) as errors, patch("subprocess.call"):
+            with self.assertRaisesRegex(RuntimeError, "not healthy"):
+                self.configure("--unlock-public-origin")
+        self.assertIn("正在恢复", errors.getvalue())
+        self.assertEqual(self.env.read_bytes(), before)
+        self.assertEqual(self.ns["database"](), "https://old.example")
+
+    def test_origins(self):
+        self.assertEqual(self.status()["publicOrigin"], "https://default.example")
+        self.configure("--admin-port", "22100")
+        self.assertFalse(self.status()["publicOriginLocked"])
+        self.assertEqual(self.status()["publicOrigin"], "https://default.example")
+        self.configure("--public-origin", "https://db.example")
+        self.assertEqual(self.ns["database"](), "https://db.example")
+        self.configure("--lock-public-origin")
+        self.assertTrue(self.status()["publicOriginLocked"])
+        self.configure("--public-origin", "https://locked.example")
+        self.configure("--admin-port", "22111")
+        status = self.status()
+        self.assertEqual(status["publicOrigin"], "https://locked.example")
+        self.assertTrue(status["publicOriginLocked"])
+        self.assertEqual(self.ns["database"](), "https://db.example")
+        with self.assertRaisesRegex(SystemExit, "unlock-public-origin"):
+            self.configure("--public-origin", "")
+        with self.assertRaisesRegex(SystemExit, "不能同时"):
+            self.configure("--lock-public-origin", "--unlock-public-origin")
+        self.configure("--unlock-public-origin")
+        self.assertEqual(self.ns["database"](), "https://locked.example")
+        self.assertNotIn("RAYDECK_PUBLIC_ORIGIN=", self.env.read_text())
+        self.assertIn("RAYDECK_DEFAULT_PUBLIC_ORIGIN=https://locked.example", self.env.read_text())
+        self.configure("--public-origin", "")
+        self.assertEqual(self.ns["database"](), "")
+        self.assertNotIn("DEFAULT_PUBLIC_ORIGIN", self.env.read_text())
+
+    def test_unlock_without_row(self):
+        for value in ("https://new.example", ""):
+            self.configure("--lock-public-origin", "--public-origin", "https://locked.example")
+            self.sql("DELETE FROM public_settings")
+            self.configure("--unlock-public-origin", "--public-origin", value)
+            self.assertEqual(self.ns["database"](), value)
+            self.assertFalse(self.status()["publicOriginLocked"])
+        self.sql("DROP TABLE public_settings")
+        self.configure("--public-origin", "https://legacy.example")
+        self.assertIsNone(self.sql("SELECT 1 FROM sqlite_master WHERE name='public_settings'"))
+
+    def test_status(self):
+        self.sql("INSERT INTO public_settings VALUES(1,'',0)")
+        self.token.write_text("A" * 32)
+        self.token.chmod(0o600)
+        before = {p: p.stat().st_mtime_ns for p in (self.db, self.env, self.token)}
+        self.assertEqual(self.status(), dict(version="v1.0.0", active=True, updateSocketActive=True,
+            adminListen="127.0.0.1:22001", publicListen="[::1]:22002", publicOrigin="", publicOriginLocked=False,
+            agentMode="local", agentListen="[::1]:18443", agentOrigin="", monitorOrigin="", setupState="pending"))
+        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in before})
+        self.ns["open"].assert_not_called()
+        self.assertTrue(all(c.args[0] == "runuser" for c in self.ns["run"].call_args_list))
+        self.assertIn("版本 v1.0.0", self.cli("status"))
+        with self.assertRaisesRegex(SystemExit, "仅用于"):
+            self.cli("configure", "--json")
+        os.utime(self.token, (1, 1))
+        self.assertEqual(self.status()["setupState"], "expired")
+        with self.assertRaisesRegex(SystemExit, "过期"):
+            self.cli("show-setup-token", tty=True)
+        self.token.unlink()
+        self.assertEqual(self.status()["setupState"], "missing")
+        self.sql("INSERT INTO console_owner VALUES(1)")
+        self.assertEqual(self.status()["setupState"], "initialized")
+        self.db.unlink()
+        self.assertEqual(self.status()["setupState"], "unknown")
+        self.assertFalse(self.db.exists())
+
+    def test_tokens(self):
+        for command in ("show-setup-token", "reset-setup-token"):
+            with self.assertRaisesRegex(SystemExit, "交互终端"):
+                self.cli(command)
+        self.token.write_text("A" * 32)
+        self.token.chmod(0o600)
+        self.assertEqual(self.cli("show-setup-token", tty=True), "A" * 32)
+        def reset(cmd, cwd, stdout):
+            self.assertEqual(cmd, ["runuser", "-u", "raydeck", "--", self.ns["BIN"], "--reset-setup-token"])
+            self.assertEqual(cwd, self.db.parent.parent)
+            self.assertEqual(stdout, subprocess.DEVNULL)
+            if self.sql("SELECT 1 FROM console_owner"):
+                return Mock(returncode=1)
+            self.token.write_text("B" * 32)
+            return Mock(returncode=0)
+        self.ns["subprocess"] = Mock(run=reset, DEVNULL=subprocess.DEVNULL)
+        self.assertEqual(self.cli("reset-setup-token", tty=True), "B" * 32)
+        self.token.chmod(0o644)
+        with self.assertRaisesRegex(SystemExit, "无效"):
+            self.cli("show-setup-token", tty=True)
+        self.token.chmod(0o600)
+        self.token.write_text("bad")
+        with self.assertRaisesRegex(SystemExit, "无效"):
+            self.cli("show-setup-token", tty=True)
+        self.token.rename(self.token.with_suffix(".old"))
+        self.token.symlink_to("setup.old")
+        self.assertEqual(self.status()["setupState"], "missing")
+        self.sql("INSERT INTO console_owner VALUES(1)")
+        with self.assertRaisesRegex(SystemExit, "已初始化"):
+            self.cli("show-setup-token", tty=True)
+        with self.assertRaisesRegex(SystemExit, "1"):
+            self.cli("reset-setup-token", tty=True)
+
+    def test_listeners(self):
+        for flag in ("--print-nginx", "--print-caddy"):
+            self.assertIn("[::1]:22002", self.cli(flag))
+        for name, mode in (("ADMIN", "disabled"), ("PUBLIC", "disabled"), ("AGENT", "local"), ("AGENT", "websocket")):
+            with self.assertRaisesRegex(SystemExit, "回环"):
+                self.ns["listen_addresses"]({"RAYDECK_" + name + "_LISTEN": "0.0.0.0:1234",
+                                             "RAYDECK_AGENT_MODE": mode}, mode, {name: 1234})
+        self.ns["occupied_ports"].return_value = {22001, 22002, 23000}
+        with self.assertRaisesRegex(SystemExit, "占用 23000"):
+            self.configure("--admin-port", "23000")
+        self.assertFalse(any(c.args[0] == "systemctl" for c in self.ns["run"].call_args_list))
+        self.configure("--admin-port", "22001")
+        self.configure("--public-port", "22001", "--admin-port", "22002")
+        self.assertEqual(self.status()["publicListen"], "[::1]:22001")
+        self.assertEqual(self.status()["agentMode"], "local")
+        self.configure("--agent-origin", "https://sub.example/agent")
+        self.assertEqual(self.status()["agentMode"], "websocket")
+
+    def test_ca_and_lock(self):
+        self.sql("CREATE TABLE agent_enrollment(id INTEGER)")
+        self.sql("INSERT INTO agent_enrollment VALUES(1)")
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.configure()
+        self.assertIn(b"agent-ca", error.exception.stderr)
+        self.ns["open"].return_value = self.enterContext(open(self.lock.name, "a"))
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        self.assertEqual(self.status()["agentMode"], "local")
+        for command in ("configure", "reset-setup-token"):
+            with self.assertRaisesRegex(SystemExit, "正在进行"):
+                self.cli(command, tty=True)
+
+    def test_uninstall(self):
+        installer = self.ns["APP"] / "install-controller.sh"
+        installer.touch()
+        self.cli("uninstall")
+        self.assertFalse(installer.exists())
+        self.assertTrue(self.db.exists() and self.env.exists())
+        self.cli("uninstall", "--purge")
+        self.assertFalse(any(p.exists() for p in (self.db, self.env, self.ns["APP"])))

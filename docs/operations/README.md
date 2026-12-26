@@ -37,7 +37,9 @@ raydeck-ops stage controller.db node-d snapshots/d.db
 
 ## 部署边界
 
-用 root 按[主控一键安装步骤](publication.md#主控首次部署与更新)下载并执行 `sh install-controller.sh`。管理和订阅端口默认随机，运行 `sh install-controller.sh status` 查询。经 SSH 隧道使用 `/var/lib/raydeck/local/setup.token` 完成首次绑定，24 小时过期。订阅域名可以在面板修改，配置反代时使用 `--print-caddy` 或 `--print-nginx`，禁用缓存及访问日志，移除 Cookie 和 Authorization。
+用 root 按[主控一键安装步骤](publication.md#主控首次部署与更新)下载并执行 `sh install-controller.sh`。管理和订阅端口默认随机且仅限回环。安装后用 `/opt/raydeck/install-controller.sh status` 查询，自动化用 `status --json` 只读获取脱敏状态。安装或配置可加 `--non-interactive --quiet` 关闭提问和成功引导。
+
+在可信终端用本机安装器的 `show-setup-token` 查看首次令牌，经 SSH 隧道完成绑定。令牌 24 小时过期，未绑定时用 `reset-setup-token` 重签，禁止记录或转发令牌。已锁定的订阅地址用 `configure --unlock-public-origin` 保留当前地址并恢复面板编辑。订阅域名可以在面板修改，配置反代时使用 `--print-caddy` 或 `--print-nginx`，禁用缓存及访问日志，移除 Cookie 和 Authorization。
 
 - **主控节点**：管理端口（开发默认 `127.0.0.1:18080`） 仅限本机或 SSH 隧道访问，严禁暴露到公网或普通反代；公开服务（开发默认 `127.0.0.1:18081`） 仅承载统一订阅、Mihomo 模板渲染与免登录自助查询（及可选的 `/agent` mTLS 转发入口）。反向代理与应用日志均不得记录完整请求路径、订阅令牌或凭据。
 - **线路机**：独立运行[全静态 Rust Agent](../../agent/README.md) 与专用原版 Xray 实例，Xray gRPC 管理接口仅监听回环；版本变更前核对协议兼容性并分批灰度验证。

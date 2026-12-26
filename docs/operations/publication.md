@@ -75,15 +75,21 @@ curl -qfsSL --proto '=https' --proto-redir '=https' https://github.com/VauntlekV
 sh install-controller.sh install --non-interactive --admin-port random --public-port 25918 \
   --public-origin https://sub.example.com --agent-origin https://sub.example.com/agent \
   --agent-port 25444 --monitor-origin http://127.0.0.1:9000
-sh install-controller.sh status
-sh install-controller.sh configure --non-interactive --admin-port 25311
-sh install-controller.sh --print-caddy
-sh install-controller.sh --print-nginx
+rd=/opt/raydeck/install-controller.sh
+"$rd" configure --non-interactive --quiet --admin-port 25311
+"$rd" status --json
+"$rd" --print-caddy
+"$rd" --print-nginx
 ```
 
+安装器按固定标签校验并留存到 `/opt/raydeck/install-controller.sh`（0755），健康检查失败时随程序回滚，普通卸载删除脚本、保留配置和数据。第二行 `# RAYDECK_INSTALLER_VERSION=vX.Y.Z` 标识安装器版本，源码占位符 `@TAG@` 与 `latest` 均不代表固定版本。面板更新主控不会同步更新此脚本。
+
+- 自动化调用 `install` 或 `configure` 时组合使用 `--non-interactive --quiet`。前者关闭提问，后者省略成功引导，错误和回滚提示仍会输出。只有安装时缺少 Python 3 或 curl 才尝试用 apt 补齐依赖。
+- `status` 保留文本输出。`status --json` 只读查询，不抢更新锁，不输出令牌或用户链接。返回主控版本 `version`、服务状态 `active` 和 `updateSocketActive`、监听地址 `adminListen`、`publicListen`、`agentListen`、入口 `publicOrigin`、`agentOrigin`、`monitorOrigin`、锁定标志 `publicOriginLocked`、接入模式 `agentMode` 和绑定状态 `setupState`。绑定状态为待绑定 `pending`、过期 `expired`、已绑定 `initialized`、令牌缺失或无效 `missing`、无法确认 `unknown`。数据库不可用时不可据此推断未绑定。
+- 管理只允许 `127.0.0.1`。订阅及 `local`、`websocket` 的 Agent 只允许 `127.0.0.1` 或 `[::1]`，反代跟随实际订阅监听。`direct` 支持通配或指定地址。历史配置越界时须先修正。显式端口在停服前检查占用，允许复用或互换已配置的端口。
 - 可用 `--version vX.Y.Z` 固定版本。参数优先于同名 `RAYDECK_*` 环境变量，再沿用已有配置，最后采用首次默认值。例如 `RAYDECK_ADMIN_PORT`、`RAYDECK_PUBLIC_ORIGIN`、`RAYDECK_LOCK_PUBLIC_ORIGIN=1` 和 `RAYDECK_NON_INTERACTIVE=1`。交互时回车沿用，地址输入 `-` 清空。只通过脚本调整端口，重启生效后同步更新 SSH 隧道和反代。
-- 按输出执行 SSH 命令，将 VPS 地址替换为实际主机。首次在可信终端读取 `/var/lib/raydeck/local/setup.token`（0600），通过隧道设置账号、密码和 TOTP。随机令牌 24 小时有效，绑定后删除。过期重启会重签，未绑定时也可在 `/var/lib/raydeck` 运行 `runuser -u raydeck -- /opt/raydeck/raydeck-controller --reset-setup-token`。已绑定账号拒绝重签。不要将输出转入日志。
-- 首次提供的订阅地址写入 `RAYDECK_DEFAULT_PUBLIC_ORIGIN`，仅在数据库尚无记录时导入。面板修改需当前密码与已启用的动态码，清空后重启仍为空。`--lock-public-origin` 或已有非空 `/etc/raydeck/env` 中的 `RAYDECK_PUBLIC_ORIGIN` 强制覆盖并锁定地址。解除锁定需移除该覆盖后重启。修改订阅域名后同步调整 DNS、证书和反代，Agent 地址与证书独立维护。
+- 按输出建立 SSH 隧道。在可信终端执行 `"$rd" show-setup-token` 查看首次令牌，设置账号、密码和 TOTP。令牌文件 `/var/lib/raydeck/local/setup.token` 必须是 0600 普通文件，24 小时有效，绑定后删除。未绑定时可用 `"$rd" reset-setup-token` 重签，旧令牌立即失效。两条命令均拒绝管道和重定向，禁止记录终端输出。重签与更新互斥。
+- 首次提供的订阅地址写入 `RAYDECK_DEFAULT_PUBLIC_ORIGIN`，仅在数据库尚无记录时导入。面板修改需当前密码与已启用的动态码，清空后重启仍为空。`--lock-public-origin` 或已有非空 `/etc/raydeck/env` 中的 `RAYDECK_PUBLIC_ORIGIN` 强制覆盖并锁定地址。锁定时改地址仍保持锁定。用 `"$rd" configure --non-interactive --unlock-public-origin` 将当前地址写回数据库并恢复面板编辑，也可同时用 `--public-origin` 指定新地址或传 `""` 清空。锁定与解锁参数互斥，锁定时清空必须同时解锁。仅改端口保留原地址和锁定状态。修改订阅域名后同步调整 DNS、证书和反代，Agent 地址与证书独立维护。
 - 代理只放行 `/sub/`、`/mihomo/`、`/lookup/` 和可选精确路径 `/agent`。关闭访问日志、缓存，清除 Cookie 和 Authorization，用连接来源覆盖 X-Real-IP。Nginx 片段需补证书。管理接口始终走 SSH。WebSocket 转发至订阅监听端口，内层 mTLS 端口只绑定回环。
 - 服务从 `/etc/raydeck/env` 读取配置。手工运行时 `RAYDECK_ADMIN_LISTEN` 和 `RAYDECK_PUBLIC_LISTEN` 默认分别为 `127.0.0.1:18080`、`127.0.0.1:18081`。`RAYDECK_AGENT_MODE` 可取 `disabled`、`local`、`direct`、`websocket`，省略时按 Agent 地址、开发证书、禁用的次序推导。三种启用模式的 `RAYDECK_AGENT_LISTEN` 默认依次为 `127.0.0.1:18443`、`:18444`、`127.0.0.1:18444`。
 - 安装与更新共用 `/run/raydeck-update.lock`。安装器按固定标签校验 SHA-256，替换后经 `RAYDECK_HEALTH_SOCKET=/run/raydeck/health.sock` 请求 `GET /healthz` 核对 ready 和 revision。失败恢复原文件与数据。更新器仅回滚到无套接字的旧版时回退检查回环管理端口。

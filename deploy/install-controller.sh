@@ -1,7 +1,21 @@
 #!/bin/sh
+# RAYDECK_INSTALLER_VERSION=@TAG@
 set -eu
 umask 077
-if ! command -v python3 >/dev/null || ! command -v curl >/dev/null; then
+install_deps=yes
+value=no
+for arg do
+  if [ "$value" = yes ]; then
+    value=no
+    continue
+  fi
+  case "$arg" in
+    --version|--admin-port|--public-port|--public-origin|--agent-origin|--agent-port|--monitor-origin) value=yes ;;
+    install|--non-interactive|--quiet|--lock-public-origin|--unlock-public-origin|--*=*) ;;
+    *) install_deps=no ;;
+  esac
+done
+if [ "$install_deps" = yes ] && { ! command -v python3 >/dev/null || ! command -v curl >/dev/null; }; then
   if [ "$(id -u)" = 0 ] && command -v apt-get >/dev/null; then
     apt-get update
     apt-get install -y python3 curl ca-certificates
@@ -85,7 +99,7 @@ def download(version):
         sums[name] = digest
     binary = f"raydeck-controller-{arch}.gz"
     files = {}
-    for name in ("release.json", "update.py", *UNITS, binary):
+    for name in ("release.json", "update.py", "install-controller.sh", *UNITS, binary):
         blob = get(prefix + name, 32 << 20 if name == binary else 1 << 20)
         if hashlib.sha256(blob).hexdigest() != sums.get(name):
             sys.exit("SHA-256 校验失败 " + name)
@@ -99,23 +113,29 @@ def download(version):
     marker = f"{arch} {version} {sums[binary]} {stamp}\n".encode()
     changes = {BIN: (gzip.decompress(files[binary]), 0o755), MARKER: (marker, 0o644),
                APP / "update.py": (files["update.py"], 0o644)}
+    changes[APP / "install-controller.sh"] = (files["install-controller.sh"], 0o755)
     for name in UNITS:
         changes[SYSTEM / name] = files[name], 0o644
     return version, changes
 
 
-def random_port(used):
-    low, high = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
-    blocked = set(range(low, high + 1)) | used
-    for part in Path("/proc/sys/net/ipv4/ip_local_reserved_ports").read_text().strip().split(","):
-        if part:
-            a, _, b = part.partition("-")
-            blocked.update(range(int(a), int(b or a) + 1))
+def occupied_ports():
+    ports = set()
     for name in ("tcp", "tcp6", "udp", "udp6"):
         path = Path("/proc/net") / name
         if path.exists():
             for line in path.read_text().splitlines()[1:]:
-                blocked.add(int(line.split()[1].split(":")[1], 16))
+                ports.add(int(line.split()[1].split(":")[1], 16))
+    return ports
+
+
+def random_port(used):
+    low, high = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
+    blocked = set(range(low, high + 1)) | used | occupied_ports()
+    for part in Path("/proc/sys/net/ipv4/ip_local_reserved_ports").read_text().strip().split(","):
+        if part:
+            a, _, b = part.partition("-")
+            blocked.update(range(int(a), int(b or a) + 1))
     pool = list(set(range(20000, 30000)) - blocked)
     if not pool:
         sys.exit("20000–29999 无可用端口")
@@ -145,7 +165,7 @@ def origin(value, kind):
     return value.rstrip("/")
 
 
-def proxy(caddy, public, agent, port):
+def proxy(caddy, public, agent, upstream):
     sites = {}
     if public:
         sites[public] = ["/sub/*", "/mihomo/*", "/lookup/*"]
@@ -162,7 +182,7 @@ def proxy(caddy, public, agent, port):
     @allowed path {' '.join(paths)}
     handle @allowed {{
         header Cache-Control "no-store"
-        reverse_proxy 127.0.0.1:{port} {{
+        reverse_proxy {upstream} {{
             header_up -Cookie
             header_up -Authorization
             header_up X-Real-IP {{remote_host}}
@@ -184,7 +204,7 @@ def proxy(caddy, public, agent, port):
             for path in paths:
                 match = "= /agent" if path == "/agent" else "^~ " + path[:-1]
                 print(f"""    location {match} {{
-        proxy_pass http://127.0.0.1:{port};
+        proxy_pass http://{upstream};
         proxy_http_version 1.1;
         proxy_cache off;
         add_header Cache-Control "no-store" always;
@@ -205,35 +225,84 @@ def local(script, *args):
                "import os,sqlite3,sys,time;os.chdir('/var/lib/raydeck/local')\n" + script, *args).decode().strip()
 
 
-def database():
+def database(check_ca=True):
     if not (DATA / "controller.db").exists():
         return None
     return json.loads(local("""
 import json
 db = sqlite3.connect('file:controller.db?mode=ro', uri=True)
 tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-if 'agent_enrollment' in tables and db.execute('SELECT 1 FROM agent_enrollment LIMIT 1').fetchone():
+if sys.argv[1] == 'True' and 'agent_enrollment' in tables and db.execute('SELECT 1 FROM agent_enrollment LIMIT 1').fetchone():
     if not os.path.isfile('agent-ca') or not os.stat('agent-ca').st_size:
         sys.exit('已有 Agent 接入记录，必须先从备份恢复 local/agent-ca')
 row = db.execute('SELECT public_origin FROM public_settings WHERE id=1').fetchone() if 'public_settings' in tables else None
 print(json.dumps(row[0] if row else None))
-"""))
+""", str(check_ca)))
 
 
-def agent_mode(origin):
+def setup(reveal=False):
+    if not (DATA / "controller.db").is_file():
+        return "unknown"
+    try:
+        return local("""
+import stat
+def inspect():
+    with sqlite3.connect('file:controller.db?mode=ro', uri=True) as db:
+        if db.execute('SELECT 1 FROM console_owner LIMIT 1').fetchone():
+            return 'initialized'
+    try:
+        fd = os.open('setup.token', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+            return 'missing'
+        if time.time() - info.st_mtime >= 86400:
+            return 'expired'
+        import re
+        data = os.read(fd, 128)
+        if len(data) == 128 or not re.fullmatch(b'[A-Z2-7]{26,64}', data.strip()):
+            return 'missing'
+        return data.strip().decode() if sys.argv[1] == 'show' else 'pending'
+    except OSError:
+        return 'missing'
+try:
+    print(inspect())
+except sqlite3.Error:
+    print('unknown')
+""", "show" if reveal else "status")
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def show_token():
+    token = setup(True)
+    if not re.fullmatch("[A-Z2-7]{26,64}", token):
+        sys.exit({"initialized": "管理员已初始化", "expired": "首次令牌已过期",
+                  "missing": "首次令牌缺失或无效"}.get(token, "无法确认管理员状态"))
+    print(token)
+
+
+def agent_mode(origin, legacy=False):
     if not origin:
+        if legacy and (DATA / "pki/controller.crt").is_file():
+            return "local"
         return "disabled"
     return "websocket" if origin.endswith("/agent") else "direct"
 
 
 def listen_addresses(env, mode, ports):
-    old_mode = env.get("RAYDECK_AGENT_MODE") or agent_mode(env.get("RAYDECK_AGENT_ORIGIN"))
+    old_mode = env.get("RAYDECK_AGENT_MODE") or agent_mode(env.get("RAYDECK_AGENT_ORIGIN"), legacy=True)
     addresses = {}
     for name, port in ports.items():
         key = f"RAYDECK_{name}_LISTEN"
         host, sep, _ = env.get(key, "").rpartition(":")
+        if env.get(key) and not sep:
+            sys.exit(key + " 监听地址无效")
         if not sep or (name == "AGENT" and old_mode != mode):
             host = "" if name == "AGENT" and mode == "direct" else "127.0.0.1"
+        if name != "AGENT" or mode in ("websocket", "local"):
+            allowed = ("127.0.0.1",) if name == "ADMIN" else ("127.0.0.1", "[::1]")
+            if host not in allowed:
+                sys.exit(key + " 仅允许回环地址 " + " 或 ".join(allowed))
         addresses[key] = f"{host}:{port}"
     return addresses
 
@@ -258,9 +327,12 @@ def apply(changes, version, edit_origin):
             saved = True
             if edit_origin is not None:
                 local("""
-db = sqlite3.connect('controller.db')
+db = sqlite3.connect('file:controller.db?mode=rw', uri=True)
 with db:
-    db.execute('UPDATE public_settings SET public_origin=?,updated_at=? WHERE id=1', (sys.argv[1],int(time.time()*1000)))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='public_settings'").fetchone():
+        db.execute('INSERT INTO public_settings(id,public_origin,updated_at) VALUES(1,?,?) '
+                   'ON CONFLICT(id) DO UPDATE SET public_origin=excluded.public_origin,updated_at=excluded.updated_at',
+                   (sys.argv[1], int(time.time()*1000)))
 """, edit_origin)
             for path, (content, mode) in changes.items():
                 atomic(path, content, mode)
@@ -295,23 +367,32 @@ with db:
             raise
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("command", nargs="?", default="install", choices=("install", "configure", "status", "uninstall"))
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("command", nargs="?", default="install", choices=(
+        "install", "configure", "status", "uninstall", "show-setup-token", "reset-setup-token"))
     for name in ("version", "admin-port", "public-port", "public-origin", "agent-origin", "agent-port", "monitor-origin"):
         parser.add_argument("--" + name, default=os.getenv("RAYDECK_" + name.upper().replace("-", "_")))
     for name in ("non-interactive", "lock-public-origin"):
         parser.add_argument("--" + name, action="store_true", default=os.getenv("RAYDECK_" + name.upper().replace("-", "_")) == "1")
-    parser.add_argument("--purge", action="store_true")
+    for name in ("purge", "unlock-public-origin", "json", "quiet"):
+        parser.add_argument("--" + name, action="store_true")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--print-caddy", action="store_true")
     group.add_argument("--print-nginx", action="store_true")
     args = parser.parse_args()
     preview = args.print_caddy or args.print_nginx
+    if args.lock_public_origin and args.unlock_public_origin:
+        sys.exit("--lock-public-origin 与 --unlock-public-origin 不能同时使用")
+    if args.json and (args.command != "status" or preview):
+        sys.exit("--json 仅用于 status")
+    token_command = args.command in ("show-setup-token", "reset-setup-token")
+    if token_command and (preview or not sys.stdout.isatty()):
+        sys.exit("首次令牌仅允许在交互终端操作")
     if args.purge and args.command != "uninstall":
         sys.exit("--purge 仅用于卸载")
-    if not preview:
-        if os.geteuid():
-            sys.exit("请用 root 执行")
+    if not preview and os.geteuid():
+        sys.exit("请用 root 执行")
+    if not preview and args.command not in ("status", "show-setup-token"):
         lock = open("/run/raydeck-update.lock", "a")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -323,7 +404,7 @@ def main():
                     run("systemctl", "disable", "--now", unit)
             for name in UNITS:
                 (SYSTEM / name).unlink(missing_ok=True)
-            for path in (BIN, MARKER, APP / "update.py", APP / "SHA256SUMS"):
+            for path in (BIN, MARKER, APP / "update.py", APP / "install-controller.sh", APP / "SHA256SUMS"):
                 path.unlink(missing_ok=True)
             run("systemctl", "daemon-reload")
             if args.purge:
@@ -332,15 +413,23 @@ def main():
                         shutil.rmtree(path)
             print("已卸载并清理数据" if args.purge else "已卸载，保留数据和配置")
             return
-        if args.command == "configure" and not (MARKER.exists() and BIN.exists()):
-            sys.exit("请先使用 install 安装主控")
+    if (token_command or args.command == "configure") and not (MARKER.is_file() and BIN.is_file()):
+        sys.exit("请先使用 install 安装主控")
+    if token_command:
+        if args.command == "reset-setup-token":
+            result = subprocess.run(["runuser", "-u", "raydeck", "--", BIN, "--reset-setup-token"],
+                                    cwd=DATA.parent, stdout=subprocess.DEVNULL)
+            if result.returncode:
+                sys.exit(result.returncode)
+        show_token()
+        return
     lines = ENV.read_text().splitlines() if ENV.exists() else []
     env = {}
     for line in lines:
         key, sep, value = line.partition("=")
         if sep and key.strip().startswith("RAYDECK_"):
             env[key.strip()] = value.strip().strip("\"'")
-    if args.command == "status" and not preview:
+    if args.command == "status" and not preview and not args.json:
         for unit in SERVICES:
             print(unit, "运行中" if service_state("is-active", unit) else "未运行")
         if MARKER.exists():
@@ -350,11 +439,36 @@ def main():
                 print(key, env["RAYDECK_" + key])
         return
 
-    current = database()
+    try:
+        current = database(check_ca=not args.json)
+    except (OSError, subprocess.CalledProcessError):
+        if not args.json:
+            raise
+        current = None
     locked = bool(env.get("RAYDECK_PUBLIC_ORIGIN"))
     public = env.get("RAYDECK_PUBLIC_ORIGIN") or (current if current is not None else env.get("RAYDECK_DEFAULT_PUBLIC_ORIGIN", ""))
     agent = env.get("RAYDECK_AGENT_ORIGIN", "")
     monitor = env.get("RAYDECK_MONITOR_ORIGIN", "")
+    if args.json:
+        for name in ("ADMIN", "PUBLIC", "AGENT"):
+            address = env.get(f"RAYDECK_{name}_LISTEN")
+            if address and not re.fullmatch(r"[A-Za-z0-9.:%_\[\]-]*:[0-9]{1,5}", address):
+                sys.exit(name + " 监听地址无效")
+        mode = env.get("RAYDECK_AGENT_MODE") or agent_mode(agent, legacy=True)
+        if mode not in ("disabled", "local", "direct", "websocket"):
+            sys.exit("RAYDECK_AGENT_MODE 无效")
+        agent_default = {"direct": ":18444", "local": "127.0.0.1:18443", "websocket": "127.0.0.1:18444"}
+        print(json.dumps(dict(
+            version=MARKER.read_text().split()[1] if MARKER.exists() else "",
+            active=service_state("is-active", SERVICES[0]),
+            updateSocketActive=service_state("is-active", SERVICES[1]),
+            adminListen=env.get("RAYDECK_ADMIN_LISTEN", "127.0.0.1:18080"),
+            publicListen=env.get("RAYDECK_PUBLIC_LISTEN", "127.0.0.1:18081"),
+            publicOrigin=origin(public, "public"), publicOriginLocked=locked,
+            agentMode=mode, agentListen=env.get("RAYDECK_AGENT_LISTEN", agent_default.get(mode, "")),
+            agentOrigin=origin(agent, "agent"), monitorOrigin=origin(monitor, "monitor"),
+            setupState=setup())))
+        return
     tty = None
     if not preview and not args.non_interactive and sys.stdout.isatty():
         try:
@@ -372,13 +486,15 @@ def main():
                 return "" if answer == "-" else answer
         return default
 
+    previous_public = public
     public = origin(option(args.public_origin, "订阅 HTTPS 地址，- 清空", public), "public")
     agent = origin(option(args.agent_origin, "Agent HTTPS 地址，- 禁用", agent), "agent")
     monitor = origin(option(args.monitor_origin, "探针地址，- 清空", monitor), "monitor")
     mode = agent_mode(agent)
     if args.agent_origin is None and agent == env.get("RAYDECK_AGENT_ORIGIN", ""):
-        mode = env.get("RAYDECK_AGENT_MODE") or mode
+        mode = env.get("RAYDECK_AGENT_MODE") or agent_mode(agent, legacy=True)
     ports = {}
+    specified = set()
     legacy = (DATA / "controller.db").exists()
     for name, supplied, default in (("ADMIN", args.admin_port, "18080" if legacy else "random"),
                                     ("PUBLIC", args.public_port, "18081" if legacy or preview else "random"),
@@ -388,6 +504,8 @@ def main():
         if value != "random" and (not re.fullmatch("[0-9]{1,5}", value) or not 1 <= int(value) <= 65535):
             sys.exit("端口无效 " + name)
         ports[name] = None if value == "random" else int(value)
+        if ports[name] and (supplied is not None or value != old):
+            specified.add(ports[name])
     used = [v for v in ports.values() if v is not None]
     if len(set(used)) != len(used):
         sys.exit("管理、订阅和 Agent 端口不能重复")
@@ -395,21 +513,27 @@ def main():
         if value is None:
             ports[key] = random_port(set(used))
             used.append(ports[key])
-    if preview:
-        proxy(args.print_caddy, public, agent, ports["PUBLIC"])
-        return
     new = listen_addresses(env, mode, ports)
-    new.update(RAYDECK_AGENT_MODE=mode, RAYDECK_AGENT_ORIGIN=agent, RAYDECK_MONITOR_ORIGIN=monitor,
-               RAYDECK_PUBLIC_ORIGIN="", RAYDECK_DEFAULT_PUBLIC_ORIGIN="")
+    if preview:
+        proxy(args.print_caddy, public, agent, new["RAYDECK_PUBLIC_LISTEN"])
+        return
+    if specified:
+        own = {int(addr.rpartition(":")[2]) for name in ports
+               if (addr := env.get(f"RAYDECK_{name}_LISTEN"))}
+        conflict = (specified - own) & occupied_ports()
+        if conflict:
+            sys.exit(f"端口已被占用 {min(conflict)}")
+    new.update(RAYDECK_AGENT_MODE=mode, RAYDECK_AGENT_ORIGIN=agent, RAYDECK_MONITOR_ORIGIN=monitor)
     edit_origin = None
-    if args.lock_public_origin or locked:
-        if not public:
-            sys.exit("锁定的订阅地址不能为空")
-        new["RAYDECK_PUBLIC_ORIGIN"] = public
-    else:
-        new["RAYDECK_DEFAULT_PUBLIC_ORIGIN"] = public
-        if current is not None and current != public:
-            edit_origin = public
+    if args.lock_public_origin or args.unlock_public_origin or args.public_origin is not None or public != previous_public:
+        if args.lock_public_origin or (locked and not args.unlock_public_origin):
+            if not public:
+                sys.exit("锁定的订阅地址不能为空，请先使用 --unlock-public-origin 解锁")
+            new.update(RAYDECK_PUBLIC_ORIGIN=public, RAYDECK_DEFAULT_PUBLIC_ORIGIN="")
+        else:
+            new.update(RAYDECK_PUBLIC_ORIGIN="", RAYDECK_DEFAULT_PUBLIC_ORIGIN=public)
+            if legacy:
+                edit_origin = public
     keep = [line for line in lines if line.partition("=")[0].strip() not in new]
     content = "\n".join(keep + [f"{k}={v}" for k, v in new.items() if v]) + "\n"
     if args.command == "install":
@@ -428,6 +552,8 @@ def main():
             sys.exit("拒绝软链接目录 " + str(path))
         run("install", "-d", "-o", owner, "-g", group, "-m", perm, path)
     apply(changes, version, edit_origin)
+    if args.quiet:
+        return
     print("Raydeck", version)
     print("管理 http://" + new["RAYDECK_ADMIN_LISTEN"])
     print("订阅", new["RAYDECK_PUBLIC_LISTEN"])
@@ -435,7 +561,7 @@ def main():
     if (DATA / "setup.token").is_file():
         print("首次令牌", DATA / "setup.token", "（24 小时有效）")
         if tty:
-            token = local("print(open('setup.token').read(128).strip())")
+            token = setup(True)
             if re.fullmatch("[A-Z2-7]{26,64}", token):
                 print(token)
     print("反代模板  sh install-controller.sh --print-caddy 或 --print-nginx")
