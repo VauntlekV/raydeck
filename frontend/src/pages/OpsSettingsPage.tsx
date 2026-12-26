@@ -71,6 +71,7 @@ import {
 import { Drawer, Modal } from "../components/Overlays";
 import { NavStrip } from "../components/Motion";
 import { BackupPanel } from "../components/BackupPanel";
+import { formatXrayVersion, isXrayOutdated } from "../xrayVersion";
 
 const CORE_ACTION_LABELS: Record<string, string> = {
   inspect: "状态检查",
@@ -572,10 +573,8 @@ export function OpsSettingsPage({
               <div className="plate-grid-3">
                 {coreNodes.map((n, idx) => {
                   const st = n.status;
-                  const xrayVer = st?.xrayVersion || "未知";
-                  const outdated =
-                    Boolean(latestXrayTag && st?.xrayVersion) &&
-                    st?.xrayVersion !== latestXrayTag;
+                  const xrayVer = formatXrayVersion(st?.xrayVersion);
+                  const outdated = isXrayOutdated(st?.xrayVersion, latestXrayTag);
                   const health = coreHealthView(n);
                   const isBusy = busyNode === n.nodeId;
                   return (
@@ -615,7 +614,7 @@ export function OpsSettingsPage({
                         <span
                           className={`spec-tag mono${outdated ? " spec-tag-signal" : ""}`}
                         >
-                          {xrayVer} {outdated ? "可升级" : ""}
+                          {outdated ? `${xrayVer} 可升级` : xrayVer}
                         </span>
                       </div>
 
