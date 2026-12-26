@@ -128,6 +128,9 @@ export function App() {
   const pageRef = useRef<NavPageId>("overview");
 
   const [page, setPage] = useState<NavPageId>("overview");
+  const [opsInitialTab, setOpsInitialTab] = useState<
+    "xray" | "admin" | "audit" | "system"
+  >("xray");
   const [navDir, setNavDir] = useState<1 | -1>(1);
   const [memberInitialFilter, setMemberInitialFilter] = useState<string>("all");
   const [selectedMemberId, setSelectedMemberId] = useState<string>("");
@@ -1581,9 +1584,14 @@ export function App() {
               nodes={nodes}
               links={links}
               outbounds={outbounds}
+              publicOrigin={system?.publicOrigin || ""}
               initialFilter={memberInitialFilter}
               selectedMemberId={selectedMemberId}
               onSelectMember={setSelectedMemberId}
+              onOpenPublicOriginSettings={() => {
+                setOpsInitialTab("system");
+                navigateTo("ops");
+              }}
               onAddMember={handleAddMember}
               onRenameMember={handleRenameMember}
               onDeleteMemberItem={handleDeleteMemberItem}
@@ -1700,6 +1708,10 @@ export function App() {
               seats={seats}
               links={links}
               publicOrigin={system?.publicOrigin || ""}
+              onOpenPublicOriginSettings={() => {
+                setOpsInitialTab("system");
+                navigateTo("ops");
+              }}
               onRefresh={refreshAll}
               onToast={toast}
             />
@@ -1710,6 +1722,7 @@ export function App() {
               owner={owner}
               system={system}
               updateState={updateState}
+              initialTab={opsInitialTab}
               onOpenUpdateModal={() => setUpdateModalOpen(true)}
               onOwnerChanged={async () => {
                 const next = await loadOwnerInfo().catch(() => null);

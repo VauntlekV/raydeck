@@ -35,7 +35,11 @@ func TestExtraRoutes(t *testing.T) {
 		}
 	}
 	now := time.UnixMilli(1766500000000)
-	s := Service{DB: db, Now: func() time.Time { return now }, Revision: "test", PublicOrigin: "https://example.org"}
+	origin, err := LoadOrigin(db, "https://example.org", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Service{DB: db, Now: func() time.Time { return now }, Revision: "test", Origin: origin}
 	h := s.Handler()
 	call := func(method, path, body string, status int) string {
 		t.Helper()
@@ -52,7 +56,7 @@ func TestExtraRoutes(t *testing.T) {
 			t.Fatalf("got %s want %s", got, want)
 		}
 	}
-	equalJSON(call("GET", "/system", "", 200), `{"agentAutoUpdate":true,"revision":"test","ownerUsername":"","publicOrigin":"https://example.org","monitorConfigured":false,"enrollmentEnabled":false,"serverTime":1766500000000}`)
+	equalJSON(call("GET", "/system", "", 200), `{"agentAutoUpdate":true,"revision":"test","ownerUsername":"","publicOrigin":"https://example.org","publicOriginSource":"env","publicOriginEditable":false,"adminListen":"","publicListen":"","agentMode":"","agentOrigin":"","agentListen":"","monitorConfigured":false,"enrollmentEnabled":false,"serverTime":1766500000000}`)
 	equalJSON(call("GET", "/links", "", 200), `[]`)
 	exec(`INSERT INTO console_owner VALUES(1,'owner',zeroblob(16),zeroblob(32),zeroblob(20),1);
  INSERT INTO members VALUES('m','A'),('a','B'),('z','A');
@@ -67,7 +71,7 @@ func TestExtraRoutes(t *testing.T) {
 	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal(w.Code, w.Header())
 	}
-	equalJSON(w.Body.String(), `{"agentAutoUpdate":true,"revision":"test","ownerUsername":"owner","publicOrigin":"https://example.org","monitorConfigured":true,"enrollmentEnabled":true,"serverTime":1766500000000}`)
+	equalJSON(w.Body.String(), `{"agentAutoUpdate":true,"revision":"test","ownerUsername":"owner","publicOrigin":"https://example.org","publicOriginSource":"env","publicOriginEditable":false,"adminListen":"","publicListen":"","agentMode":"","agentOrigin":"","agentListen":"","monitorConfigured":true,"enrollmentEnabled":true,"serverTime":1766500000000}`)
 	equalJSON(call("GET", "/links", "", 200), `[{"memberId":"m","initialized":true,"fetched":123,"publicOrigin":"https://example.org"},{"memberId":"z","initialized":false,"fetched":0,"publicOrigin":"https://example.org"},{"memberId":"a","initialized":true,"fetched":0,"publicOrigin":"https://example.org"}]`)
 	seat, err := s.Open(t.Context(), Opening{MemberID: "m", GroupID: "g", Quota: 100, Expires: now.AddDate(0, 3, 0).UnixMilli()})
 	if err != nil {

@@ -12,7 +12,7 @@ import (
 
 func TestConsoleRoutes(t *testing.T) {
 	pages := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
-	handler := consoleHandler(pages, nodes.Service{}, admin.Service{}.Handler(), "synthetic", newUpdateChecker(t.TempDir()+"/missing.sock"))
+	handler := consoleHandler(pages, nodes.Service{}, admin.Service{}.Handler(), "synthetic", "test", newUpdateChecker(t.TempDir()+"/missing.sock"))
 	for _, tc := range []struct {
 		method, url string
 		status      int
@@ -53,9 +53,9 @@ func TestTokenRotation(t *testing.T) {
 }
 
 func TestPublicOrigin(t *testing.T) {
-	for raw, want := range map[string]string{"": "http://127.0.0.1:18081", "https://demo.invalid/": "https://demo.invalid", "https://demo.invalid:8443": "https://demo.invalid:8443", "http://demo.invalid": "", "https://demo.invalid/x": "", "https://test@demo.invalid": "", "https://demo.invalid?x": "", "https://demo.invalid#x": ""} {
-		got, err := publicOrigin(raw)
-		if got != want || (err != nil) != (want == "") {
+	for raw, want := range map[string]string{"": "", "https://demo.invalid/": "https://demo.invalid", "https://demo.invalid:8443": "https://demo.invalid:8443", "http://demo.invalid": "", "https://demo.invalid/x": "", "https://test@demo.invalid": "", "https://demo.invalid?x": "", "https://demo.invalid#x": ""} {
+		got, err := admin.ParseOrigin(raw)
+		if got != want || (err != nil) != (raw != "" && want == "") {
 			t.Errorf("origin %q", raw)
 		}
 	}

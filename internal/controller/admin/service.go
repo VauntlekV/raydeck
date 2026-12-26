@@ -13,9 +13,10 @@ import (
 )
 
 type Service struct {
-	Revision      string
-	Invite        func(context.Context, string) (string, error)
-	PublicOrigin  string
+	Revision string
+	Invite   func(context.Context, string) (string, error)
+	Runtime
+	Origin        *OriginSettings
 	MonitorOrigin string
 	DB            *sql.DB
 	Now           func() time.Time

@@ -22,6 +22,8 @@ BIN = APP / "raydeck-controller"
 DATA = Path("/var/lib/raydeck/local")
 STATE = Path("/run/raydeck-update.json")
 INSTALLED = APP / "installed"
+HEALTH = Path("/run/raydeck/health.sock")
+ENV = Path("/etc/raydeck/env")
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SEMVER_RE = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)$")
@@ -160,27 +162,42 @@ def verify_checksums(version, filename, expected_digest):
     raise ValueError("missing asset in SHA256SUMS")
 
 
+def legacy_admin():
+    addr = "127.0.0.1:18080"
+    if ENV.exists():
+        for line in ENV.read_text().splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() == "RAYDECK_ADMIN_LISTEN":
+                addr = value.strip()
+    if not re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", addr) or int(addr.split(":")[1]) > 65535:
+        raise ValueError("invalid admin address")
+    return addr
+
+
 def health(rev):
     for _ in range(15):
         time.sleep(1)
         try:
             pid = run("systemctl", "show", "raydeck", "-p", "MainPID", "--value").strip()
-            headers = run(
-                "nsenter",
-                "-t",
-                pid,
-                "-n",
-                "curl",
-                "-fsSI",
-                "--max-time",
-                "2",
-                "http://127.0.0.1:18080/",
-            ).decode().lower()
-            if not rev or "x-raydeck-revision: " + rev.lower() in headers:
-                time.sleep(1)
-                if run("systemctl", "show", "raydeck", "-p", "MainPID", "--value").strip() == pid:
-                    return
-        except subprocess.CalledProcessError:
+            if not pid.isdigit() or int(pid) == 0:
+                continue
+            curl = ("curl", "-q", "--noproxy", "*", "-fsS", "--max-time", "2", "--max-filesize", "4096")
+            if HEALTH.is_socket():
+                body = json.loads(run(*curl, "--unix-socket", str(HEALTH), "http://localhost/healthz"))
+                if not isinstance(body, dict) or body.get("ready") is not True or not body.get("revision"):
+                    continue
+                if rev and body["revision"] != rev:
+                    continue
+            elif rev is None:
+                headers = run("nsenter", "-t", pid, "-n", *curl, "-I", f"http://{legacy_admin()}/")
+                if not re.search(rb"(?im)^x-raydeck-revision: \S+", headers):
+                    continue
+            else:
+                continue
+            time.sleep(1)
+            if run("systemctl", "show", "raydeck", "-p", "MainPID", "--value").strip() == pid:
+                return
+        except (subprocess.SubprocessError, json.JSONDecodeError):
             pass
     raise RuntimeError("controller health check failed")
 

@@ -9,9 +9,6 @@ import (
 )
 
 // Only the fixed, authenticated enrollment listener is reachable here.
-func agentSocket(public http.Handler) http.Handler {
-	return socketHandler(public, "127.0.0.1:18444")
-}
 func socketHandler(public http.Handler, addr string) http.Handler {
 	mux := http.NewServeMux()
 	slots := make(chan struct{}, 128)

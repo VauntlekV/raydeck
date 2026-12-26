@@ -95,7 +95,7 @@ export function LoginPage({
       if (err instanceof Unauthorized) {
         raiseError(
           mode === "token"
-            ? "初始令牌无效或已完成初始化，请核对后刷新"
+            ? "初始令牌无效、已过期或已完成初始化，请在服务器核对 local/setup.token 后重试"
             : mode === "bind"
               ? "动态码无效，请检查设备时间后重试"
               : totpEnabled
@@ -157,7 +157,7 @@ export function LoginPage({
               {mode === "token" && (
                 <>
                   <div style={{ fontSize: 13, color: "var(--ink-2)" }}>
-                    输入启动时的首次设置令牌以初始化机主凭据与 TOTP 验证器。
+                    输入首次安装或启动时生成的随机令牌（位于服务器 <code className="mono">local/setup.token</code>）以初始化机主凭据与 TOTP 验证器。
                   </div>
                   <div className="field">
                     <label>首次令牌</label>
@@ -168,7 +168,7 @@ export function LoginPage({
                       required
                       autoComplete="off"
                       autoFocus
-                      placeholder="输入约定的首次令牌"
+                      placeholder="粘贴首次安装显示的随机令牌"
                       value={token}
                       onChange={(e) => setToken(e.target.value)}
                     />

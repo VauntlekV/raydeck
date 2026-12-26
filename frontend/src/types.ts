@@ -538,10 +538,20 @@ export type MonitorResponse = {
   nodes: ProbeNode[];
 };
 
+export type PublicOriginSource = "env" | "database" | "unset";
+export type AgentMode = "disabled" | "local" | "direct" | "websocket";
+
 export type SystemInfo = {
   revision: string;
   ownerUsername: string;
   publicOrigin: string;
+  publicOriginSource?: PublicOriginSource;
+  publicOriginEditable?: boolean;
+  adminListen?: string;
+  publicListen?: string;
+  agentMode?: AgentMode;
+  agentOrigin?: string;
+  agentListen?: string;
   monitorConfigured: boolean;
   enrollmentEnabled: boolean;
   agentAutoUpdate?: boolean;

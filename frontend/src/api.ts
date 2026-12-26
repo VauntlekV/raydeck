@@ -19,6 +19,7 @@ import type {
   NodeSNIProbeView,
   Outbound,
   OwnerInfo,
+  PublicOriginSource,
   Route,
   RoutingRule,
   Seat,
@@ -69,6 +70,8 @@ const errorMessages: Record<string, string> = {
   monitor_disabled: "主控暂未配置探针地址（RAYDECK_MONITOR_ORIGIN）",
   monitor_unavailable: "无法连接极简探针或返回数据异常",
   invalid_input: "请检查输入内容和有效期限",
+  public_origin_locked:
+    "订阅域名已由环境变量 RAYDECK_PUBLIC_ORIGIN 锁定，请在服务器配置中修改",
   invalid_password: "当前密码不正确",
   invalid_code: "动态码无效，请检查后重试",
   stale: "数据已变更，请刷新后重试",
@@ -461,6 +464,18 @@ export function confirmOwnerTotp(code: string) {
 
 export function disableOwnerTotp() {
   return request("admin/owner/totp", "DELETE");
+}
+
+export function savePublicOrigin(payload: {
+  origin: string;
+  currentPassword: string;
+  code?: string;
+}) {
+  return request<{
+    publicOrigin: string;
+    publicOriginSource: PublicOriginSource;
+    publicOriginEditable: boolean;
+  }>("admin/settings/public-origin", "PUT", payload);
 }
 
 /* ========= Constants & Formatting Helpers (UTC+8) ========= */

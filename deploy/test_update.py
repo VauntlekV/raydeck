@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -24,6 +25,8 @@ class UpdateTest(unittest.TestCase):
         paths = patch.multiple(
             update,
             APP=self.app_root,
+            HEALTH=self.app_root / "health.sock",
+            ENV=self.app_root / "env",
             BIN=self.app_root / "controller",
             DATA=self.data_root / "local",
             INSTALLED=self.app_root / "installed",
@@ -75,6 +78,33 @@ class UpdateTest(unittest.TestCase):
             with patch.object(update, "run", side_effect=[failure]):
                 self.assertEqual(self.check(), dict(status="ready", latest=self.version,
                                                    releaseUrl=update.release_url(self.version)))
+
+    @patch.object(update.time, "sleep")
+    def test_socket_upgrade(self, sleep):
+        update.ENV.write_text("RAYDECK_ADMIN_LISTEN=127.0.0.1:23456\n")
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(update.HEALTH))
+            def run(*args):
+                if args[0] == "systemctl":
+                    return b"123"
+                self.assertEqual(args[-3:], ("--unix-socket", str(update.HEALTH), "http://localhost/healthz"))
+                return json.dumps({"ready": True, "revision": self.version})
+            with patch.object(update, "run", run):
+                update.health(self.version)
+                with self.assertRaises(RuntimeError):
+                    update.health("v0.1.0")
+
+    @patch.object(update.time, "sleep")
+    def test_legacy_rollback(self, sleep):
+        self.assertEqual(update.legacy_admin(), "127.0.0.1:18080")
+        update.ENV.write_text("RAYDECK_ADMIN_LISTEN=127.0.0.1:28765\n")
+        with patch.object(update, "run", side_effect=[b"123", b"X-Raydeck-Revision: old", b"123"]) as run:
+            update.health(None)
+            self.assertEqual(run.call_args_list[1].args[-1], "http://127.0.0.1:28765/")
+        for bad in ("0.0.0.0:18080", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:80/path"):
+            update.ENV.write_text("RAYDECK_ADMIN_LISTEN=" + bad)
+            with self.assertRaises(ValueError):
+                update.legacy_admin()
 
     def test_arch_detection(self):
         with patch.object(update.platform, "machine", return_value="x86_64"):

@@ -15,9 +15,11 @@ export type MembersPageProps = {
   nodes: NodeInfo[];
   links: MemberLinkSummary[];
   outbounds: Outbound[];
+  publicOrigin: string;
   initialFilter?: string;
   selectedMemberId: string;
   onSelectMember: (id: string) => void;
+  onOpenPublicOriginSettings?: () => void;
   onAddMember: (nickname: string, note: string) => Promise<boolean>;
   onRenameMember: (id: string, nickname: string, note: string) => Promise<boolean>;
   onMoveSeat: (id: string, v: Pick<Seat, "memberId" | "groupId">) => Promise<boolean>;

@@ -8,6 +8,7 @@ import {
   Copy,
   Cpu,
   Database,
+  Globe,
   KeyRound,
   Lock,
   LogOut,
@@ -47,9 +48,16 @@ import {
   loadCoreNodes,
   loadXrayReleases,
   saveCarrierTraceTargets,
+  savePublicOrigin,
   updateOwnerPassword,
   updateOwnerUsername,
 } from "../api";
+import {
+  buildReverseProxySnippet,
+  buildSshTunnelCommand,
+  normalizePublicOrigin,
+  validatePublicOrigin,
+} from "../publicOrigin";
 import {
   CARRIER_PROVINCE_GROUPS,
   CARRIER_PROVINCE_PRESETS,
@@ -93,10 +101,18 @@ function coreHealthView(n: CoreNodeSummary): {
   return { led: "on", label: "运行正常" };
 }
 
+const AGENT_MODE_LABELS: Record<string, string> = {
+  disabled: "未启用",
+  local: "本地开发",
+  direct: "直连 mTLS",
+  websocket: "HTTPS /agent",
+};
+
 export function OpsSettingsPage({
   owner,
   system,
   updateState,
+  initialTab = "xray",
   onOpenUpdateModal,
   onOwnerChanged,
   onLogout,
@@ -105,12 +121,17 @@ export function OpsSettingsPage({
   owner: OwnerInfo | null;
   system: SystemInfo | null;
   updateState: UpdateState | null;
+  initialTab?: "xray" | "admin" | "audit" | "system";
   onOpenUpdateModal: () => void;
   onOwnerChanged: () => Promise<void>;
   onLogout: () => Promise<void>;
   onToast: (msg: string, tone?: ToastItem["tone"]) => void;
 }) {
-  const [tab, setTab] = useState<"xray" | "admin" | "audit" | "system">("xray");
+  const [tab, setTab] = useState<"xray" | "admin" | "audit" | "system">(initialTab);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
 
   // Xray Core state
   const [coreNodes, setCoreNodes] = useState<CoreNodeSummary[]>([]);
@@ -153,6 +174,33 @@ export function OpsSettingsPage({
   );
   const [traceCustom, setTraceCustom] = useState(false);
   const [savingTraceTargets, setSavingTraceTargets] = useState(false);
+
+  // Network & public subscription origin state
+  const [publicOriginDraft, setPublicOriginDraft] = useState(
+    system?.publicOrigin || "",
+  );
+  const [originModalOpen, setOriginModalOpen] = useState(false);
+  const [pendingOrigin, setPendingOrigin] = useState("");
+  const [originAuthPass, setOriginAuthPass] = useState("");
+  const [originAuthCode, setOriginAuthCode] = useState("");
+  const [savingPublicOrigin, setSavingPublicOrigin] = useState(false);
+  const [proxySnippetKind, setProxySnippetKind] = useState<"none" | "caddy" | "nginx">("none");
+
+  useEffect(() => {
+    setPublicOriginDraft(system?.publicOrigin || "");
+  }, [system?.publicOrigin]);
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("clipboard_unavailable");
+      }
+      await navigator.clipboard.writeText(text);
+      onToast(`已复制 ${label}`, "success");
+    } catch {
+      onToast(`复制 ${label} 失败，请手动选中复制`, "warning");
+    }
+  };
 
   useEffect(() => {
     setNextUser(owner?.username || system?.ownerUsername || "");
@@ -870,12 +918,6 @@ export function OpsSettingsPage({
                 <span className="mono">{currentRev}</span>
               </div>
               <div className="spec-row">
-                <strong>订阅域名</strong>
-                <span className="mono">
-                  {system?.publicOrigin || window.location.origin}
-                </span>
-              </div>
-              <div className="spec-row">
                 <strong>探针对接</strong>
                 <span className="mono">
                   {system?.monitorConfigured ? "已配置" : "未配置"}
@@ -886,6 +928,243 @@ export function OpsSettingsPage({
                 <span className="mono">
                   {system?.enrollmentEnabled ? "已启用" : "未启用"}
                 </span>
+              </div>
+            </section>
+
+            <section className="hw-plate">
+              <div className="hw-plate-head" style={{ flexWrap: "wrap" }}>
+                <div className="hw-plate-title">
+                  <Globe size={15} /> 网络与访问
+                </div>
+                <span
+                  className={`spec-tag${
+                    system?.publicOriginSource === "env"
+                      ? ""
+                      : system?.publicOrigin
+                        ? " spec-tag-signal"
+                        : ""
+                  }`}
+                >
+                  {system?.publicOriginSource === "env"
+                    ? "环境变量锁定"
+                    : system?.publicOrigin
+                      ? "面板配置"
+                      : "未配置域名"}
+                </span>
+              </div>
+
+              <div className="spec-row" style={{ flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <strong>管理入口</strong>
+                  <div style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                    监听端口仅由服务器安装脚本配置（<code className="mono">install-controller.sh configure</code>）
+                  </div>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <span className="mono">{system?.adminListen || "127.0.0.1:18080"}</span>
+                  <button
+                    type="button"
+                    className="key key-sm"
+                    onClick={() => {
+                      const cmd = buildSshTunnelCommand(system?.adminListen);
+                      void copyText(cmd, "SSH 隧道命令");
+                    }}
+                  >
+                    <Copy size={12} /> SSH 隧道
+                  </button>
+                </div>
+              </div>
+
+              <div className="spec-row" style={{ flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <strong>订阅监听</strong>
+                  <div style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                    建议仅回环监听并通过 HTTPS 反向代理对外暴露
+                  </div>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <span className="mono">{system?.publicListen || "127.0.0.1:18081"}</span>
+                  <button
+                    type="button"
+                    className={`key key-sm${proxySnippetKind === "caddy" ? " key-dark" : ""}`}
+                    onClick={() =>
+                      setProxySnippetKind((k) => (k === "caddy" ? "none" : "caddy"))
+                    }
+                  >
+                    Caddy 模板
+                  </button>
+                  <button
+                    type="button"
+                    className={`key key-sm${proxySnippetKind === "nginx" ? " key-dark" : ""}`}
+                    onClick={() =>
+                      setProxySnippetKind((k) => (k === "nginx" ? "none" : "nginx"))
+                    }
+                  >
+                    Nginx 模板
+                  </button>
+                </div>
+              </div>
+
+              {proxySnippetKind !== "none" && (
+                <div
+                  style={{
+                    padding: "10px 16px",
+                    borderBottom: "1px solid var(--line)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                      {proxySnippetKind === "caddy" ? "Caddyfile" : "Nginx"} 反代配置示例（自动关敏感路径日志与缓存）
+                    </span>
+                    <button
+                      type="button"
+                      className="key key-sm"
+                      onClick={() => {
+                        const snippet = buildReverseProxySnippet(proxySnippetKind, {
+                          publicOrigin: system?.publicOrigin,
+                          publicListen: system?.publicListen,
+                          agentMode: system?.agentMode,
+                          agentOrigin: system?.agentOrigin,
+                        });
+                        void copyText(
+                          snippet,
+                          `${proxySnippetKind === "caddy" ? "Caddy" : "Nginx"} 反代模板`,
+                        );
+                      }}
+                    >
+                      <Copy size={12} /> 复制配置
+                    </button>
+                  </div>
+                  <pre
+                    className="code-box mono"
+                    style={{
+                      margin: 0,
+                      fontSize: 12,
+                      maxHeight: 260,
+                      overflow: "auto",
+                      whiteSpace: "pre",
+                    }}
+                  >
+                    {buildReverseProxySnippet(proxySnippetKind, {
+                      publicOrigin: system?.publicOrigin,
+                      publicListen: system?.publicListen,
+                      agentMode: system?.agentMode,
+                      agentOrigin: system?.agentOrigin,
+                    })}
+                  </pre>
+                </div>
+              )}
+
+              <div className="spec-row" style={{ flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <strong>Agent 接入</strong>
+                  <div style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                    修改订阅域名不会影响已接入节点的 Agent 连接
+                  </div>
+                </div>
+                <div style={{ textAlign: "right", minWidth: 0 }}>
+                  <div className="mono">
+                    {AGENT_MODE_LABELS[system?.agentMode || ""] ||
+                      (system?.enrollmentEnabled ? "已启用" : "未启用")}
+                  </div>
+                  {(system?.agentOrigin || system?.agentListen) && (
+                    <div
+                      className="mono"
+                      style={{
+                        fontSize: 12,
+                        color: "var(--ink-2)",
+                        wordBreak: "break-all",
+                      }}
+                    >
+                      {system?.agentOrigin || system?.agentListen}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  padding: "12px 16px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}
+              >
+                <div className="field">
+                  <label htmlFor="public-origin-input">订阅公开域名（HTTPS）</label>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <input
+                      id="public-origin-input"
+                      name="publicOrigin"
+                      className="hw-input mono"
+                      style={{ flex: "1 1 240px", minWidth: 0 }}
+                      placeholder="https://sub.example.com"
+                      disabled={system?.publicOriginEditable === false || savingPublicOrigin}
+                      value={publicOriginDraft}
+                      onChange={(e) => setPublicOriginDraft(e.target.value)}
+                    />
+                    {system?.publicOriginEditable !== false && (
+                      <>
+                        <button
+                          type="button"
+                          className="key key-sm key-signal"
+                          disabled={
+                            savingPublicOrigin ||
+                            normalizePublicOrigin(publicOriginDraft) ===
+                              normalizePublicOrigin(system?.publicOrigin)
+                          }
+                          onClick={() => {
+                            const validated = validatePublicOrigin(publicOriginDraft);
+                            if (validated === null) {
+                              onToast(
+                                "请输入合法的 HTTPS 源地址（如 https://sub.example.com，不含路径或查询参数）",
+                                "warning",
+                              );
+                              return;
+                            }
+                            setPendingOrigin(validated);
+                            setOriginAuthPass("");
+                            setOriginAuthCode("");
+                            setOriginModalOpen(true);
+                          }}
+                        >
+                          保存域名
+                        </button>
+                        {Boolean(system?.publicOrigin) && (
+                          <button
+                            type="button"
+                            className="key key-sm"
+                            disabled={savingPublicOrigin}
+                            onClick={() => {
+                              setPendingOrigin("");
+                              setOriginAuthPass("");
+                              setOriginAuthCode("");
+                              setOriginModalOpen(true);
+                            }}
+                          >
+                            清空
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                  {system?.publicOriginEditable === false
+                    ? "当前已由环境变量 RAYDECK_PUBLIC_ORIGIN 强制锁定；如需改由面板管理，请从 /etc/raydeck/env 移除该变量并重启主控。"
+                    : "仅接受 HTTPS 源地址（支持自定义端口，不含路径）；保存后立即同步订阅页、车友页与订阅响应头。"}
+                </div>
               </div>
             </section>
 
@@ -1070,6 +1349,106 @@ export function OpsSettingsPage({
         )}
         </div>
       </div>
+
+      {/* Public Origin Re-Auth Modal */}
+      <Modal
+        open={originModalOpen}
+        onClose={() => !savingPublicOrigin && setOriginModalOpen(false)}
+        title={pendingOrigin ? "确认修改订阅公开域名" : "确认清空订阅公开域名"}
+        footer={
+          <>
+            <button
+              className="key key-sm"
+              disabled={savingPublicOrigin}
+              onClick={() => setOriginModalOpen(false)}
+            >
+              取消
+            </button>
+            <button
+              className="key key-sm key-signal"
+              disabled={savingPublicOrigin}
+              onClick={async () => {
+                if (!originAuthPass) {
+                  onToast("请输入当前机主密码", "warning");
+                  return;
+                }
+                if (totpEnabled && originAuthCode.trim().length !== 6) {
+                  onToast("请输入 6 位两步验证码", "warning");
+                  return;
+                }
+                setSavingPublicOrigin(true);
+                try {
+                  await savePublicOrigin({
+                    origin: pendingOrigin,
+                    currentPassword: originAuthPass,
+                    code: totpEnabled ? originAuthCode.trim() : "",
+                  });
+                  setOriginModalOpen(false);
+                  await onOwnerChanged();
+                  onToast(
+                    pendingOrigin
+                      ? "订阅公开域名已保存并生效"
+                      : "已清空订阅公开域名",
+                    "success",
+                  );
+                } catch (e) {
+                  onToast(
+                    e instanceof Error ? e.message : "保存订阅域名失败",
+                    "error",
+                  );
+                } finally {
+                  setSavingPublicOrigin(false);
+                }
+              }}
+            >
+              {savingPublicOrigin ? "保存中…" : "确认保存"}
+            </button>
+          </>
+        }
+      >
+        <div style={{ fontSize: 13, color: "var(--ink-2)" }}>
+          {pendingOrigin ? (
+            <>
+              将订阅公开地址设为{" "}
+              <strong className="mono" style={{ color: "var(--ink)", wordBreak: "break-all" }}>
+                {pendingOrigin}
+              </strong>
+              。此变更仅影响订阅与自助查询链接，不会改动节点 Agent 接入地址。
+            </>
+          ) : (
+            "清空后将暂停复制公网订阅链接，直到重新填写 HTTPS 订阅域名。此变更不影响已有节点 Agent。"
+          )}
+        </div>
+        <div className="field">
+          <label htmlFor="origin-auth-pass">当前机主密码</label>
+          <input
+            id="origin-auth-pass"
+            name="originAuthPassword"
+            className="hw-input"
+            type="password"
+            autoComplete="current-password"
+            placeholder="输入当前机主密码"
+            value={originAuthPass}
+            onChange={(e) => setOriginAuthPass(e.target.value)}
+          />
+        </div>
+        {totpEnabled && (
+          <div className="field">
+            <label htmlFor="origin-auth-code">两步验证码（6 位数字）</label>
+            <input
+              id="origin-auth-code"
+              name="originAuthCode"
+              className="hw-input mono num"
+              inputMode="numeric"
+              maxLength={6}
+              autoComplete="one-time-code"
+              placeholder="000000"
+              value={originAuthCode}
+              onChange={(e) => setOriginAuthCode(e.target.value.replace(/\D/g, ""))}
+            />
+          </div>
+        )}
+      </Modal>
 
       {/* 2FA Bind Modal */}
       <Modal

@@ -17,7 +17,10 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/raydeck
+ReadWritePaths=/var/lib/raydeck/local
+RuntimeDirectory=raydeck
+RuntimeDirectoryMode=0750
+Environment=RAYDECK_HEALTH_SOCKET=/run/raydeck/health.sock
 
 [Install]
 WantedBy=multi-user.target

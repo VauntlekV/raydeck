@@ -85,7 +85,15 @@ jobs:
 
       - name: Build static Agents
         if: steps.release_tag.outputs.skip != 'true'
-        run: sh deploy/build-distribution.sh
+        run: |
+          sh deploy/build-distribution.sh
+          for script in local/release/install.sh local/release/install-controller.sh; do
+            sh -n "$script"
+            if grep -Eq '@(REPO|TAG|AMD64|ARM64|PUBLISH)@' "$script"; then
+              echo "Unreplaced placeholder in $script" >&2
+              exit 1
+            fi
+          done
 
       - name: Test updater
         if: steps.release_tag.outputs.skip != 'true'

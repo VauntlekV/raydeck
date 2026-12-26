@@ -83,8 +83,9 @@ jobs:
           cd local/release
           sha256sum -c SHA256SUMS
           sh -n install.sh
-          if grep -Eq '@(REPO|TAG|AMD64|ARM64|PUBLISH)@' install.sh; then
-            echo "Unreplaced placeholder found in install.sh" >&2
+          sh -n install-controller.sh
+          if grep -Eq '@(REPO|TAG|AMD64|ARM64|PUBLISH)@' install.sh install-controller.sh; then
+            echo "Unreplaced installer placeholder" >&2
             exit 1
           fi
           python3 - <<'PY'
@@ -96,6 +97,11 @@ jobs:
               digest, name = line.split()
               sums[name] = digest
 
+          required = {"install.sh", "install-controller.sh", "release.json", "update.py",
+                      "raydeck.service", "raydeck-update.socket", "raydeck-update@.service"}
+          assert required <= sums.keys(), required - sums.keys()
+          distribution = Path("../../frontend/src/distribution.ts").read_text()
+          assert 'export const installerSHA256 = "' + sums["install.sh"] + '";' in distribution
           manifest = json.loads(Path("release.json").read_text())
           assert manifest["version"] == os.environ["TAG"], manifest
           assert manifest["commit"] == os.environ["COMMIT"], manifest

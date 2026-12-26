@@ -232,14 +232,14 @@ func TestSubscriptionTemplate(t *testing.T) {
 	now := time.Now()
 	s, h := extensionService(t, &now)
 	path := "/subscriptions/template"
-	if _, err := s.DB.Exec("INSERT INTO members VALUES('m','test'); INSERT INTO access_links VALUES('m','sub','lookup',0)"); err != nil {
+	if _, err := s.DB.Exec("INSERT INTO members VALUES('m','test'); INSERT INTO access_links VALUES('m','ABCDEFGHIJKLMNOPQRSTUVWXYZ','BCDEFGHIJKLMNOPQRSTUVWXYZA',0)"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(request(t, h, "GET", path, "", 200), "{{ALL_PROXIES}}") {
 		t.Fatal("missing default")
 	}
 	request(t, h, "PUT", path, `{"yaml":" "}`, 400)
-	get := func() string { return request(t, s.Public(), "GET", "/mihomo/sub", "", 200) }
+	get := func() string { return request(t, s.Public(), "GET", "/mihomo/ABCDEFGHIJKLMNOPQRSTUVWXYZ", "", 200) }
 	initial := get()
 	for _, part := range []string{"proxies: []", "allow-lan: false", "enhanced-mode: fake-ip", "DOMAIN-SUFFIX,lan,DIRECT", "IP-CIDR,192.168.0.0/16,DIRECT", "IP-CIDR6,fc00::/7,DIRECT", "GEOSITE,cn,DIRECT", "MATCH,线路选择"} {
 		if !strings.Contains(initial, part) || strings.Contains(initial, "{{") {

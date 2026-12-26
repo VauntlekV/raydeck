@@ -7,21 +7,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"raydeck/internal/controller/subscriptions"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 type links struct {
-	PublicOrigin string `json:"publicOrigin,omitempty"`
+	PublicOrigin string `json:"publicOrigin"`
 	Subscription string `json:"subscription"`
 	Lookup       string `json:"lookup"`
 	Fetched      int64  `json:"fetched"`
 }
 
 func (s Service) links(ctx context.Context, member, reset string) (links, error) {
-	l := links{PublicOrigin: s.PublicOrigin}
+	l := links{PublicOrigin: s.origin().Origin}
 	err := s.write(ctx, func(tx *sql.Tx, _ time.Time) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO access_links(member,subscription,lookup) SELECT id,?,? FROM members WHERE id=?
  ON CONFLICT(member) DO NOTHING`, rand.Text(), rand.Text(), member)
@@ -109,10 +112,43 @@ func userInfo(seats []Seat, now int64) string {
 	return fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", up, down, total, expire/1000)
 }
 
+var publicToken = regexp.MustCompile("^[A-Z2-7]{26,64}$")
+
 func (s Service) Public() http.Handler {
+	var mu sync.Mutex
+	var minute int64
+	hits := make(map[netip.Addr]int)
+	allow := func(r *http.Request) bool {
+		peer, _ := netip.ParseAddrPort(r.RemoteAddr)
+		ip := peer.Addr().Unmap()
+		if ip.IsLoopback() {
+			if real, err := netip.ParseAddr(r.Header.Get("X-Real-IP")); err == nil {
+				ip = real.Unmap()
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if now := time.Now().Unix() / 60; now != minute {
+			clear(hits)
+			minute = now
+		}
+		if hits[ip] >= 120 || hits[ip] == 0 && len(hits) >= 4096 {
+			return false
+		}
+		hits[ip]++
+		return true
+	}
 	m := http.NewServeMux()
 	for _, path := range []string{"sub", "mihomo", "lookup"} {
 		m.HandleFunc("GET /"+path+"/{token}", func(w http.ResponseWriter, r *http.Request) {
+			if !allow(r) {
+				w.WriteHeader(429)
+				return
+			}
+			if !publicToken.MatchString(r.PathValue("token")) {
+				http.NotFound(w, r)
+				return
+			}
 			kind := publicKind(r, path)
 			data, e := s.publicData(r.Context(), kind, r.PathValue("token"), r.Method == "GET", w.Header())
 			if e != nil {
@@ -156,7 +192,7 @@ func (s Service) publicData(ctx context.Context, kind, token string, track bool,
 	if err != nil {
 		return nil, err
 	}
-	origin := strings.TrimRight(s.PublicOrigin, "/")
+	origin := s.origin().Origin
 	subURL := origin + "/sub/" + token
 	if kind == "lookup" || kind == "html" || kind == "unified" {
 		out := []subscriptions.Statement{}

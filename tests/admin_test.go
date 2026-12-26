@@ -37,7 +37,7 @@ func TestAdminWorkflow(t *testing.T) {
 	service := admin.Service{DB: db, Now: func() time.Time { return time.UnixMilli(clock.Load()) }}
 	const token = "synthetic"
 	mux := http.NewServeMux()
-	mux.Handle("127.0.0.1/api/admin/", http.StripPrefix("/api/admin", admin.Protect(db, token, time.Now, service.Handler())))
+	mux.Handle("127.0.0.1/api/admin/", http.StripPrefix("/api/admin", admin.Protect(db, token, "fixture-setup", time.Now, service.Handler())))
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	call := func(method, path string, body any, status int) []byte {

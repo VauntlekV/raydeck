@@ -85,7 +85,7 @@ func TestUpgradeAndSeatModel(t *testing.T) {
 	db = open(controller.Files)
 	defer db.Close()
 	db.SetMaxIdleConns(0)
-	count("PRAGMA user_version", 26)
+	count("PRAGMA user_version", 27)
 	count("SELECT last_seen FROM nodes WHERE id='old'", 123)
 	count("PRAGMA foreign_keys", 1)
 	run("INSERT INTO members VALUES('m','A'),('m2','A')")

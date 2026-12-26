@@ -36,7 +36,7 @@ func TestManualTransfer(t *testing.T) {
  INSERT INTO routes VALUES('r1','group','a','in'),('r2','group','b','in');
  INSERT INTO endpoints(route,host,port,sni,public_key,short_id) VALUES('r1','a.invalid',443,'','',''),('r2','b.invalid',443,'','','');
  INSERT INTO members VALUES('m','fixture');
- INSERT INTO access_links VALUES('m','link','query',0)`)
+ INSERT INTO access_links VALUES('m','ABCDEFGHIJKLMNOPQRSTUVWXYZ','BCDEFGHIJKLMNOPQRSTUVWXYZA',0)`)
 			must(e)
 			online := func() { _, err := db.Exec("UPDATE nodes SET last_seen=?", now.UnixMilli()); must(err) }
 			online()
@@ -73,7 +73,7 @@ func TestManualTransfer(t *testing.T) {
 				t.Helper()
 				for _, format := range []string{"sub", "mihomo"} {
 					w := httptest.NewRecorder()
-					api.Public().ServeHTTP(w, httptest.NewRequest("GET", "/"+format+"/link", nil))
+					api.Public().ServeHTTP(w, httptest.NewRequest("GET", "/"+format+"/ABCDEFGHIJKLMNOPQRSTUVWXYZ", nil))
 					if w.Code != 200 || strings.Count(w.Body.String(), ".invalid") != map[bool]int{true: 1}[host != ""] || !strings.Contains(w.Body.String(), host) {
 						t.Fatal("unexpected published routes", format, host)
 					}
@@ -100,7 +100,7 @@ func TestManualTransfer(t *testing.T) {
 			block("a", orig.Opened, until)
 			check("")
 			for _, html := range []bool{false, true} {
-				req := httptest.NewRequest("GET", "/lookup/query", nil)
+				req := httptest.NewRequest("GET", "/lookup/BCDEFGHIJKLMNOPQRSTUVWXYZA", nil)
 				want := "ip_blocked"
 				if html {
 					req.Header.Set("Accept", "text/html")

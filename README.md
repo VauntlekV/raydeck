@@ -81,6 +81,19 @@ Go 主控内嵌 React 管理台，通过 Protocol v1.4 与线路机上的 [Rust 
 
 ---
 
+## 在 VPS 安装主控
+
+在 Linux amd64 或 arm64 的 systemd 主机上，以 root 运行以下命令。需要 curl 和 CA 根证书。
+
+```sh
+curl -qfsSL --proto '=https' --proto-redir '=https' https://github.com/VauntlekV/raydeck/releases/latest/download/install-controller.sh -o install-controller.sh &&
+  sh install-controller.sh
+```
+
+管理和订阅各自随机选择一个 20000–29999 的回环端口，重装沿用。按脚本输出建立 SSH 隧道，用 `/var/lib/raydeck/local/setup.token` 中的随机令牌完成首次绑定。令牌有效期 24 小时，绑定后删除。暂不接入节点时可留空 Agent 地址。
+
+在面板设置 HTTPS 订阅域名，再用 `sh install-controller.sh --print-caddy` 或 `--print-nginx` 生成反代片段。只转发订阅、查量及按需启用的 WebSocket 入口。端口调整、非交互安装和恢复步骤见[运维指南](docs/operations/publication.md#主控首次部署与更新)。
+
 ## 快速开始（本地演示）
 
 在仓库根目录执行（需 Linux、Go 1.26+、Node 22+/npm、OpenSSL、GNU Make、Rust stable、对应架构的 Linux musl target、`file` 和 `musl-gcc` 或 Zig）：
@@ -92,7 +105,7 @@ make demo
 首次运行将安装锁定依赖、构建全部二进制并生成 `local/pki` 测试证书：
 
 1. 浏览器打开管理台 [`http://127.0.0.1:18080/`](http://127.0.0.1:18080/)。
-2. 输入首次初始化默认令牌 `raydeck`，设置管理员账号、密码（12–128 字符）并完成 TOTP 动态码绑定。
+2. 读取 `local/setup.token` 并输入其中的随机令牌，设置管理员账号、密码（12–128 字符）并完成 TOTP 动态码绑定。
 3. 进入「服务器」视图即可看到默认心跳节点 `demo-01`，按 `Ctrl+C` 结束演示（已有产物可直接执行 `sh tests/demo.sh`）。
 
 **端口与安全约定：**

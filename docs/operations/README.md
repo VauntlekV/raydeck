@@ -15,7 +15,7 @@ raydeck-ops backup agent managed-agent.db node-before
 raydeck-ops restore agent node-before check-agent
 ```
 
-- **当前支持库版本**（对应 `cmd/raydeck-ops/main.go` 白名单）：主控支持 **`011`、`012`、`013`、`020`、`021`、`022`、`023`**，Agent 支持 **`005`、`006`**。持有主控 `014`～`019` 中间版本库时须使用对应版本构建的 `raydeck-ops`，禁止跨版本强行覆盖。
+- **当前支持库版本**（对应 `cmd/raydeck-ops/main.go` 白名单）：主控支持 **`011`、`012`、`013`、`020`～`027`**，Agent 支持 **`005`、`006`**。持有主控 `014`～`019` 中间版本库时须使用对应版本构建的 `raydeck-ops`，禁止跨版本强行覆盖。
 - 备份通过只读连接执行 `VACUUM INTO`，可对活动 WAL 数据库采集一致性快照。目标目录必须尚不存在，产物包含按角色命名的数据库文件与 `manifest.json`（目录 `0700`、文件 `0600`）。备份含敏感凭据，须独立受限存放。
 - `manifest.json` 记录工具修订、备份时间、库版本、最高已应用发布/授权版本、上传下载总量、最近采样、授权与待办数量。恢复时自动校验 SHA-256、`integrity_check`、外键、主控活跃分配唯一性及清单统计。
 - 回滚演练须在独立隔离目录恢复并配合对应版本的二进制核对，禁止直接覆盖运行库、混用 WAL 或对恢复演练实例开放节点端口。数据库之外的证书（`local/agent-ca`、`local/pki`）、Xray 配置与二进制须独立备份。
@@ -31,13 +31,15 @@ raydeck-ops stage controller.db node-c snapshots/c.db
 raydeck-ops stage controller.db node-d snapshots/d.db
 ```
 
-1. 首个参数必须是已迁移至 **`012`～`023`** 的演练主控库（见 `cmd/raydeck-ops/stage.go`）。输入快照以 `mode=ro&immutable=1` 打开，存在伴随 WAL/SHM 日志或符号链接时直接拒绝。
+1. 首个参数必须是已迁移至 **`012`～`027`** 的演练主控库（见 `cmd/raydeck-ops/stage.go`）。输入快照以 `mode=ro&immutable=1` 打开，存在伴随 WAL/SHM 日志或符号链接时直接拒绝。
 2. 兼容 `client_traffics` + 内嵌 `inbounds.settings.clients` 或 `clients` / `client_inbounds` 关联表，按账号仅计一次上下行。计量字段出现 `NULL` 时禁止确认，需核实来源后重导。UUID 与订阅标识仅留指纹比对，不复制旧链接、密码、私钥或完整路由。
 3. 通过 [管理 API](../protocol/admin.md#运维探针统计与主控更新) 逐人核对冲突与外部引用，原共享账号只选唯一来源，禁止累加两份共享余额。确认导入仅创建**已暂停**车位，凭据轮换、旧授权撤销与正式切换另行核准。
 
 ## 部署边界
 
-- **主控节点**：管理端口 `127.0.0.1:18080` 仅限本机或 SSH 隧道访问，严禁暴露到公网或普通反代；公开服务 `127.0.0.1:18081` 仅承载统一订阅、Mihomo 模板渲染与免登录自助查询（及可选的 `/agent` mTLS 转发入口）。反向代理与应用日志均不得记录完整请求路径、订阅令牌或凭据。
+用 root 按[主控一键安装步骤](publication.md#主控首次部署与更新)下载并执行 `sh install-controller.sh`。管理和订阅端口默认随机，运行 `sh install-controller.sh status` 查询。经 SSH 隧道使用 `/var/lib/raydeck/local/setup.token` 完成首次绑定，24 小时过期。订阅域名可以在面板修改，配置反代时使用 `--print-caddy` 或 `--print-nginx`，禁用缓存及访问日志，移除 Cookie 和 Authorization。
+
+- **主控节点**：管理端口（开发默认 `127.0.0.1:18080`） 仅限本机或 SSH 隧道访问，严禁暴露到公网或普通反代；公开服务（开发默认 `127.0.0.1:18081`） 仅承载统一订阅、Mihomo 模板渲染与免登录自助查询（及可选的 `/agent` mTLS 转发入口）。反向代理与应用日志均不得记录完整请求路径、订阅令牌或凭据。
 - **线路机**：独立运行[全静态 Rust Agent](../../agent/README.md) 与专用原版 Xray 实例，Xray gRPC 管理接口仅监听回环；版本变更前核对协议兼容性并分批灰度验证。
 - **出口地区**：Agent 启动后在后台依次尝试 `ipwho.is`、`api.ip.sb`、`api.country.is`，仅用 HTTPS，单源最多 5 秒，不跟随重定向，且不附带 Agent 产品版本 UA。整轮失败后分别等待 10、60 秒再试，最多三轮。成功即停止，重启后重新探测。第三方服务可见请求出口 IP。如需安装前即禁用，可在运行 `install-agent.sh` 时传入 `RAYDECK_GEO_DISABLE=1`（或在服务环境中设置后重启）。手动锁定只影响主控写入。广播 IP 或出口位置有误时可手填地区，清空后恢复自动更新。
 - **状态分工**：主控展示节点心跳、协议/核心状态、路由同步状态、配置版本差异、待撤权与待对账；服务器 CPU/内存/磁盘与整机流量由极简探针只读提供。

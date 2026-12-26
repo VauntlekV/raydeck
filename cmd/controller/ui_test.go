@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -41,9 +42,18 @@ func TestBrowserM2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(consoleHandler(ui, nodes.Service{DB: db, Now: time.Now}, admin.Service{DB: db, Now: time.Now, Invite: authority.Invite}.Handler(), "fixture", newUpdateChecker(t.TempDir()+"/missing.sock")))
+	setupToken := rand.Text()
+	origin, err := admin.LoadOrigin(db, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(nil)
+	api := admin.Service{Origin: origin, DB: db, Now: time.Now, Invite: authority.Invite,
+		Runtime: admin.Runtime{AdminListen: srv.Listener.Addr().String(), PublicListen: "127.0.0.1:18081", AgentMode: "direct", AgentOrigin: "https://127.0.0.1:18444", AgentListen: ":18444"}}
+	srv.Config.Handler = consoleHandler(ui, nodes.Service{DB: db, Now: time.Now}, api.Handler(), "fixture", setupToken, newUpdateChecker(t.TempDir()+"/missing.sock"))
+	srv.Start()
 	defer srv.Close()
-	out, err := exec.Command("node", "../../frontend/check.cjs", srv.URL).CombinedOutput()
+	out, err := exec.Command("node", "../../frontend/check.cjs", srv.URL, setupToken).CombinedOutput()
 	t.Log(string(out))
 	if err != nil {
 		t.Fatal(err)

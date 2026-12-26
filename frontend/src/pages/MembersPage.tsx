@@ -35,6 +35,7 @@ import {
 import { Drawer, Modal } from "../components/Overlays";
 import { ExpandCollapse, NavStrip } from "../components/Motion";
 import { UsageReviewModal } from "../components/UsageReviewModal";
+import { buildMemberSubscriptionUrls } from "../publicOrigin";
 
 const IP_LIMIT_PRESETS: (number | null)[] = [null, 2, 3, 4, 5];
 
@@ -112,9 +113,11 @@ export function MembersPage(props: MembersPageProps) {
     nodes,
     links,
     outbounds,
+    publicOrigin,
     initialFilter,
     selectedMemberId,
     onSelectMember,
+    onOpenPublicOriginSettings,
     onToast,
   } = props;
 
@@ -1376,23 +1379,56 @@ export function MembersPage(props: MembersPageProps) {
           {subMember && subLink && subTab === "links" && (
             <>
               {(() => {
-                const origin = (
-                  subLink.publicOrigin || window.location.origin
-                ).replace(/\/$/, "");
+                const effectiveOrigin = publicOrigin || subLink.publicOrigin || "";
+                const urls = buildMemberSubscriptionUrls(
+                  effectiveOrigin,
+                  subLink.subscription,
+                  subLink.lookup,
+                );
+                if (!urls) {
+                  return (
+                    <div
+                      className="plate-card"
+                      style={{
+                        borderColor: "var(--signal)",
+                        gap: 8,
+                      }}
+                    >
+                      <strong style={{ fontSize: 14 }}>尚未配置订阅公开域名</strong>
+                      <div style={{ fontSize: 13, color: "var(--ink-2)" }}>
+                        请先在「系统 → 系统信息」填写可访问的 HTTPS 订阅域名，再复制分享给车友。
+                      </div>
+                      {onOpenPublicOriginSettings && (
+                        <div>
+                          <button
+                            type="button"
+                            className="key key-sm key-signal"
+                            onClick={() => {
+                              setSubDrawerMemberId(null);
+                              onOpenPublicOriginSettings();
+                            }}
+                          >
+                            前往配置订阅域名
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
                 return [
                   {
                     label: "统一订阅链接（Mihomo / VLESS / 浏览器自适应）",
-                    url: `${origin}/sub/${subLink.subscription}`,
+                    url: urls.unified,
                     short: "统一订阅",
                   },
                   {
                     label: "Mihomo 专用链接",
-                    url: `${origin}/mihomo/${subLink.subscription}`,
+                    url: urls.mihomo,
                     short: "Mihomo 订阅",
                   },
                   {
                     label: "免登录自助查询链接",
-                    url: `${origin}/lookup/${subLink.lookup}`,
+                    url: urls.lookup,
                     short: "自助查询",
                   },
                 ].map((item) => (

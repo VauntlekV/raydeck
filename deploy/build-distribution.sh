@@ -46,7 +46,9 @@ sed \
   -e "s/@AMD64@/$(digest "$stage/agent-amd64.gz")/" \
   -e "s/@ARM64@/$(digest "$stage/agent-arm64.gz")/" \
   deploy/install-agent.sh >"$stage/install.sh"
-chmod 755 "$stage/install.sh"
+sed -e "s|@REPO@|$repo|g" -e "s|@TAG@|$tag|g" deploy/install-controller.sh >"$stage/install-controller.sh"
+chmod 755 "$stage/install.sh" "$stage/install-controller.sh"
+cp deploy/update.py deploy/raydeck.service deploy/raydeck-update.socket deploy/raydeck-update@.service "$stage/"
 
 installer_sha=$(digest "$stage/install.sh")
 if [ "${RAYDECK_WRITE_FRONTEND:-0}" = 1 ]; then
@@ -106,7 +108,8 @@ EOF
       raydeck-controller-linux-arm64.gz \
       raydeck-ops-linux-amd64.gz \
       raydeck-ops-linux-arm64.gz \
-      install.sh >SHA256SUMS
+      install.sh install-controller.sh release.json \
+      update.py raydeck.service raydeck-update.socket raydeck-update@.service >SHA256SUMS
   )
 fi
 

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base32"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -39,10 +40,11 @@ func (t *ticket) issue(w http.ResponseWriter, name, path string, now time.Time, 
 
 type sessions struct {
 	sync.Mutex
-	owner, setup ticket
-	secret       []byte
-	failures     int
-	retry        time.Time
+	owner, setup      ticket
+	secret            []byte
+	injected, pending string
+	failures          int
+	retry             time.Time
 }
 
 func deny(w http.ResponseWriter) {
@@ -50,8 +52,8 @@ func deny(w http.ResponseWriter) {
 }
 
 // Protect guards both console APIs. Bearer access never mints a browser session.
-func Protect(db *sql.DB, token string, now func() time.Time, next http.Handler) http.Handler {
-	var s sessions
+func Protect(db *sql.DB, token, setupToken string, now func() time.Time, next http.Handler) http.Handler {
+	s := sessions{injected: setupToken}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
@@ -142,10 +144,15 @@ func (s *sessions) handle(db *sql.DB, w http.ResponseWriter, r *http.Request, no
 		if !ok {
 			return
 		}
-		if input.Token != "raydeck" {
+		expected := s.injected
+		if expected == "" {
+			expected = SetupToken()
+		}
+		if expected == "" || subtle.ConstantTimeCompare([]byte(input.Token), []byte(expected)) != 1 {
 			s.reject(w, now)
 			return
 		}
+		s.pending = expected
 		s.secret = make([]byte, 20)
 		rand.Read(s.secret)
 		s.setup.issue(w, setupCookie, setupPath, now, setupLifetime)
@@ -162,7 +169,29 @@ func (s *sessions) handle(db *sql.DB, w http.ResponseWriter, r *http.Request, no
 	}
 	var authenticated bool
 	var err error
-	if setup {
+	if bind {
+		if s.injected == "" {
+			// Read the request body before taking the cross-process lock.
+			lock, err := lockSetup()
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			defer lock.Close()
+			ready, err := initialized(db)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			if ready {
+				deny(w)
+				return
+			}
+			if current := SetupToken(); current == "" || current != s.pending {
+				respond(w, 403, map[string]string{"error": "setup_expired"})
+				return
+			}
+		}
 		authenticated, err = input.bind(db, s.secret, now)
 	} else {
 		authenticated, err = input.login(db, now)
@@ -175,6 +204,12 @@ func (s *sessions) handle(db *sql.DB, w http.ResponseWriter, r *http.Request, no
 		s.reject(w, now)
 		return
 	}
+	if bind && s.injected == "" {
+		if err := clearSetup(); err != nil {
+			log.Print(err)
+		}
+	}
+	s.pending = ""
 	s.failures = 0
 	s.secret = nil
 	s.setup.issue(w, setupCookie, setupPath, now, 0)

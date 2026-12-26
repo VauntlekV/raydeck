@@ -310,11 +310,24 @@ async function adminApi(token, apiPath, method = "GET", body) {
   return res.status === 204 ? undefined : res.json();
 }
 
+async function readSetupToken() {
+  const tokenPath = path.join(demoLocal, "setup.token");
+  for (let i = 0; i < 20; i++) {
+    if (fs.existsSync(tokenPath)) {
+      const value = fs.readFileSync(tokenPath, "utf8").trim();
+      if (value) return value;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return process.env.RAYDECK_SETUP_TOKEN || "raydeck";
+}
+
 async function setupDemoOwner(token) {
+  const setupToken = await readSetupToken();
   const step1 = await fetch(`${API_ORIGIN}/api/session/setup`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Raydeck": "console" },
-    body: JSON.stringify({ token: "raydeck" }),
+    body: JSON.stringify({ token: setupToken }),
   });
   if (!step1.ok) {
     throw new Error(`初始化设置失败: ${step1.status} ${await step1.text()}`);
@@ -1090,6 +1103,8 @@ async function main() {
     env: {
       ...process.env,
       RAYDECK_MONITOR_ORIGIN: MONITOR_ORIGIN,
+      RAYDECK_DEFAULT_PUBLIC_ORIGIN:
+        process.env.RAYDECK_DEFAULT_PUBLIC_ORIGIN || "https://sub.demo.invalid",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

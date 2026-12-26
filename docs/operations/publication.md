@@ -8,12 +8,12 @@
 
 ## 订阅、模板与自助查询
 
-主控当前数据库基线为 `020`（含订阅令牌、客户端凭据、配置正文与自定义模板，权限 `0600`）。普通心跳与本地模拟确认不会生成正式订阅。
+主控当前数据库基线为 `027`（含订阅令牌、客户端凭据、配置正文与自定义模板，权限 `0600`）。普通心跳与本地模拟确认不会生成正式订阅。
 
 1. 在管理台「**线路**」选择目标线路编辑端点与入站参数：填写订阅 host/port、传输方式（TCP / XHTTP）与加密（明文 / TLS / Reality）。Vision 需要 TLS 或 Reality；切到 XHTTP 自动关闭 Flow，切回 TCP 仍保持关闭。点击「保存并同步」后，Agent 自动合并配置、校验并重载核心，收到 `applied` 回执后订阅才会更新，失败保留原订阅。
 2. 在「**车友与车位**」或「**订阅**」查看各车友的统一订阅链接、通用 VLESS、Mihomo 配置与免登录自助查询链接，并可在「**订阅**」页自定义全局 Mihomo YAML 模板或一键恢复默认。
 3. 订阅仅输出已确认、已回传身份、已配端点且当前未受限的分配。双端协议达到 `1.4` 时，Agent 每 2 秒检查本地 IP 封禁并实时同步变化：封禁期间管理台返回 `ipBlockUntil` / `ip_blocked`，自助查询提示「IP 受限」，通用与 Mihomo 订阅暂时隐藏该节点，5 分钟到期后自动恢复。
-4. 通过 `RAYDECK_PUBLIC_ORIGIN` 配置 HTTPS 公开源地址，禁止公开管理端口，反代禁止记录完整请求路径。
+4. 在面板配置 HTTPS 公开源地址，或用 `RAYDECK_PUBLIC_ORIGIN` 锁定，禁止公开管理端口，反代禁止记录完整请求路径。
 
 ## 入站同步与完整配置发布
 
@@ -46,7 +46,7 @@ make check-ui
 主控配置 `RAYDECK_AGENT_ORIGIN` 后自动维护 `local/agent-ca`（须随数据库一并私密备份，已有接入记录时严禁重建）：
 
 - **直连 HTTPS 端口模式**：设为服务器可达地址如 `https://control.example.invalid:18444`，`RAYDECK_AGENT_LISTEN` 默认 `:18444`，仅允许受信任网络访问且须保持 TLS 透传。
-- **复用既有 HTTPS 入口模式**：设为公开订阅源加 `/agent`（此时 `18444` 仅监听回环），反代单独匹配 `/agent` 用 HTTP/1.1 转发到本机 `18081` 同路径、允许 WebSocket Upgrade、读超时 130 秒、关闭缓存与访问日志且不转发 Cookie/Authorization。需要保留原有回环测试节点时加设 `RAYDECK_KEEP_LOCAL_AGENTS=1`。
+- **复用既有 HTTPS 入口模式**：设为公开订阅源加 `/agent`（此时 `18444` 仅监听回环），反代单独匹配 `/agent` 用 HTTP/1.1 转发到本机订阅端口同路径、允许 WebSocket Upgrade、读超时 130 秒、关闭缓存与访问日志且不转发 Cookie/Authorization。需要保留原有回环测试节点时加设 `RAYDECK_KEEP_LOCAL_AGENTS=1`。
 
 在「**服务器**」页添加服务器并复制一次性安装命令（10 分钟有效，含临时凭据，切勿贴入聊天或日志），在目标 Linux systemd 机器的 root 终端执行即可自动校摘要、领证、写入托管许可并拉起独立的 `raydeck-xray` 与 `raydeck-agent` 服务（管理端口 `127.0.0.1:19085`，初始无入站，保存并同步 `raydeck-in` 线路端点后创建入站），不触碰现有 3x-ui 或其他 Xray。
 
@@ -62,17 +62,32 @@ XR_ZIP=/abs/path/to/Xray-linux-64.zip unshare -Urn sh -ec 'ip link set lo up; py
 
 ### 首次部署主控（systemd）
 
-从 [GitHub Releases](https://github.com/VauntlekV/raydeck/releases) 下载对应架构的 `raydeck-controller-linux-<arch>.gz` 与 `SHA256SUMS`，按以下步骤初始化：
+在 Linux amd64 或 arm64 的 root 终端准备 curl、CA 根证书、Python 3、util-linux 和 systemd。Debian/Ubuntu 可先执行 `apt-get update && apt-get install -y curl ca-certificates python3 util-linux`。从可信 GitHub Release 下载主控脚本，Agent 继续使用独立的 `install.sh`。
 
-1. 创建专用用户与目录：
-   ```sh
-   useradd --system --no-create-home --shell /usr/sbin/nologin raydeck
-   install -d -m 755 /opt/raydeck /etc/raydeck
-   install -d -m 700 -o raydeck -g raydeck /var/lib/raydeck
-   ```
-2. 校验并解压主控二进制至 `/opt/raydeck/raydeck-controller`（权限 `0755`），按需在 `/etc/raydeck/env`（权限 `0600`）配置 `RAYDECK_PUBLIC_ORIGIN`、`RAYDECK_AGENT_ORIGIN` 与 `RAYDECK_MONITOR_ORIGIN`。
-3. 安装 [deploy/raydeck.service](../../deploy/raydeck.service) 至 `/etc/systemd/system/raydeck.service`，执行 `systemctl daemon-reload && systemctl enable --now raydeck`。
-4. 如需管理台一键在线更新，将 [deploy/update.py](../../deploy/update.py) 放入 `/opt/raydeck/`，安装 [raydeck-update.socket](../../deploy/raydeck-update.socket) 与 [raydeck-update@.service](../../deploy/raydeck-update@.service) 后执行 `systemctl daemon-reload && systemctl enable --now raydeck-update.socket`。若从自定义 Fork 分发，可在 systemd service 中设置 `Environment=RAYDECK_GITHUB_REPO=owner/repo`。
+```sh
+curl -qfsSL --proto '=https' --proto-redir '=https' https://github.com/VauntlekV/raydeck/releases/latest/download/install-controller.sh -o install-controller.sh &&
+  sh install-controller.sh
+```
+
+首次安装随机分配管理和订阅端口，范围 20000–29999，排除本机临时端口、保留端口、已占用端口和其他服务端口。两者只监听回环。重装保留端口、账号、数据库和 CA。已有接入记录但缺少 `local/agent-ca` 时须从同一备份恢复。未提供 Agent 地址时，安装器默认禁用接入。
+
+```sh
+sh install-controller.sh install --non-interactive --admin-port random --public-port 25918 \
+  --public-origin https://sub.example.com --agent-origin https://sub.example.com/agent \
+  --agent-port 25444 --monitor-origin http://127.0.0.1:9000
+sh install-controller.sh status
+sh install-controller.sh configure --non-interactive --admin-port 25311
+sh install-controller.sh --print-caddy
+sh install-controller.sh --print-nginx
+```
+
+- 可用 `--version vX.Y.Z` 固定版本。参数优先于同名 `RAYDECK_*` 环境变量，再沿用已有配置，最后采用首次默认值。例如 `RAYDECK_ADMIN_PORT`、`RAYDECK_PUBLIC_ORIGIN`、`RAYDECK_LOCK_PUBLIC_ORIGIN=1` 和 `RAYDECK_NON_INTERACTIVE=1`。交互时回车沿用，地址输入 `-` 清空。只通过脚本调整端口，重启生效后同步更新 SSH 隧道和反代。
+- 按输出执行 SSH 命令，将 VPS 地址替换为实际主机。首次在可信终端读取 `/var/lib/raydeck/local/setup.token`（0600），通过隧道设置账号、密码和 TOTP。随机令牌 24 小时有效，绑定后删除。过期重启会重签，未绑定时也可在 `/var/lib/raydeck` 运行 `runuser -u raydeck -- /opt/raydeck/raydeck-controller --reset-setup-token`。已绑定账号拒绝重签。不要将输出转入日志。
+- 首次提供的订阅地址写入 `RAYDECK_DEFAULT_PUBLIC_ORIGIN`，仅在数据库尚无记录时导入。面板修改需当前密码与已启用的动态码，清空后重启仍为空。`--lock-public-origin` 或已有非空 `/etc/raydeck/env` 中的 `RAYDECK_PUBLIC_ORIGIN` 强制覆盖并锁定地址。解除锁定需移除该覆盖后重启。修改订阅域名后同步调整 DNS、证书和反代，Agent 地址与证书独立维护。
+- 代理只放行 `/sub/`、`/mihomo/`、`/lookup/` 和可选精确路径 `/agent`。关闭访问日志、缓存，清除 Cookie 和 Authorization，用连接来源覆盖 X-Real-IP。Nginx 片段需补证书。管理接口始终走 SSH。WebSocket 转发至订阅监听端口，内层 mTLS 端口只绑定回环。
+- 服务从 `/etc/raydeck/env` 读取配置。手工运行时 `RAYDECK_ADMIN_LISTEN` 和 `RAYDECK_PUBLIC_LISTEN` 默认分别为 `127.0.0.1:18080`、`127.0.0.1:18081`。`RAYDECK_AGENT_MODE` 可取 `disabled`、`local`、`direct`、`websocket`，省略时按 Agent 地址、开发证书、禁用的次序推导。三种启用模式的 `RAYDECK_AGENT_LISTEN` 默认依次为 `127.0.0.1:18443`、`:18444`、`127.0.0.1:18444`。
+- 安装与更新共用 `/run/raydeck-update.lock`。安装器按固定标签校验 SHA-256，替换后经 `RAYDECK_HEALTH_SOCKET=/run/raydeck/health.sock` 请求 `GET /healthz` 核对 ready 和 revision。失败恢复原文件与数据。更新器仅回滚到无套接字的旧版时回退检查回环管理端口。
+- `sh install-controller.sh uninstall` 保留配置与数据。仅在确认备份且需要彻底删除时追加 `--purge`，会清理 `/etc/raydeck`、`/var/lib/raydeck` 和 `/opt/raydeck`。
 
 ### 主控发布与更新
 
@@ -83,7 +98,7 @@ XR_ZIP=/abs/path/to/Xray-linux-64.zip unshare -Urn sh -ec 'ip link set lo up; py
    git tag v0.1.0
    git push origin v0.1.0
    ```
-2. 发布工作流会自动运行前端单测、Rust Agent 的 x86_64 musl 测试、`go test ./...`、`go vet ./...` 与 `python3 -B -m unittest discover -s deploy`，随后调用 [deploy/build-distribution.sh](../../deploy/build-distribution.sh) 构建 `agent-{amd64,arm64}.gz`、`install.sh`（内嵌对应标签与摘要），将精确的 `releaseRepo`、`releaseTag` 与 `installerSHA256` 注入前端后构建 `raydeck-controller-linux-{amd64,arm64}.gz` 与 `raydeck-ops-linux-{amd64,arm64}.gz`，生成 `release.json` 和 `SHA256SUMS`，完成产物自检后发布至 GitHub Release。
+2. 发布工作流会自动运行前端单测、Rust Agent 的 x86_64 musl 测试、`go test ./...`、`go vet ./...` 与 `python3 -B -m unittest discover -s deploy`，随后调用 [deploy/build-distribution.sh](../../deploy/build-distribution.sh) 构建 `agent-{amd64,arm64}.gz`、`install.sh`（内嵌对应标签与摘要），将精确的 `releaseRepo`、`releaseTag` 与 `installerSHA256` 注入前端后构建 `raydeck-controller-linux-{amd64,arm64}.gz` 与 `raydeck-ops-linux-{amd64,arm64}.gz`，将 `install-controller.sh`、`update.py`、三个 systemd 单元和 `release.json` 一并纳入 `SHA256SUMS`，完成产物自检后发布至 GitHub Release。
 3. **自动检查与一键更新**：主控启动后立即并在后台**每 15 分钟自动检查一次** GitHub Releases 的 `release.json`（结果缓存在主控内存，避免多标签页放大外部请求）。检测到更高 SemVer 版本后，管理台顶栏版本号按钮会自动点亮「**有更新**」徽标；点击顶栏版本号或进入「**系统 → 系统信息 → 主控更新**」核对版本号后点击「立即更新」，更新服务会自动根据当前 CPU 架构校验 `SHA256SUMS` 与下载包摘要（用于文件完整性校验，发布来源由 GitHub Releases 不可变标签工作流保障）、在同一文件系统备份 SQLite 并重启主控，健康检查失败自动回滚。Agent 仍按节点独立升级。
 
 故障排查使用 `journalctl -u raydeck` 与 `journalctl -u 'raydeck-update@*'`；`/opt/raydeck/backup-*` 与 `/var/lib/raydeck/.raydeck-backup-*` 含敏感快照（仅 root 可读），确认恢复点稳定后按需清理。

@@ -19,18 +19,21 @@ type routeConflict string
 func (e routeConflict) Error() string { return "route_" + string(e) }
 
 func (s Service) extraRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("PUT /settings/public-origin", s.putOrigin)
 	mux.HandleFunc("GET /system", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		var owner string
 		var auto bool
 		err := s.DB.QueryRowContext(r.Context(), `SELECT coalesce((SELECT username FROM console_owner WHERE id=1),''),`+AgentAutoUpdateSQL).Scan(&owner, &auto)
-		result(w, map[string]any{"agentAutoUpdate": auto, "revision": s.Revision, "ownerUsername": owner, "publicOrigin": s.PublicOrigin,
+		o := s.origin()
+		result(w, map[string]any{"adminListen": s.AdminListen, "publicListen": s.PublicListen, "agentMode": s.AgentMode, "agentOrigin": s.AgentOrigin, "agentListen": s.AgentListen, "publicOriginSource": o.Source, "publicOriginEditable": o.Editable, "agentAutoUpdate": auto, "revision": s.Revision, "ownerUsername": owner, "publicOrigin": o.Origin,
 			"monitorConfigured": s.MonitorOrigin != "", "enrollmentEnabled": s.Invite != nil, "serverTime": s.Now().UnixMilli()}, err)
 	})
 	mux.HandleFunc("GET /links", func(w http.ResponseWriter, r *http.Request) {
+		origin := s.origin().Origin
 		links, err := query(r.Context(), s.DB, `SELECT m.id,l.member IS NOT NULL,coalesce(l.fetched,0)
  FROM members m LEFT JOIN access_links l ON l.member=m.id ORDER BY m.nickname,m.id`, func(rows *sql.Rows, v *linkStatus) error {
-			v.PublicOrigin = s.PublicOrigin
+			v.PublicOrigin = origin
 			return rows.Scan(&v.MemberID, &v.Initialized, &v.Fetched)
 		})
 		result(w, links, err)

@@ -27,7 +27,7 @@ func TestDeleteMemberWithSeats(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO members VALUES('m','fixture'),('other','second');
- INSERT INTO access_links VALUES('m','sub','lookup',0),('other','other-sub','other-query',0);
+ INSERT INTO access_links VALUES('m','ABCDEFGHIJKLMNOPQRSTUVWXYZ','BCDEFGHIJKLMNOPQRSTUVWXYZA',0),('other','other-sub','other-query',0);
  INSERT INTO nodes(id,major,minor,last_seen) VALUES('n',1,3,1); INSERT INTO managed_nodes VALUES('n',1);
  INSERT INTO routes VALUES('r','g','n','entry'),('wait','w','n','other');
  INSERT INTO routing_rule_members VALUES('default-block-bt','m')`)
@@ -70,8 +70,8 @@ func TestDeleteMemberWithSeats(t *testing.T) {
 	request(t, h, "GET", "/seats/"+live, "", 404)
 	request(t, h, "GET", "/seats/"+pending, "", 404)
 	request(t, h, "PUT", "/seats/"+live+"/pause", `{"paused":false}`, 404)
-	request(t, s.Public(), "GET", "/sub/sub", "", 404)
-	request(t, s.Public(), "GET", "/lookup/lookup", "", 404)
+	request(t, s.Public(), "GET", "/sub/ABCDEFGHIJKLMNOPQRSTUVWXYZ", "", 404)
+	request(t, s.Public(), "GET", "/lookup/BCDEFGHIJKLMNOPQRSTUVWXYZA", "", 404)
 	check(`(SELECT count(*)=3 FROM retired_seats) AND NOT EXISTS(SELECT 1 FROM current_assignments)
  AND NOT EXISTS(SELECT 1 FROM pending_assignments) AND EXISTS(SELECT 1 FROM access_links WHERE member='other')
  AND (SELECT enabled=0 FROM routing_rules WHERE id='default-block-bt')
@@ -93,7 +93,7 @@ func TestDeleteMemberWithSeats(t *testing.T) {
 func TestDeleteSingleSeat(t *testing.T) {
 	now := time.Now()
 	s, h := extensionService(t, &now)
-	if _, err := s.DB.Exec(`INSERT INTO members VALUES('m','test'); INSERT INTO access_links VALUES('m','sub','lookup',0)`); err != nil {
+	if _, err := s.DB.Exec(`INSERT INTO members VALUES('m','test'); INSERT INTO access_links VALUES('m','ABCDEFGHIJKLMNOPQRSTUVWXYZ','BCDEFGHIJKLMNOPQRSTUVWXYZA',0)`); err != nil {
 		t.Fatal(err)
 	}
 	o := Opening{MemberID: "m", GroupID: "g", Quota: 100, Expires: now.AddDate(0, 1, 0).UnixMilli()}
@@ -103,7 +103,7 @@ func TestDeleteSingleSeat(t *testing.T) {
 	}
 	request(t, h, "DELETE", "/seats/"+id, "", 204)
 	request(t, h, "DELETE", "/seats/"+id, "", 404)
-	request(t, s.Public(), "GET", "/sub/sub", "", 200)
+	request(t, s.Public(), "GET", "/sub/ABCDEFGHIJKLMNOPQRSTUVWXYZ", "", 200)
 	if _, err = s.Open(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}

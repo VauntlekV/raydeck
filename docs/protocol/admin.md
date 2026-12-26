@@ -1,6 +1,6 @@
 # 管理与公开 API
 
-主控管理入口监听 `http://127.0.0.1:18080/api/admin`（及 `GET /api/nodes`），仅限本机或 SSH 隧道访问，严禁公网暴露或普通反代。公开订阅与自助查询单独监听 `http://127.0.0.1:18081`。
+[一键安装](../operations/publication.md#主控首次部署与更新)默认随机分配回环端口，下文示例使用开发默认值。主控管理入口监听 `http://127.0.0.1:18080/api/admin`（及 `GET /api/nodes`），仅限本机或 SSH 隧道访问，严禁公网暴露或普通反代。公开订阅与自助查询单独监听 `http://127.0.0.1:18081`。
 
 主控每次启动自动轮换 `local/admin.token`（权限 `0600`），供自动化脚本使用 `Authorization: Bearer <token>` 调用，与浏览器机主会话互不通用。请勿将令牌写入 URL、日志或前端构建产物：
 
@@ -58,7 +58,7 @@ raydeck_admin /seats
 浏览器请求须同源并带 `X-Raydeck: console`，会话 Cookie 为 `HttpOnly; SameSite=Strict; Path=/api/`，固定 8 小时有效；重新登录、退出（`DELETE /api/session`）或主控重启均使旧会话失效，连续 5 次认证失败限流 1 分钟（`429`）。
 
 1. `GET /api/session` 验证当前会话（204 / 401）；未登录时 `GET /api/session/setup` 查询 `initialized`。
-2. 首次初始化：`POST /api/session/setup` 提交首次令牌获取 Base32 密钥与 10 分钟临时设置 Cookie，随后 `POST /api/session/setup/bind` 提交 `username`（1–64 字符）、`password`（12–128 字符）、六位 TOTP `code` 完成绑定并关闭首次入口。
+2. 首次初始化：`POST /api/session/setup` 提交 `{"token":"…"}`，使用 `local/setup.token` 中 24 小时有效的随机令牌获取 Base32 密钥与 10 分钟临时设置 Cookie，随后 `POST /api/session/setup/bind` 提交 `username`（1–64 字符）、`password`（12–128 字符）、六位 TOTP `code` 完成绑定并删除令牌，永久关闭首次入口。
 3. 常规登录：`POST /api/session` 提交 `username`、`password` 及 `code`；若机主已在系统设置中关闭 TOTP（`totpEnabled: false`），则不再校验 `code`（详见 `internal/controller/admin/owner.go`）。
 
 已登录机主可通过以下接口管理账号与两步验证（路径相对 `/api/admin`）：
@@ -138,7 +138,9 @@ raydeck_admin /seats
 - `GET /members/{id}/preview`：返回通用 VLESS 订阅文本（不更新 `fetched`）。
 - `GET`、`PUT`、`DELETE /subscriptions/template`：读取、保存自定义 Mihomo YAML 模板或恢复内置默认模板（`internal/controller/admin/mihomo.yaml`，默认国内域名与 IP 直连）。
 
-公开端口 `127.0.0.1:18081` 仅支持 `GET`/`HEAD`：
+订阅和查量路由在查询前按 IP 每分钟限 120 次，最多记录 4096 个 IP，超限返回 429，令牌格式异常返回 404。仅信任回环反代覆盖的 `X-Real-IP`，反代需关闭缓存、访问日志并删除 Cookie 和 Authorization。
+
+公开订阅端口（开发默认 `127.0.0.1:18081`）仅支持 `GET`/`HEAD`：
 - `/sub/{subscription}`：浏览器 HTML 展示流量与三类链接（不计 `fetched`）；`format=vless` 优先返回 VLESS，`format=mihomo` 或 Clash/Mihomo/Stash/FlClash/Meta UA 返回 Mihomo YAML，其余返回逐行 VLESS；响应携带 `Profile-Title`、`Profile-Web-Page-Url` 与 `Subscription-Userinfo`。
 - `/mihomo/{subscription}`：固定返回 Mihomo YAML。
 - `/lookup/{lookup}`：浏览器返回 UTC+8 免登录查询页（无订阅地址），非浏览器返回 JSON。
@@ -163,6 +165,10 @@ raydeck_admin /seats
 
 ## 运维、探针、统计与主控更新
 
+`publicOriginSource` 依次为环境覆盖 `env`、数据库 `database`、未配置 `unset`。未配置返回空串。只有环境覆盖禁止面板编辑，返回 409 `public_origin_locked`。非空地址要求 HTTPS 源，支持域名、IPv4、方括号 IPv6 和有效端口，允许单个尾斜杠。无效返回 400 `invalid_input`。当前密码错误返回 401 `invalid_password`，启用 TOTP 时错误或重复动态码返回 401 `invalid_code`。
+
+`agentMode` 为 `disabled`、`local`、`direct` 或 `websocket`。禁用时 Agent 监听地址为空，接入关闭。面板只读监听信息。
+
 `GET /monitor` 的 `nodes[].metrics.net_rx` 和 `net_tx` 分别为网卡实时下载和上传速率（B/s）。上游提供 `metrics` 但省略速率字段时，对应值为 0。
 
 `GET /monitor` 的 `nodes[].pings` 按 `task_id` 升序列出探测任务。每项含任务名 `name`、最新样本延迟 `latency_ms`、上游一小时汇总丢包率 `loss`（缺省为 0）和采样时间 `checked_at`（Unix 毫秒）。超时、负延迟或无样本时延迟为 `null`，无样本时时间为 0。每项的 `history` 复用同一次请求，按时间升序保留最近 10 个不同时间点，重复时间取最后一条。每点包含 Unix 毫秒 `ts` 和可为 `null` 的 `latency_ms`，无样本时为 `[]`。
@@ -171,7 +177,8 @@ raydeck_admin /seats
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /system` | 返回 `revision`、`ownerUsername`、`publicOrigin`、`monitorConfigured`、`enrollmentEnabled`、`serverTime` |
+| `GET /system` | 返回 `agentAutoUpdate`、`revision`、`ownerUsername`、`publicOrigin`、`publicOriginSource`、`publicOriginEditable`、`adminListen`、`publicListen`、`agentMode`、`agentOrigin`、`agentListen`、`monitorConfigured`、`enrollmentEnabled`、`serverTime` |
+| `PUT /settings/public-origin` | 提交 `{"origin":"https://sub.example.com","currentPassword":"…","code":"123456"}`。空串清除，成功返回 200 和三个 publicOrigin 字段。仅影响订阅与查量 |
 | `GET /imports` / `POST /imports/{id}/confirm` | 查看四库暂存候选、冲突与外部引用；确认创建暂停车位 |
 | `GET /audit` | 按 ID 倒序每次最多 100 条操作审计（支持 `action`、`target`、`before` 游标） |
 | `GET /reviews` / `GET`、`POST /settlements` | 查看待核对异常读数与执行非负增量补账结算 |

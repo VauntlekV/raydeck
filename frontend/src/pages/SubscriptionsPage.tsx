@@ -2,7 +2,6 @@ import type { CSSProperties } from "react";
 import { useEffect, useState } from "react";
 import { Check, Copy, FileCode2, Link2, RefreshCw, RotateCcw } from "lucide-react";
 import type {
-  LinkSet,
   Member,
   MemberLinkSummary,
   Seat,
@@ -15,12 +14,23 @@ import {
   resetSubscriptionTemplate,
   saveSubscriptionTemplate,
 } from "../api";
+import {
+  buildMemberSubscriptionUrls,
+  normalizePublicOrigin,
+} from "../publicOrigin";
+
+type CachedTokens = {
+  subscription: string;
+  lookup: string;
+  fetched: number;
+};
 
 export function SubscriptionsPage({
   members,
   seats,
   links,
   publicOrigin,
+  onOpenPublicOriginSettings,
   onRefresh,
   onToast,
 }: {
@@ -28,15 +38,17 @@ export function SubscriptionsPage({
   seats: Seat[];
   links: MemberLinkSummary[];
   publicOrigin: string;
+  onOpenPublicOriginSettings?: () => void;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, tone?: ToastItem["tone"]) => void;
 }) {
   const linkMap = new Map(links.map((l) => [l.memberId, l]));
+  const effectiveOrigin = normalizePublicOrigin(publicOrigin);
   const [savedYaml, setSavedYaml] = useState<string | null>(null);
   const [draftYaml, setDraftYaml] = useState("");
   const [loadFailed, setLoadFailed] = useState(false);
   const [savingTpl, setSavingTpl] = useState(false);
-  const [tokenCache, setTokenCache] = useState<Record<string, LinkSet>>({});
+  const [tokenCache, setTokenCache] = useState<Record<string, CachedTokens>>({});
   const [busyMember, setBusyMember] = useState<string | null>(null);
 
   useEffect(() => {
@@ -94,23 +106,37 @@ export function SubscriptionsPage({
     m: Member,
     kind: "sub" | "mihomo" | "lookup",
   ) => {
+    if (!effectiveOrigin) {
+      onToast("请先在「系统 → 系统信息」配置 HTTPS 订阅域名", "warning");
+      return;
+    }
     setBusyMember(m.id);
     try {
       let set = tokenCache[m.id];
       if (!set) {
-        set = await loadMemberLinks(m.id, "");
+        const res = await loadMemberLinks(m.id, "");
+        set = {
+          subscription: res.subscription,
+          lookup: res.lookup,
+          fetched: res.fetched,
+        };
         setTokenCache((prev) => ({ ...prev, [m.id]: set }));
       }
-      const origin = (set.publicOrigin || publicOrigin || window.location.origin).replace(
-        /\/$/,
-        "",
+      const urls = buildMemberSubscriptionUrls(
+        effectiveOrigin,
+        set.subscription,
+        set.lookup,
       );
+      if (!urls) {
+        onToast("请先在「系统 → 系统信息」配置 HTTPS 订阅域名", "warning");
+        return;
+      }
       if (kind === "sub") {
-        copy(`${origin}/sub/${set.subscription}`, `${m.nickname} 通用订阅`);
+        copy(urls.unified, `${m.nickname} 通用订阅`);
       } else if (kind === "mihomo") {
-        copy(`${origin}/mihomo/${set.subscription}`, `${m.nickname} Mihomo`);
+        copy(urls.mihomo, `${m.nickname} Mihomo`);
       } else {
-        copy(`${origin}/lookup/${set.lookup}`, `${m.nickname} 查询页`);
+        copy(urls.lookup, `${m.nickname} 查询页`);
       }
     } catch (e) {
       onToast(e instanceof Error ? e.message : "读取订阅链接失败", "error");
@@ -125,8 +151,15 @@ export function SubscriptionsPage({
   ) => {
     setBusyMember(m.id);
     try {
-      const set = await loadMemberLinks(m.id, reset);
-      setTokenCache((prev) => ({ ...prev, [m.id]: set }));
+      const res = await loadMemberLinks(m.id, reset);
+      setTokenCache((prev) => ({
+        ...prev,
+        [m.id]: {
+          subscription: res.subscription,
+          lookup: res.lookup,
+          fetched: res.fetched,
+        },
+      }));
       await onRefresh();
       onToast(
         reset === "" ? `已生成「${m.nickname}」订阅链接` : `已重置「${m.nickname}」订阅链接`,
@@ -197,10 +230,39 @@ export function SubscriptionsPage({
           <div className="hw-plate-title">
             <Link2 size={16} /> 订阅链接 ({members.length})
           </div>
-          <span className="spec-tag mono">
-            {publicOrigin || window.location.origin}
+          <span
+            className={`spec-tag mono${effectiveOrigin ? "" : " spec-tag-signal"}`}
+          >
+            {effectiveOrigin || "未配置订阅域名"}
           </span>
         </div>
+
+        {!effectiveOrigin && (
+          <div
+            className="plate-card"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 10,
+              borderColor: "var(--signal)",
+            }}
+          >
+            <div style={{ fontSize: 13, color: "var(--ink-2)" }}>
+              尚未配置订阅公开地址。请先在「系统 → 系统信息」填写可访问的 HTTPS 域名，再复制分享给车友。
+            </div>
+            {onOpenPublicOriginSettings && (
+              <button
+                type="button"
+                className="key key-sm key-signal"
+                onClick={onOpenPublicOriginSettings}
+              >
+                前往配置域名
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="plate-grid-3">
           {members.map((m, idx) => {
@@ -237,21 +299,24 @@ export function SubscriptionsPage({
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <button
                       className="key key-sm key-dark"
-                      disabled={disabled}
+                      disabled={disabled || !effectiveOrigin}
+                      title={!effectiveOrigin ? "请先配置订阅域名" : undefined}
                       onClick={() => void ensureAndCopy(m, "sub")}
                     >
                       <Copy size={12} /> 通用订阅
                     </button>
                     <button
                       className="key key-sm"
-                      disabled={disabled}
+                      disabled={disabled || !effectiveOrigin}
+                      title={!effectiveOrigin ? "请先配置订阅域名" : undefined}
                       onClick={() => void ensureAndCopy(m, "mihomo")}
                     >
                       Mihomo
                     </button>
                     <button
                       className="key key-sm"
-                      disabled={disabled}
+                      disabled={disabled || !effectiveOrigin}
+                      title={!effectiveOrigin ? "请先配置订阅域名" : undefined}
                       onClick={() => void ensureAndCopy(m, "lookup")}
                     >
                       <Link2 size={12} /> 查询页

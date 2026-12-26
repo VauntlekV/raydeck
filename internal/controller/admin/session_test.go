@@ -23,7 +23,7 @@ func TestOwnerSession(t *testing.T) {
 	}
 	defer db.Close()
 	newHandler := func() http.Handler {
-		return Protect(db, "test-only", func() time.Time { return now }, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+		return Protect(db, "test-only", "setup-test", func() time.Time { return now }, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
 	}
 	h := newHandler()
 	var body any
@@ -61,6 +61,8 @@ func TestOwnerSession(t *testing.T) {
 	setup := "session/setup"
 	bind := setup + "/bind"
 	body = map[string]string{"token": "raydeck"}
+	call("POST", setup, "", "", nil, true, 401)
+	body = map[string]string{"token": "setup-test"}
 	call("POST", setup, "", "", nil, false, 401)
 	call("POST", setup, "", "https://invalid.example", nil, true, 403)
 	call("GET", "nodes", "raydeck", "", nil, false, 401)

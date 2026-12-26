@@ -39,11 +39,13 @@ function totp(key, offset = 0) {
       page.getByText(text, { exact: true }).first().waitFor();
 
     // 1. First-time setup & 2FA bind
+    const setupToken =
+      process.argv[3] || process.env.RAYDECK_SETUP_TOKEN || "raydeck";
     await page.goto(process.argv[2]);
     await fill("token", "not-valid");
     await click("继续设置");
     await page.locator("[role=alert]").waitFor();
-    await fill("token", "raydeck");
+    await fill("token", setupToken);
     await click("继续设置");
     const key = (await page.getByTestId("setup-key").innerText()).trim();
     const enterCredentials = async (offset) => {
@@ -51,7 +53,7 @@ function totp(key, offset = 0) {
       await fill("password", "synthetic-passphrase");
       await fill("code", totp(key, offset));
     };
-    await enterCredentials(0);
+    await enterCredentials(-1);
     await click("验证并绑定");
     await wait("当期全员已用流量");
 
@@ -476,8 +478,9 @@ function totp(key, offset = 0) {
     await click("保存");
     await page.getByText(/· 验收备注/).waitFor();
 
-    // Subscription drawer
+    // Subscription drawer (initially unset public origin must block copying invalid link)
     await click("订阅与自助查询");
+    await wait("尚未配置订阅公开域名");
     await wait("重置查询");
     await click("节点预览");
     await page.locator(".code-box").waitFor();
@@ -558,7 +561,18 @@ function totp(key, offset = 0) {
     await page.getByRole("button", { name: /^操作记录/ }).click();
     await page.locator('select[aria-label="筛选操作类型"]').waitFor();
     await click("系统信息");
+    await wait("网络与访问");
     await wait("主控更新");
+    await fill("publicOrigin", "https://sub.example.invalid/");
+    await click("保存域名");
+    await wait("确认修改订阅公开域名");
+    await fill("originAuthPassword", "synthetic-passphrase");
+    await fill("originAuthCode", totp(key, 0));
+    await click("确认保存");
+    await wait("订阅公开域名已保存并生效");
+    await click("Caddy 模板");
+    await page.locator("pre.code-box").filter({ hasText: "sub.example.invalid" }).waitFor();
+    await click("Caddy 模板");
     await wait("三网回程探测目标");
     await click("华东 · 上海");
     if ((await page.locator("#trace-ct4").inputValue()) !== "sh-ct-v4.ip.zstaticcdn.com:80")
@@ -591,6 +605,8 @@ function totp(key, offset = 0) {
 
     // 12. Logout & re-login
     await page.setViewportSize({ width: 1440, height: 900 });
+    await clickNav("订阅");
+    await wait("https://sub.example.invalid");
     await page.getByRole("button", { name: "退出登录" }).click();
     await wait("机主登录");
     await page.reload();

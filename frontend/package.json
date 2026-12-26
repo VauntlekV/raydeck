@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "dev:demo": "node dev-demo.mjs",
-    "test": "node --test outboundLink.test.js agentVersion.test.js updateNotes.test.js carrierPresets.test.js",
+    "test": "node --test outboundLink.test.js agentVersion.test.js updateNotes.test.js carrierPresets.test.js publicOrigin.test.js",
     "build": "tsc --noEmit && vite build && touch dist/.keep"
   },
   "dependencies": {

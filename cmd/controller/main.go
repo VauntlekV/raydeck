@@ -4,10 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"raydeck/frontend"
 	management "raydeck/internal/controller/admin"
@@ -16,26 +17,36 @@ import (
 	"raydeck/internal/protocol"
 	"raydeck/migrations"
 	"raydeck/migrations/controller"
-	"strings"
 	"syscall"
 	"time"
 )
 
-func publicOrigin(raw string) (string, error) {
-	if raw == "" {
-		return "http://127.0.0.1:18081", nil
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || (raw != "https://"+u.Host && raw != "https://"+u.Host+"/") {
-		return "", url.InvalidHostError("invalid RAYDECK_PUBLIC_ORIGIN")
-	}
-	return "https://" + u.Host, nil
-}
-
 func main() {
-	origin, err := publicOrigin(os.Getenv("RAYDECK_PUBLIC_ORIGIN"))
+	reset := flag.Bool("reset-setup-token", false, "重新签发初始化令牌")
+	flag.Parse()
+	syscall.Umask(0077)
+	if err := os.MkdirAll("local", 0700); err != nil {
+		log.Fatal(err)
+	}
+	if *reset {
+		if _, err := os.Stat("local/controller.db"); err != nil {
+			log.Fatal(err)
+		}
+		db, err := migrations.Open("local/controller.db", controller.Files)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer db.Close()
+		token, err := management.PrepareSetup(db, true)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(token)
+		return
+	}
+	c, err := config()
 	if err != nil {
-		log.Fatal("RAYDECK_PUBLIC_ORIGIN 仅接受 HTTPS 源地址")
+		log.Fatal(err)
 	}
 	monitor, err := management.MonitorOrigin(os.Getenv("RAYDECK_MONITOR_ORIGIN"))
 	if err != nil {
@@ -45,11 +56,7 @@ func main() {
 	if err != nil {
 		log.Fatal("请先运行 make controller: ", err)
 	}
-	syscall.Umask(0077)
-	if err := os.MkdirAll("local", 0700); err != nil {
-		log.Fatal(err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:18080")
+	listener, err := net.Listen("tcp", c.AdminListen)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -62,12 +69,17 @@ func main() {
 		log.Fatal(err)
 	}
 	s := nodes.Service{Revision: revision, DB: db, Now: time.Now, Signal: new(nodes.Signal)}
-	api := management.Service{Revision: revision, PublicOrigin: origin, MonitorOrigin: monitor, DB: db, Now: time.Now, Notify: s.Signal.Notify}
+	if _, err = management.PrepareSetup(db, false); err != nil {
+		log.Fatal(err)
+	}
+	origin, err := management.LoadOrigin(db, os.Getenv("RAYDECK_PUBLIC_ORIGIN"), os.Getenv("RAYDECK_DEFAULT_PUBLIC_ORIGIN"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	api := management.Service{Runtime: c, Revision: revision, Origin: origin, MonitorOrigin: monitor, DB: db, Now: time.Now, Notify: s.Signal.Notify}
 	mux := s.Handler()
-	addr := "127.0.0.1:18443"
 	var cfg *tls.Config
-	socket := false
-	if remote := os.Getenv("RAYDECK_AGENT_ORIGIN"); remote != "" {
+	if remote := c.AgentOrigin; remote != "" {
 		a, e := enroll.Open(db, remote, "local/agent-ca")
 		if e != nil {
 			log.Fatal(e)
@@ -75,7 +87,6 @@ func main() {
 		cfg = a.TLS
 		mux = a.Handler(mux)
 		api.Invite = a.Invite
-		socket = strings.HasSuffix(remote, "/agent")
 		if os.Getenv("RAYDECK_KEEP_LOCAL_AGENTS") == "1" {
 			local, e := protocol.TLS("local/pki", "controller")
 			if e != nil {
@@ -83,45 +94,47 @@ func main() {
 			}
 			serveAgents("127.0.0.1:18443", s.Handler(), local)
 		}
-		addr = os.Getenv("RAYDECK_AGENT_LISTEN")
-		if socket {
-			addr = "127.0.0.1:18444"
-		}
-		if addr == "" {
-			addr = ":18444"
-		}
-	} else {
+	} else if c.AgentMode == "local" {
 		cfg, err = protocol.TLS("local/pki", "controller")
 		if err != nil {
 			log.Fatal(err)
 		}
 	}
-	serveAgents(addr, mux, cfg)
+	if cfg != nil {
+		serveAgents(c.AgentListen, mux, cfg)
+	}
 	token := rand.Text()
 	if err = writeToken(token); err != nil {
 		log.Fatal(err)
 	}
-	public := http.Server{Addr: "127.0.0.1:18081", Handler: api.Public(), ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
-	if socket {
-		public.Handler = agentSocket(public.Handler)
+	public := http.Server{Addr: c.PublicListen, Handler: api.Public(), ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
+	if c.AgentMode == "websocket" {
+		public.Handler = socketHandler(public.Handler, c.AgentListen)
 	}
-	go func() { log.Fatal(public.ListenAndServe()) }()
+	pub, err := net.Listen("tcp", public.Addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	go func() { log.Fatal(public.Serve(pub)) }()
 	updater := newUpdateChecker("/run/raydeck-update.sock")
 	updater.Start(context.Background(), updateCheckInterval)
-	handler := consoleHandler(ui, s, api.Handler(), token, updater)
+	handler := consoleHandler(ui, s, api.Handler(), token, "", updater)
 	console := http.Server{Handler: handler, WriteTimeout: 10 * time.Second, ReadTimeout: 5 * time.Second}
-	log.Print("本地管理页 http://127.0.0.1:18080")
+	if err = serveHealth(os.Getenv("RAYDECK_HEALTH_SOCKET")); err != nil {
+		log.Fatal(err)
+	}
+	log.Print("本地管理页 http://", c.AdminListen)
 	log.Fatal(console.Serve(listener))
 }
 
-func consoleHandler(ui http.Handler, s nodes.Service, api http.Handler, token string, updater *updateChecker) http.Handler {
+func consoleHandler(ui http.Handler, s nodes.Service, api http.Handler, token, setupToken string, updater *updateChecker) http.Handler {
 	admin := http.NewServeMux()
 	protected := http.NewServeMux()
 	update := updater.Handler()
 	protected.Handle("GET /api/admin/update", update)
 	protected.Handle("POST /api/admin/update", update)
 	protected.Handle("/api/admin/", http.StripPrefix("/api/admin", api))
-	admin.Handle("127.0.0.1/api/", management.Protect(s.DB, token, time.Now, protected))
+	admin.Handle("127.0.0.1/api/", management.Protect(s.DB, token, setupToken, time.Now, protected))
 	protected.HandleFunc("GET /api/nodes", s.List)
 	pages := http.NewServeMux()
 	pages.Handle("GET /", ui)
