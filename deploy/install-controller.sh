@@ -62,6 +62,13 @@ SERVICES = UNITS[:2]
 SHORTCUT = Path("/usr/local/bin/raydeck")
 AGENT = "raydeck-agent.service"
 XRAY = "raydeck-xray.service"
+AGENT_DIR = Path("/opt/raydeck-agent")
+AGENT_CLEANUP_CMD = (
+    "systemctl disable --now raydeck-agent.service raydeck-xray.service",
+    "rm -f /etc/systemd/system/raydeck-agent.service /etc/systemd/system/raydeck-xray.service",
+    "systemctl daemon-reload",
+    "[ ! -L /opt/raydeck-agent ] && find /opt/raydeck-agent -xdev -depth -delete",
+)
 NGINX_CONF = Path("/etc/nginx/conf.d/raydeck.conf")
 CADDY_CONF = Path("/etc/caddy/conf.d/raydeck.caddy")
 CADDYFILE = Path("/etc/caddy/Caddyfile")
@@ -638,7 +645,78 @@ def installed():
     return MARKER.is_file() and BIN.is_file()
 
 
-def uninstall(purge):
+def enrolled_nodes():
+    if not (DATA / "controller.db").is_file():
+        return []
+    try:
+        return json.loads(local("""
+import json
+db = sqlite3.connect('file:controller.db?mode=ro', uri=True)
+tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+found = set()
+if 'nodes' in tables:
+    cols = {row[1] for row in db.execute("PRAGMA table_info(nodes)")}
+    if {'id', 'major', 'last_seen'}.issubset(cols):
+        found.update(row[0] for row in db.execute("SELECT id FROM nodes WHERE major > 0 OR last_seen > 0"))
+if 'agent_enrollment' in tables:
+    cols = {row[1] for row in db.execute("PRAGMA table_info(agent_enrollment)")}
+    if {'node', 'fingerprint'}.issubset(cols):
+        found.update(row[0] for row in db.execute("SELECT node FROM agent_enrollment WHERE fingerprint IS NOT NULL"))
+print(json.dumps(sorted(found)))
+"""))
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return []
+
+
+def has_local_agent():
+    return (SYSTEM / AGENT).exists() or AGENT_DIR.exists()
+
+
+def format_node_list(nodes, limit=8):
+    shown = "、".join(nodes[:limit])
+    return f"{shown} 等 {len(nodes)} 台" if len(nodes) > limit else shown
+
+
+def print_agent_cleanup_hint(nodes, local_agent, purge, styled=False):
+    if not nodes and not local_agent:
+        return
+    if styled:
+        _, _, _, _, c_w, _, c_0 = _colors()
+        print()
+        if nodes:
+            summary = format_node_list(nodes)
+            if purge:
+                ui_warn(f"以下 {len(nodes)} 台已接入服务器的 Agent 不会被自动卸载：{summary}")
+                ui_info("请前往对应服务器，以 root 执行以下命令清理 Agent 与专用 Xray：")
+            else:
+                ui_warn(f"以下 {len(nodes)} 台已接入服务器的 Agent 仍在运行：{summary}")
+                ui_info("保留数据重装后可恢复接入；若不再使用，请前往对应服务器以 root 清理：")
+        elif local_agent:
+            ui_warn("本机仍安装有 raydeck-agent，卸载主控不会移除本机 Agent")
+            ui_info("如需一并清理本机 Agent 与专用 Xray，请以 root 执行：")
+        if nodes and local_agent:
+            ui_warn("本机也安装有 raydeck-agent，如需清理同样可执行以下命令")
+        print()
+        for line in AGENT_CLEANUP_CMD:
+            print(f"   {c_w}{line}{c_0}")
+        return
+    if nodes:
+        summary = format_node_list(nodes)
+        if purge:
+            print(f"注意：以下 {len(nodes)} 台已接入服务器的 Agent 不会被自动卸载（{summary}），请前往对应服务器以 root 清理：")
+        else:
+            print(f"提示：当前有 {len(nodes)} 台已接入服务器（{summary}），若不再重装主控，请前往对应服务器以 root 清理 Agent：")
+    elif local_agent:
+        print("注意：本机仍安装有 raydeck-agent，如需清理请以 root 执行：")
+    if nodes and local_agent:
+        print("（本机同样安装有 raydeck-agent，如需清理也可执行以下命令）")
+    for line in AGENT_CLEANUP_CMD:
+        print("  " + line)
+
+
+def uninstall(purge, show_agent_hint=True):
+    nodes = enrolled_nodes()
+    local_agent = has_local_agent()
     remove_managed_proxy(silent=True)
     if SHORTCUT.is_symlink() and os.readlink(SHORTCUT) == str(APP / "install-controller.sh"):
         SHORTCUT.unlink()
@@ -655,6 +733,9 @@ def uninstall(purge):
             if path.exists():
                 shutil.rmtree(path)
     print("已卸载并清理数据" if purge else "已卸载，保留数据和配置")
+    if show_agent_hint:
+        print_agent_cleanup_hint(nodes, local_agent, purge, styled=False)
+    return nodes, local_agent
 
 
 def reset_token():
@@ -1477,8 +1558,17 @@ def agent_menu(ask, pause):
 def uninstall_menu(ask, confirm, pause, present):
     while True:
         ui_clear()
+        nodes = enrolled_nodes()
+        local_agent = has_local_agent()
         ui_title("卸载 Raydeck 主控" if present else "清理保留数据")
         print()
+        if nodes:
+            ui_warn(f"检测到 {len(nodes)} 台已接入服务器：{format_node_list(nodes)}")
+            ui_info("卸载主控不会自动卸载节点上的 Agent 与专用 Xray")
+        if local_agent:
+            ui_warn("本机安装有 raydeck-agent，卸载主控不会移除本机 Agent")
+        if nodes or local_agent:
+            print()
         if present:
             ui_item("1", "卸载主控程序", "保留配置、数据库与 Agent CA")
         ui_item("2", "彻底删除配置与数据", "删除 /etc/raydeck、/var/lib/raydeck 与 /opt/raydeck")
@@ -1490,17 +1580,26 @@ def uninstall_menu(ask, confirm, pause, present):
             return False
         try:
             if present and action == "1":
+                if nodes:
+                    print()
+                    ui_info("保留数据后重装可恢复接入；若不再使用，请前往对应服务器清理 Agent")
                 if confirm("确认卸载主控程序（保留配置和数据）", default=False):
                     with update_lock():
-                        uninstall(False)
+                        nodes, local_agent = uninstall(False, show_agent_hint=False)
+                    print_agent_cleanup_hint(nodes, local_agent, False, styled=True)
                     pause()
                     return True
             elif action == "2":
                 print()
                 ui_warn("此操作不可逆：所有配置、数据库与 Agent CA 将被永久删除！")
+                if nodes:
+                    ui_warn(f"已接入服务器（{format_node_list(nodes)}）上的 Agent 将失联但不会被自动卸载，请稍后前往对应服务器手动清理")
+                if local_agent:
+                    ui_warn("本机安装的 raydeck-agent 也不会被自动移除")
                 if ask("输入 YES 确认彻底删除（回车取消）") == "YES":
                     with update_lock():
-                        uninstall(True)
+                        nodes, local_agent = uninstall(True, show_agent_hint=False)
+                    print_agent_cleanup_hint(nodes, local_agent, True, styled=True)
                     pause()
                     return True
                 ui_info("已取消清理")

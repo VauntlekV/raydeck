@@ -162,6 +162,7 @@ class ManagementTest(unittest.TestCase):
         exec(compile(script.replace("/var/lib/raydeck/local", str(root / "data/local")), str(SCRIPT), "exec"), ns)
         ns.update(APP=root / "app", SHORTCUT=root / "bin/raydeck", SYSTEM=root / "system", ENV=root / "etc/env",
                   BIN=root / "app/raydeck-controller", MARKER=root / "app/installed",
+                  AGENT_DIR=root / "agent",
                   NGINX_CONF=root / "nginx/conf.d/raydeck.conf",
                   CADDY_CONF=root / "caddy/conf.d/raydeck.caddy",
                   CADDYFILE=root / "caddy/Caddyfile",
@@ -613,8 +614,47 @@ class ManagementTest(unittest.TestCase):
     def test_uninstall(self):
         installer = self.ns["APP"] / "install-controller.sh"
         installer.touch()
-        self.cli("uninstall")
+        out = self.cli("uninstall")
+        self.assertEqual(out, "已卸载，保留数据和配置")
         self.assertFalse(installer.exists())
         self.assertTrue(self.db.exists() and self.env.exists())
-        self.cli("uninstall", "--purge")
+        out_purge = self.cli("uninstall", "--purge")
+        self.assertEqual(out_purge, "已卸载并清理数据")
         self.assertFalse(any(p.exists() for p in (self.db, self.env, self.ns["APP"])))
+
+    def test_uninstall_warns_enrolled_nodes_and_local_agent(self):
+        self.sql("CREATE TABLE nodes(id TEXT PRIMARY KEY, major INTEGER NOT NULL, minor INTEGER NOT NULL, last_seen INTEGER NOT NULL)")
+        self.sql("CREATE TABLE agent_enrollment(node TEXT PRIMARY KEY, ticket BLOB, expires INTEGER NOT NULL, fingerprint BLOB)")
+        # 仅预建邀请未安装的占位节点不应触发提示
+        self.sql("INSERT INTO nodes VALUES('pending-only', 0, 0, 0)")
+        self.sql("INSERT INTO agent_enrollment VALUES('pending-only', X'01', 999, NULL)")
+        self.assertEqual(self.ns["enrolled_nodes"](), [])
+
+        # 已报到节点 + 刚领证节点均应被检出
+        self.sql("INSERT INTO nodes VALUES('hk-1', 1, 4, 1700000000)")
+        self.sql("INSERT INTO nodes VALUES('jp-2', 0, 0, 0)")
+        self.sql("INSERT INTO agent_enrollment VALUES('jp-2', NULL, 999, X'AA')")
+        self.assertEqual(self.ns["enrolled_nodes"](), ["hk-1", "jp-2"])
+
+        # 命令行保留数据卸载：提示已接入服务器与清理命令
+        out_keep = self.cli("uninstall")
+        self.assertIn("2 台已接入服务器（hk-1、jp-2）", out_keep)
+        self.assertNotIn("pending-only", out_keep)
+        self.assertIn("systemctl disable --now raydeck-agent.service raydeck-xray.service", out_keep)
+        self.assertIn("find /opt/raydeck-agent -xdev -depth -delete", out_keep)
+
+        # 模拟本机也装了 Agent，走交互菜单彻底清理（此时保留数据状态菜单 3 进清理界面）
+        self.ns["AGENT_DIR"].mkdir()
+        raw = self.menu("3\n2\nYES\n\n")
+        out_menu = self.strip_ansi(raw)
+        self.assertIn("检测到 2 台已接入服务器：hk-1、jp-2", out_menu)
+        self.assertIn("本机安装有 raydeck-agent", out_menu)
+        self.assertIn("以下 2 台已接入服务器的 Agent 不会被自动卸载：hk-1、jp-2", out_menu)
+        self.assertIn("本机也安装有 raydeck-agent", out_menu)
+        self.assertEqual(out_menu.count("find /opt/raydeck-agent -xdev -depth -delete"), 1)
+        self.assertFalse(self.db.exists())
+
+        # 数据库已删但本机仍装有 Agent 时，CLI 卸载仍提醒本机 Agent
+        out_local = self.cli("uninstall", "--purge")
+        self.assertIn("本机仍安装有 raydeck-agent", out_local)
+        self.assertIn("systemctl disable --now raydeck-agent.service raydeck-xray.service", out_local)
