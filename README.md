@@ -121,9 +121,9 @@ make demo
 
 | 命令 | 说明 |
 | --- | --- |
-| `make frontend-dev` | 启动隔离本地前端开发 Demo（`local/fe-demo/` + 模拟探针 + 预置仿真数据 + Vite `0.0.0.0:5173` 局域网监听与 HMR 热更新） |
-| `make frontend-dev-reset` | 重置 `local/fe-demo/` 演示库并重新注入仿真数据后启动前端开发 Demo |
-| `make sub-dev` | 启动独立订阅门户模板热刷新预览服务（直接监听 `lookup.html`，`0.0.0.0:5174`，内置多场景预设，仅用于本地开发） |
+| `make dev` | 单命令一键拉起本地一体开发环境（主控管理台 `0.0.0.0:5173` HMR + 独立订阅面板多场景预览 `0.0.0.0:5174` + Go 后端热重编 + 真实 mTLS 虚拟节点自动同步最新版本与全量能力；`make frontend-dev` 为同义别名） |
+| `make dev-reset` | 重置 `local/fe-demo/` 演示库并重新注入仿真数据后启动本地一体开发环境（`make frontend-dev-reset` 为同义别名） |
+| `make sub-dev` | 仅启动独立订阅门户模板热刷新预览服务（直接监听 `lookup.html`，`0.0.0.0:5174`，内置多场景预设，无需编译 Go） |
 | `make controller` | 构建前端管理台并内嵌编译 `bin/raydeck-controller` |
 | `make agent` | 编译本机架构的全静态 Rust Agent 到 `bin/raydeck-agent` |
 | `make ops` | 编译离线备份与迁移运维工具 `bin/raydeck-ops` |
@@ -133,11 +133,11 @@ make demo
 | `go test -race ./...` | 在临时 SQLite 与本地 TLS 环境执行并发竞态检测 |
 | `python3 -B -m unittest discover -s deploy` | 验证主控 GitHub Releases 更新与回滚单元测试 |
 
-### 本地前端开发流程
+### 本地开发流程
 
-1. **拉起局域网演示与热更新**：在仓库根目录执行 `make frontend-dev`（如需重置仿真数据则用 `make frontend-dev-reset`）。脚本会在隔离目录 `local/fe-demo/` 中启动本地主控与模拟探针，首次启动自动注入覆盖 8 大视图的脱敏演示数据并创建免 2FA 演示账号（`demo` / `raydeck-demo-2026`），同时持续刷新在线演示节点心跳并启动监听 `0.0.0.0:5173` 的 Vite 开发服务（支持局域网设备实时预览与 HMR 热更新，不改动主控回环安全限制）。
-2. **代码迭代**：直接编辑 `frontend/src/**`，浏览器实时热更新观察效果；后端 API 与公开订阅/查量路由均由 Vite 代理转发至本地演示主控。
-3. **验证与构建**：改动完成后在 `frontend/` 执行 `npm run build` 与 `npm test`，涉及界面交互流程时在仓库根目录执行 `make check-ui`。
+1. **一行命令同时拉起主控与订阅面板开发服务**：在仓库根目录执行 `make dev`（如需重置仿真数据则用 `make dev-reset`；仅调 `lookup.html` 模板可单独运行 `make sub-dev`）。脚本会在隔离目录 `local/fe-demo/` 中编译并启动本地主控（自动注入当前仓库最新发行版本号）与模拟探针，通过真实 mTLS 协议同步虚拟节点版本、IP 与全量 Agent 能力，首次启动自动注入覆盖 8 大视图的脱敏演示数据并创建免 2FA 演示账号（`demo` / `raydeck-demo-2026`），同时在同一终端拉起主控 Vite 开发服务（`0.0.0.0:5173`）与独立订阅面板多场景预览服务（`0.0.0.0:5174`）。
+2. **代码迭代**：编辑 `frontend/src/**` 实时 HMR，编辑 `internal/controller/subscriptions/lookup.html` 双端毫秒级直刷，编辑 Go 后端源码自动后台增量重编并安全热重启（失败自动回滚旧主控），编辑 `internal/protocol` / `agent/src` 自动同步最新虚拟节点能力。
+3. **验证与构建**：改动完成后按 [AGENTS.md](AGENTS.md) 执行对应测试与构建（`npm run build`、`npm test`、`go test ./...`、`make check-ui` 等）。
 
 ### 构建与发布（GitHub Releases）
 

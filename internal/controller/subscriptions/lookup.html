@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>我的车位 · Raydeck</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='2' y='2' width='60' height='60' rx='15' fill='%231b1a17'/%3E%3Crect x='3' y='3' width='58' height='58' rx='14' fill='none' stroke='%2334332e' stroke-width='1.5'/%3E%3Cpath d='M14 36 L27 15 H36 L23 36 Z' fill='%23f06636'/%3E%3Cpath d='M27 36 L40 15 H49 L36 36 Z' fill='%23f7f6f1'/%3E%3Cpath d='M40 36 L46 26.2 H50.5 L44.5 36 Z' fill='%23f7f6f1' opacity='0.45'/%3E%3Crect x='14' y='42' width='36' height='7' rx='2' fill='%23f7f6f1'/%3E%3C/svg%3E">
 <script>
 (function(){
   try {
@@ -215,11 +216,45 @@ body {
 [hidden] { display: none !important; }
 
 .wrap {
-  width: min(840px, 100%);
+  width: min(1380px, 100%);
   margin: 0 auto;
-  padding: 20px 16px 52px;
+  padding: 18px 20px 40px;
+  display: grid;
+  gap: 14px;
+}
+
+/* === Widescreen Hardware Rack Workspace === */
+.deckWorkspace {
+  display: grid;
+  grid-template-columns: 336px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.deckWorkspace.is-single-col {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 1120px;
+  width: 100%;
+  margin: 0 auto;
+}
+.deckRail {
+  display: grid;
+  gap: 14px;
+  position: sticky;
+  top: 16px;
+  min-width: 0;
+}
+.deckMain {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.seatList {
   display: grid;
   gap: 16px;
+  min-width: 0;
+}
+.seatCard.is-seat-hidden {
+  display: none !important;
 }
 
 /* === Top Hardware Chassis Header === */
@@ -244,14 +279,16 @@ body {
 .brandKey {
   width: 34px;
   height: 34px;
-  border-radius: var(--radius-sm);
-  background: var(--signal);
-  border: 1.5px solid var(--signal-bevel);
-  box-shadow: 0 2px 0 var(--signal-bevel);
-  color: var(--signal-fg);
+  border-radius: 8px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  box-shadow: 0 2px 0 var(--bevel);
+}
+.brandKey svg {
+  display: block;
+  width: 34px;
+  height: 34px;
 }
 .brandText {
   display: grid;
@@ -500,10 +537,18 @@ body {
   letter-spacing: 0.04em;
 }
 
-/* === Unified Subscription Deck === */
-.subInputRow {
+/* === Unified Subscription Deck (Rail-optimized) === */
+.subPlate .plateBody {
+  padding: 13px 14px;
+  gap: 10px;
+}
+.subInputStack {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+}
+.subPrimaryRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
 }
@@ -516,36 +561,40 @@ body {
   border: 1.5px solid var(--seam-strong);
   background: var(--input-bg);
   color: var(--ink);
-  font: 500 12px/32px var(--font-mono);
+  font: 500 11.5px/32px var(--font-mono);
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 .subActions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  display: grid;
+  gap: 7px;
+}
+.subActionPair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
 }
 .subHint {
   margin: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--ink-3);
-  line-height: 1.55;
+  line-height: 1.5;
 }
 
 /* Recessed QR Bay */
 .qrBay {
-  padding: 14px;
+  padding: 12px;
   border-radius: var(--radius-sm);
   background: var(--recess);
   border: 1.5px solid var(--seam);
   box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.08);
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
+  text-align: center;
+  gap: 10px;
 }
 .qrFrame {
-  padding: 10px;
+  padding: 8px;
   background: #ffffff;
   border: 1.5px solid var(--seam-strong);
   border-radius: var(--radius-xs);
@@ -555,80 +604,187 @@ body {
 }
 .qrFrame svg {
   display: block;
-  width: 148px;
-  height: 148px;
+  width: 146px;
+  height: 146px;
   shape-rendering: crispEdges;
 }
 .qrMeta {
-  flex: 1 1 220px;
+  width: 100%;
   display: grid;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
 }
 .qrMetaTitle {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 750;
   color: var(--ink);
 }
 .qrMetaDesc {
   margin: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--ink-2);
-  line-height: 1.5;
+  line-height: 1.45;
 }
 .qrModes {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 5px;
   flex-wrap: wrap;
 }
 
-/* === Multi-seat Quick Anchor Strip === */
-.seatNav {
-  display: flex;
+/* === Left Rail Seat Channel Rack === */
+.rackPlate .plateBar {
+  padding: 9px 13px;
+}
+.viewSwitch {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 8px 10px;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-xs);
   background: var(--recess);
   border: 1px solid var(--seam);
-  border-radius: var(--radius-md);
 }
-.seatNavLabel {
+.viewBtn {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 700 11px/1 var(--font-sans);
+  cursor: pointer;
+  transition: background-color 110ms, color 110ms, border-color 110ms;
+}
+.viewBtn:hover { color: var(--ink); }
+.viewBtn[aria-pressed="true"] {
+  background: var(--plate);
+  color: var(--ink);
+  border-color: var(--seam-strong);
+  box-shadow: 0 1px 0 var(--bevel);
+}
+.rackSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 13px;
+  background: var(--recess);
+  border-bottom: 1px solid var(--seam);
   font-size: 11px;
-  font-weight: 700;
-  color: var(--ink-3);
-  padding: 0 4px;
+  font-weight: 650;
+  color: var(--ink-2);
 }
-.seatJump {
+.rackSummaryNums {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+}
+.channelList {
+  padding: 9px 10px;
+  display: grid;
+  gap: 6px;
+  max-height: 416px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.chStrip {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--plate-alt);
+  border: 1.5px solid var(--seam);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  display: grid;
+  gap: 5px;
+  transition: background-color 100ms, border-color 100ms, box-shadow 100ms, transform 90ms var(--ease-press);
+}
+.chStrip:hover {
+  background: var(--plate-hover);
+  border-color: var(--seam-strong);
+}
+.chStrip.is-active {
+  background: var(--plate);
+  border-color: var(--key-active-border);
+  box-shadow: inset 3px 0 0 var(--signal), 0 1px 0 var(--bevel);
+}
+.chStripTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.chStripId {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: var(--radius-xs);
-  background: var(--plate);
-  border: 1px solid var(--seam-strong);
-  box-shadow: 0 1px 0 var(--bevel);
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 650;
-  text-decoration: none;
-  transition: transform 90ms var(--ease-press), border-color 110ms;
+  min-width: 0;
+  flex: 1 1 auto;
 }
-.seatJump:hover {
-  border-color: var(--signal);
-  transform: translateY(1px);
-  box-shadow: none;
+.chStripName {
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.chStripRegion {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.chStripMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.chStripQuota {
+  color: var(--ink);
+  font-family: var(--font-mono);
+}
+.chStripRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.chStripRight.is-fault { color: var(--fault); }
+.chStripRight.is-warn { color: var(--signal); }
+.seg-meter.is-rack {
+  grid-template-columns: repeat(10, 1fr);
+  gap: 2px;
+  height: 5px;
 }
 
-/* === Seat Card Internals === */
+/* === Seat Card Internals & 2-Column Inspection Grid === */
 .seatHeadLeft {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
   min-width: 0;
+}
+.seatHeadRight {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .seatName {
   margin: 0;
@@ -641,6 +797,188 @@ body {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+.seatPager {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-left: 8px;
+  border-left: 1px solid var(--seam);
+}
+
+/* Prominent Per-seat Single-Node Export Dock */
+.nodeExportDock {
+  border-radius: var(--radius-sm);
+  background: var(--hero-surface);
+  border: 1.5px solid var(--key-active-border);
+  box-shadow: inset 3.5px 0 0 var(--signal);
+  overflow: hidden;
+}
+.nodeExportBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 13px 9px 15px;
+}
+.nodeExportInfo {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.nodeProtoBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 3px;
+  background: var(--ink);
+  color: var(--plate);
+  font: 800 11px/1 var(--font-mono);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.nodeExportCopy {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.nodeExportTitle {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.nodeExportSub {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+.nodeExportActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+/* Expandable Single-Node QR & Raw URI Tray inside Dock */
+.seatNodeBay {
+  padding: 11px 14px 12px 15px;
+  background: var(--recess);
+  border-top: 1px solid var(--seam);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.06);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.seatNodeQr {
+  padding: 6px;
+  background: #ffffff;
+  border: 1.5px solid var(--seam-strong);
+  border-radius: var(--radius-xs);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.seatNodeQr svg {
+  display: block;
+  width: 108px;
+  height: 108px;
+  shape-rendering: crispEdges;
+}
+.seatNodeQrFallback {
+  width: 108px;
+  height: 108px;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #5c5b53;
+  line-height: 1.4;
+}
+.seatNodeMeta {
+  flex: 1 1 0;
+  min-width: 0;
+  display: grid;
+  gap: 7px;
+}
+.seatNodeMetaDesc {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  line-height: 1.45;
+}
+.seatNodeInputRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 7px;
+  align-items: center;
+}
+.pagerBtn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 3px;
+  border: 1px solid var(--seam-strong);
+  background: var(--plate);
+  color: var(--ink);
+  font: 700 13px/1 var(--font-sans);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 1px 0 var(--bevel);
+  transition: transform 90ms var(--ease-press), background-color 100ms;
+}
+.pagerBtn:hover {
+  background: var(--plate-hover);
+  transform: translateY(1px);
+  box-shadow: none;
+}
+.pagerCount {
+  min-width: 34px;
+  text-align: center;
+  font: 700 11px/1 var(--font-mono);
+  color: var(--ink-3);
+}
+
+.seatMainGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.seatMainGrid.has-probe {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
+  gap: 14px;
+  align-items: stretch;
+}
+.seatQuotaCol {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.probeMount {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.probeMount > .subBay {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+.probeMount > .subBay > .subBayBody {
+  flex: 1 1 auto;
+  align-content: start;
 }
 
 /* Focal Quota Display Bay */
@@ -751,15 +1089,18 @@ body {
   font-weight: 700;
 }
 
-/* Ruled 4-Cell Spec Grid */
+/* Ruled 4-Cell Spec Grid (2x2 when paired with probe, 4x1 when standalone) */
 .specGrid {
   margin: 0;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
+.seatMainGrid.has-probe .specGrid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 .specCell {
-  padding: 10px 11px;
+  padding: 9px 11px;
   border-radius: var(--radius-xs);
   background: var(--plate-alt);
   border: 1px solid var(--seam);
@@ -776,7 +1117,7 @@ body {
 }
 .specCell dd {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 750;
   color: var(--ink);
   white-space: nowrap;
@@ -1153,7 +1494,7 @@ body {
 .topoDesktop {
   position: relative;
   display: grid;
-  grid-template-columns: 186px minmax(168px, 1fr) 264px;
+  grid-template-columns: 205px minmax(220px, 1fr) 285px;
   align-items: center;
   gap: 0;
 }
@@ -1403,8 +1744,89 @@ body {
 }
 
 /* === Responsive === */
+@media (max-width: 1219px) {
+  .deckWorkspace {
+    grid-template-columns: 300px minmax(0, 1fr);
+  }
+  .seatMainGrid.has-probe {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .seatMainGrid.has-probe .specGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .deckWorkspace.is-single-col .seatMainGrid.has-probe {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
+  }
+  .deckWorkspace.is-single-col .seatMainGrid.has-probe .specGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .topoDesktop {
+    grid-template-columns: 180px minmax(150px, 1fr) 244px;
+  }
+}
+
+@media (max-width: 1039px) {
+  .deckWorkspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .deckRail {
+    position: static;
+  }
+  .subPlate { order: 1; }
+  .rackPlate { order: 2; }
+  .subInputStack {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .subPrimaryRow {
+    grid-template-columns: auto auto;
+  }
+  .subActions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .subActionPair {
+    display: contents;
+  }
+  .qrBay {
+    flex-direction: row;
+    text-align: left;
+    gap: 14px;
+  }
+  .qrModes {
+    justify-content: flex-start;
+  }
+  .channelList {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    max-height: none;
+    overflow-y: visible;
+  }
+  .seatMainGrid.has-probe {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
+  }
+  .seatMainGrid.has-probe .specGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 859px) {
+  .seatMainGrid.has-probe,
+  .deckWorkspace.is-single-col .seatMainGrid.has-probe {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .seatMainGrid.has-probe .specGrid,
+  .deckWorkspace.is-single-col .seatMainGrid.has-probe .specGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 680px) {
-  .specGrid {
+  .specGrid,
+  .seatMainGrid.has-probe .specGrid,
+  .deckWorkspace.is-single-col .seatMainGrid.has-probe .specGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .loadRow {
@@ -1422,6 +1844,28 @@ body {
   }
   .topoDesktop { display: none; }
   .topoMobile { display: grid; }
+  .subInputStack {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .subPrimaryRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .subActions {
+    display: grid;
+    gap: 7px;
+  }
+  .subActionPair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .qrBay {
+    flex-direction: column;
+    text-align: center;
+  }
+  .qrModes {
+    justify-content: center;
+  }
 }
 
 @media (max-width: 540px) {
@@ -1430,17 +1874,36 @@ body {
   .plateBar { padding: 9px 12px; }
   .plateBody { padding: 12px; gap: 12px; }
   .seatFoot { padding: 8px 12px; }
-  .subInputRow { grid-template-columns: minmax(0, 1fr); }
   .amount strong { font-size: 27px; }
   .carrierRow {
-    grid-template-columns: 62px minmax(0, 1fr) 64px;
+    grid-template-columns: 60px minmax(0, 1fr) 64px;
     gap: 6px;
     padding: 3px 7px;
   }
   .pingSegs { gap: 2px; }
   .route-badge { width: 52px; font-size: 9px; }
-  .qrBay { justify-content: center; text-align: center; }
-  .qrModes { justify-content: center; }
+  .channelList {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .seatPager {
+    display: none;
+  }
+  .nodeExportBar {
+    padding: 9px 11px 9px 13px;
+    gap: 9px;
+  }
+  .nodeExportActions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .seatNodeBay {
+    flex-direction: column;
+    text-align: center;
+  }
+  .seatNodeInputRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1455,7 +1918,7 @@ body {
   <header class="deckHead">
     <div class="brand">
       <div class="brandKey" aria-hidden="true">
-        <svg width="19" height="19" viewBox="0 0 64 64" fill="none"><path d="M10 47 L30.8 11.4 C31.3 10.5 32.7 10.5 33.2 11.4 L54 47 L44.8 47 L32 24.8 L19.2 47 Z" fill="currentColor"/><path d="M21 53.5 L35.5 53.5" stroke="currentColor" stroke-width="5" stroke-linecap="round"/><circle cx="45.5" cy="53.5" r="4.6" fill="currentColor"/></svg>
+        <svg width="34" height="34" viewBox="0 0 64 64" fill="none"><rect x="2" y="2" width="60" height="60" rx="15" fill="#1b1a17"/><rect x="3" y="3" width="58" height="58" rx="14" fill="none" stroke="#34332e" stroke-width="1.5"/><path d="M14 36 L27 15 H36 L23 36 Z" fill="#f06636"/><path d="M27 36 L40 15 H49 L36 36 Z" fill="#f7f6f1"/><path d="M40 36 L46 26.2 H50.5 L44.5 36 Z" fill="#f7f6f1" opacity="0.45"/><rect x="14" y="42" width="36" height="7" rx="2" fill="#f7f6f1"/></svg>
       </div>
       <div class="brandText">
         <span class="brandTitle">RAYDECK</span>
@@ -1482,148 +1945,217 @@ body {
     </div>
   </header>
 
-  {{if .Unified}}
-  <section class="plate" aria-label="统一订阅与导入">
-    <div class="plateBar">
-      <div class="plateTitle">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--signal)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-        <span>万能订阅链接</span>
-      </div>
-      <span class="tag tag-signal">订阅 · 查量二合一</span>
-    </div>
-
-    <div class="plateBody">
-      <div class="subInputRow">
-        <input id="unified-url" class="urlSlot" aria-label="统一订阅地址" readonly value="{{.SubscriptionURL}}">
-        <button type="button" class="key key-signal" data-copy="{{.SubscriptionURL}}" data-label="复制订阅">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
-          <span>复制订阅</span>
-        </button>
-        <button type="button" class="key" id="qr-toggle-btn" aria-expanded="false" aria-controls="qr-panel">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/></svg>
-          <span>二维码</span>
-        </button>
-      </div>
-
-      <div class="subActions">
-        <a class="key key-sm" id="clash-import" data-clash-url="{{.MihomoURL}}" href="clash://install-config?name=Raydeck">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
-          一键导入 Clash / Mihomo
-        </a>
-        <button type="button" class="key key-sm" data-copy="{{.MihomoURL}}" data-label="复制 Mihomo">
-          <span>复制 Mihomo</span>
-        </button>
-        <button type="button" class="key key-sm" data-copy="{{if .RawURL}}{{.RawURL}}{{else}}{{.VlessURL}}{{end}}" data-label="复制通用节点">
-          <span>复制通用节点</span>
-        </button>
-      </div>
-
-      <div class="qrBay" id="qr-panel" hidden>
-        <div class="qrFrame" id="qr-svg-wrap" aria-label="订阅二维码"></div>
-        <div class="qrMeta">
-          <div class="qrMetaTitle" id="qr-mode-title">万能订阅二维码</div>
-          <p class="qrMetaDesc">手机客户端（Shadowrocket / Clash / FlClash / v2rayNG / Karing）直接扫码导入，二维码在本地浏览器生成，不经过任何第三方服务。</p>
-          <div class="qrModes">
-            <button type="button" class="key key-sm key-active" data-qr-url="{{.SubscriptionURL}}" data-qr-title="万能订阅二维码">万能订阅</button>
-            <button type="button" class="key key-sm" data-qr-url="{{.MihomoURL}}" data-qr-title="Mihomo YAML 二维码">Mihomo</button>
-            <button type="button" class="key key-sm" data-qr-url="{{if .RawURL}}{{.RawURL}}{{else}}{{.VlessURL}}{{end}}" data-qr-title="通用节点订阅二维码">通用节点</button>
+  <div class="deckWorkspace" id="deck-workspace">
+    <aside class="deckRail" id="deck-rail">
+      <section class="plate rackPlate" id="seat-rack" aria-label="车位频道选择" hidden>
+        <div class="plateBar">
+          <div class="plateTitle">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--signal)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>
+            <span>车位频道</span>
+            <span class="tag mono" id="rack-count">0</span>
+          </div>
+          <div class="viewSwitch" id="view-switch" role="group" aria-label="展示模式" hidden>
+            <button type="button" class="viewBtn" data-view-mode="focus" aria-pressed="true">单台</button>
+            <button type="button" class="viewBtn" data-view-mode="all" aria-pressed="false">全部</button>
           </div>
         </div>
-      </div>
+        <div class="rackSummary" id="rack-summary" hidden></div>
+        <div class="channelList" id="channel-list" role="tablist" aria-label="切换查看车位"></div>
+      </section>
 
-      <p class="subHint">
-        浏览器打开本链接可实时查看流量、探针与链路状态；粘贴至 Clash / Mihomo / FlClash / Shadowrocket / v2rayN 将自动识别客户端格式并同步剩余流量与到期时间。链接仅供本人使用，请勿外泄。
-      </p>
-    </div>
-  </section>
-  {{end}}
-
-  <nav class="seatNav" id="seat-nav" aria-label="车位快捷跳转" hidden></nav>
-
-  <section id="seat-list" style="display:grid;gap:16px">
-  {{range .Statements}}
-  <article class="plate seatCard" data-group="{{.Group}}" data-rem="{{.Remaining}}" data-quota="{{.Quota}}" data-upload="{{.Upload}}" data-download="{{.Download}}" data-carried="{{.Carried}}" data-expires="{{.Expires}}" data-reset="{{.Reset}}" data-sampled="{{.Sampled}}">
-    <div class="plateBar">
-      <div class="seatHeadLeft">
-        <span class="chIndex">CH</span>
-        <h2 class="seatName">{{.Group}}</h2>
-        <span class="tag seatRegionTag" hidden></span>
-      </div>
-      <div class="badges seatBadges">
-        <span class="tag countdownBadge" hidden></span>
-        {{if .Reasons}}
-          {{range .Reasons}}<span class="tag {{if or (eq . "expired") (eq . "exhausted")}}tag-fault{{else}}tag-warn{{end}}">{{reason .}}</span>{{end}}
-        {{else}}
-          <span class="tag tag-good"><span class="led led-on"></span>正常生效</span>
-        {{end}}
-      </div>
-    </div>
-
-    <div class="plateBody">
-      <div class="quotaBay">
-        <div class="quotaTop">
-          <div>
-            {{if eq .Quota 0}}
-            <div class="quotaLabel">当前周期流量额度</div>
-            <div class="amount num">
-              <strong class="remValue">不限流量</strong>
-              <span class="quotaTotal"></span>
-            </div>
-            {{else}}
-            <div class="quotaLabel">当前周期剩余流量</div>
-            <div class="amount num">
-              <strong class="remValue">{{size .Remaining}}</strong>
-              <span class="quotaTotal">/ {{size .Quota}}</span>
-            </div>
-            {{end}}
+      {{if .Unified}}
+      <section class="plate subPlate" id="sub-plate" aria-label="统一订阅与导入">
+        <div class="plateBar">
+          <div class="plateTitle">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--signal)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            <span>万能订阅链接</span>
           </div>
-          <div class="pctReadout num" aria-label="剩余流量百分比">—</div>
+          <span class="tag tag-signal">订阅 · 查量二合一</span>
         </div>
 
-        <div class="seg-meter quotaMeter" role="progressbar" aria-label="剩余流量比例" aria-valuemin="0" {{if eq .Quota 0}}aria-valuemax="100" aria-valuenow="100" aria-valuetext="不限流量"{{else}}aria-valuemax="{{.Quota}}" aria-valuenow="{{.Remaining}}"{{end}}></div>
+        <div class="plateBody">
+          <div class="subInputStack">
+            <input id="unified-url" class="urlSlot" aria-label="统一订阅地址" readonly value="{{.SubscriptionURL}}">
+            <div class="subPrimaryRow">
+              <button type="button" class="key key-signal" data-copy="{{.SubscriptionURL}}" data-label="复制订阅">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                <span>复制订阅</span>
+              </button>
+              <button type="button" class="key" id="qr-toggle-btn" aria-expanded="false" aria-controls="qr-panel">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/></svg>
+                <span>二维码</span>
+              </button>
+            </div>
+          </div>
 
-        <div class="warnStrip lowQuotaWarn" {{if not (low .Remaining .Quota)}}hidden{{end}}>
-          <span>剩余额度不超过 10%，请合理安排用量或联系车主加额</span>
-        </div>
-      </div>
+          <div class="subActions">
+            <a class="key key-sm" id="clash-import" data-clash-url="{{.MihomoURL}}" href="clash://install-config?name=Raydeck">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+              一键导入 Clash / Mihomo
+            </a>
+            <div class="subActionPair">
+              <button type="button" class="key key-sm" data-copy="{{.MihomoURL}}" data-label="复制 Mihomo">
+                <span>复制 Mihomo</span>
+              </button>
+              <button type="button" class="key key-sm" data-copy="{{if .RawURL}}{{.RawURL}}{{else}}{{.VlessURL}}{{end}}" data-label="复制通用节点">
+                <span>复制通用节点</span>
+              </button>
+            </div>
+          </div>
 
-      <dl class="specGrid num">
-        <div class="specCell">
-          <dt><svg width="12" height="12" viewBox="0 0 24 24" stroke="var(--topo-up)" fill="none" stroke-width="2.4" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6"/></svg>本期上传</dt>
-          <dd class="valUpload">{{size .Upload}}</dd>
-        </div>
-        <div class="specCell">
-          <dt><svg width="12" height="12" viewBox="0 0 24 24" stroke="var(--topo-down)" fill="none" stroke-width="2.4" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg>本期下载</dt>
-          <dd class="valDownload">{{size .Download}}</dd>
-        </div>
-        <div class="specCell">
-          <dt><svg width="12" height="12" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>到期时间</dt>
-          <dd class="valExpires">{{expiry .Expires}}</dd>
-        </div>
-        <div class="specCell">
-          <dt><svg width="12" height="12" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>下次重置</dt>
-          <dd class="valReset">{{date .Reset}}</dd>
-        </div>
-      </dl>
+          <div class="qrBay" id="qr-panel" hidden>
+            <div class="qrFrame" id="qr-svg-wrap" aria-label="订阅二维码"></div>
+            <div class="qrMeta">
+              <div class="qrMetaTitle" id="qr-mode-title">万能订阅二维码</div>
+              <p class="qrMetaDesc">手机客户端直接扫码导入，本地生成不经第三方。</p>
+              <div class="qrModes">
+                <button type="button" class="key key-sm key-active" data-qr-url="{{.SubscriptionURL}}" data-qr-title="万能订阅二维码">万能订阅</button>
+                <button type="button" class="key key-sm" data-qr-url="{{.MihomoURL}}" data-qr-title="Mihomo YAML 二维码">Mihomo</button>
+                <button type="button" class="key key-sm" data-qr-url="{{if .RawURL}}{{.RawURL}}{{else}}{{.VlessURL}}{{end}}" data-qr-title="通用节点订阅二维码">通用节点</button>
+              </div>
+            </div>
+          </div>
 
-      <div class="carriedStrip" {{if not .Carried}}hidden{{end}}>
-        <span>上期跨期结转补扣</span>
-        <span class="mono valCarried">{{size .Carried}}</span>
-      </div>
+          <p class="subHint">
+            浏览器打开可实时查量与看探针；粘贴至 Clash / Mihomo / FlClash / Shadowrocket / v2rayN 自动识别格式并同步流量到期。请勿外泄。
+          </p>
+        </div>
+      </section>
+      {{end}}
+    </aside>
 
-      <div class="probeMount" hidden></div>
-      <div class="topoMount" hidden></div>
+    <div class="deckMain">
+      <section id="seat-list" class="seatList">
+      {{range .Statements}}
+      <article class="plate seatCard" data-group="{{.Group}}" data-exportable="{{if .NodeExportable}}1{{end}}" data-proto="{{.NodeProtocol}}" data-rem="{{.Remaining}}" data-quota="{{.Quota}}" data-upload="{{.Upload}}" data-download="{{.Download}}" data-carried="{{.Carried}}" data-expires="{{.Expires}}" data-reset="{{.Reset}}" data-sampled="{{.Sampled}}">
+        <div class="plateBar">
+          <div class="seatHeadLeft">
+            <span class="chIndex">CH</span>
+            <h2 class="seatName">{{.Group}}</h2>
+            <span class="tag seatRegionTag" hidden></span>
+          </div>
+          <div class="seatHeadRight">
+            <div class="badges seatBadges">
+              <span class="tag countdownBadge" hidden></span>
+              {{if .Reasons}}
+                {{range .Reasons}}<span class="tag {{if or (eq . "expired") (eq . "exhausted")}}tag-fault{{else}}tag-warn{{end}}">{{reason .}}</span>{{end}}
+              {{else}}
+                <span class="tag tag-good"><span class="led led-on"></span>正常生效</span>
+              {{end}}
+            </div>
+            <div class="seatPager" hidden>
+              <button type="button" class="pagerBtn" data-seat-step="-1" aria-label="上一个车位" title="上一个车位（[）">‹</button>
+              <span class="pagerCount">1/1</span>
+              <button type="button" class="pagerBtn" data-seat-step="1" aria-label="下一个车位" title="下一个车位（]）">›</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="plateBody">
+          <div class="nodeExportDock" {{if not .NodeExportable}}hidden{{end}}>
+            <div class="nodeExportBar">
+              <div class="nodeExportInfo">
+                <span class="nodeProtoBadge nodeProtoTag">NODE</span>
+                <div class="nodeExportCopy">
+                  <span class="nodeExportTitle">单节点直连导出</span>
+                  <span class="nodeExportSub">适用于 v2rayN / v2rayNG / Shadowrocket / Hiddify 单节点导入</span>
+                </div>
+              </div>
+              <div class="nodeExportActions">
+                <button type="button" class="key key-sm key-signal nodeCopyBtn" data-label="复制单节点">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                  <span>复制单节点</span>
+                </button>
+                <button type="button" class="key key-sm nodeQrBtn" aria-expanded="false" aria-label="展开单节点二维码与链接">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/></svg>
+                  <span>扫码 / 链接</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="seatNodeBay" hidden>
+              <div class="seatNodeQr" aria-label="单节点二维码"></div>
+              <div class="seatNodeMeta">
+                <div class="seatNodeInputRow">
+                  <input type="text" readonly class="urlSlot nodeUriInput" aria-label="单节点分享链接">
+                  <button type="button" class="key key-sm nodeBayCloseBtn">收起</button>
+                </div>
+                <p class="seatNodeMetaDesc">手机客户端直接扫码导入，或点击输入框全选复制；二维码在本地浏览器生成，不经过第三方服务，请勿外泄。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="seatMainGrid">
+            <div class="seatQuotaCol">
+              <div class="quotaBay">
+                <div class="quotaTop">
+                  <div>
+                    {{if eq .Quota 0}}
+                    <div class="quotaLabel">当前周期流量额度</div>
+                    <div class="amount num">
+                      <strong class="remValue">不限流量</strong>
+                      <span class="quotaTotal"></span>
+                    </div>
+                    {{else}}
+                    <div class="quotaLabel">当前周期剩余流量</div>
+                    <div class="amount num">
+                      <strong class="remValue">{{size .Remaining}}</strong>
+                      <span class="quotaTotal">/ {{size .Quota}}</span>
+                    </div>
+                    {{end}}
+                  </div>
+                  <div class="pctReadout num" aria-label="剩余流量百分比">—</div>
+                </div>
+
+                <div class="seg-meter quotaMeter" role="progressbar" aria-label="剩余流量比例" aria-valuemin="0" {{if eq .Quota 0}}aria-valuemax="100" aria-valuenow="100" aria-valuetext="不限流量"{{else}}aria-valuemax="{{.Quota}}" aria-valuenow="{{.Remaining}}"{{end}}></div>
+
+                <div class="warnStrip lowQuotaWarn" {{if not (low .Remaining .Quota)}}hidden{{end}}>
+                  <span>剩余额度不超过 10%，请合理安排用量或联系车主加额</span>
+                </div>
+              </div>
+
+              <dl class="specGrid num">
+                <div class="specCell">
+                  <dt><svg width="12" height="12" viewBox="0 0 24 24" stroke="var(--topo-up)" fill="none" stroke-width="2.4" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6"/></svg>本期上传</dt>
+                  <dd class="valUpload">{{size .Upload}}</dd>
+                </div>
+                <div class="specCell">
+                  <dt><svg width="12" height="12" viewBox="0 0 24 24" stroke="var(--topo-down)" fill="none" stroke-width="2.4" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg>本期下载</dt>
+                  <dd class="valDownload">{{size .Download}}</dd>
+                </div>
+                <div class="specCell">
+                  <dt><svg width="12" height="12" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>到期时间</dt>
+                  <dd class="valExpires">{{expiry .Expires}}</dd>
+                </div>
+                <div class="specCell">
+                  <dt><svg width="12" height="12" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>下次重置</dt>
+                  <dd class="valReset">{{date .Reset}}</dd>
+                </div>
+              </dl>
+
+              <div class="carriedStrip" {{if not .Carried}}hidden{{end}}>
+                <span>上期跨期结转补扣</span>
+                <span class="mono valCarried">{{size .Carried}}</span>
+              </div>
+            </div>
+
+            <div class="probeMount" hidden></div>
+          </div>
+
+          <div class="topoMount" hidden></div>
+        </div>
+
+        <footer class="seatFoot">
+          <span>用量统计：<span class="valSampled">{{date .Sampled}}</span> <span class="relSample"></span></span>
+          <span class="mono">UTC+8</span>
+        </footer>
+      </article>
+      {{else}}
+      <div class="plate emptyPlate">当前账号名下暂无车位记录</div>
+      {{end}}
+      </section>
     </div>
-
-    <footer class="seatFoot">
-      <span>用量统计：<span class="valSampled">{{date .Sampled}}</span> <span class="relSample"></span></span>
-      <span class="mono">UTC+8</span>
-    </footer>
-  </article>
-  {{else}}
-  <div class="plate emptyPlate">当前账号名下暂无车位记录</div>
-  {{end}}
-  </section>
+  </div>
 
   <div class="pageFoot">Raydeck Private Control Plane · 零外部资源依赖 · 不缓存敏感响应</div>
 </main>
@@ -1660,7 +2192,7 @@ body {
     });
   });
 
-  /* === Clash Deep Link & URL Copy === */
+  /* === Clash Deep Link & Delegated URL Copy === */
   var clashLink = document.getElementById("clash-import");
   if (clashLink) {
     var clashTarget = clashLink.getAttribute("data-clash-url") || "";
@@ -1668,42 +2200,56 @@ body {
       clashLink.href = "clash://install-config?url=" + encodeURIComponent(clashTarget) + "&name=Raydeck";
     }
   }
-  var urlInput = document.getElementById("unified-url");
-  if (urlInput) {
-    urlInput.addEventListener("click", function(){ urlInput.select(); });
+  function copyTextWithFeedback(text, btn, onFail) {
+    if (!text) return;
+    var label = btn ? (btn.getAttribute("data-label") || "复制") : "复制";
+    var span = btn ? (btn.querySelector("span") || btn) : null;
+    function done() {
+      if (!btn || !span) return;
+      btn.classList.add("copied");
+      span.textContent = "已复制";
+      if (btn._copyTimer) window.clearTimeout(btn._copyTimer);
+      btn._copyTimer = window.setTimeout(function(){
+        btn.classList.remove("copied");
+        span.textContent = btn.getAttribute("data-label") || label;
+      }, 1800);
+    }
+    function fallbackCopy(val) {
+      var tmp = document.createElement("textarea");
+      tmp.value = val;
+      tmp.setAttribute("readonly", "");
+      tmp.style.position = "fixed";
+      tmp.style.opacity = "0";
+      tmp.style.pointerEvents = "none";
+      document.body.appendChild(tmp);
+      tmp.focus();
+      tmp.select();
+      var ok = false;
+      try { ok = Boolean(document.execCommand("copy")); } catch (e) {}
+      document.body.removeChild(tmp);
+      if (ok) done();
+      else if (typeof onFail === "function") onFail();
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function(){ fallbackCopy(text); });
+    } else {
+      fallbackCopy(text);
+    }
   }
-  document.querySelectorAll("[data-copy]").forEach(function(btn){
-    btn.addEventListener("click", function(){
-      var text = btn.getAttribute("data-copy") || "";
-      var label = btn.getAttribute("data-label") || "复制";
-      var span = btn.querySelector("span") || btn;
-      function done() {
-        btn.classList.add("copied");
-        span.textContent = "已复制";
-        window.setTimeout(function(){
-          btn.classList.remove("copied");
-          span.textContent = label;
-        }, 1800);
-      }
-      function fallbackCopy(val) {
-        var tmp = document.createElement("textarea");
-        tmp.value = val;
-        tmp.setAttribute("readonly", "");
-        tmp.style.position = "fixed";
-        tmp.style.opacity = "0";
-        tmp.style.pointerEvents = "none";
-        document.body.appendChild(tmp);
-        tmp.focus();
-        tmp.select();
-        try { if (document.execCommand("copy")) done(); } catch (e) {}
-        document.body.removeChild(tmp);
-      }
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done, function(){ fallbackCopy(text); });
-      } else {
-        fallbackCopy(text);
-      }
-    });
+
+  document.addEventListener("click", function(ev){
+    var target = ev.target;
+    if (!target || !target.closest) return;
+    var slot = target.closest(".urlSlot");
+    if (slot && typeof slot.select === "function") {
+      slot.select();
+      return;
+    }
+    var btn = target.closest("[data-copy]");
+    if (!btn) return;
+    var text = btn.getAttribute("data-copy") || "";
+    if (!text) return;
+    copyTextWithFeedback(text, btn);
   });
 
   /* === Pure-JS ISO 18004 QR Code SVG Generator (EC Level M, Versions 1..12) === */
@@ -2119,8 +2665,156 @@ body {
     return (n % 1 === 0 ? n.toFixed(0) : n.toFixed(1)) + "%";
   }
 
-  /* === Per-seat UI State (e.g. IPv4/IPv6 carrier tab per seat) === */
-  var carrierStackByGroup = {};
+  /* === Per-seat UI State (null-prototype maps prevent Object.prototype key collisions) === */
+  var carrierStackByGroup = Object.create(null);
+  var openNodeQrByGroup = Object.create(null);
+  var nodeUriCache = Object.create(null);
+  var nodeExportableByGroup = Object.create(null);
+  var nodeFetchSeqByGroup = Object.create(null);
+  var tokenInvalidated = false;
+
+  function formatProtocolLabel(proto) {
+    if (!proto) return "";
+    var low = String(proto).trim().toLowerCase();
+    if (low === "vless") return "VLESS";
+    if (low === "trojan") return "Trojan";
+    if (low === "vmess") return "VMess";
+    if (low === "shadowsocks" || low === "ss") return "SS";
+    if (low === "hysteria" || low === "hysteria2" || low === "hy2") return "Hysteria2";
+    return "";
+  }
+
+  function buildNodeExportUrl(group) {
+    if (!telemetryUrl || !group) return "";
+    var base = telemetryUrl.replace(/([?&])format=telemetry(&|$)/, "$1format=node$2");
+    if (base === telemetryUrl) {
+      base = telemetryUrl + (telemetryUrl.indexOf("?") >= 0 ? "&" : "?") + "format=node";
+    }
+    return base + "&group=" + encodeURIComponent(group);
+  }
+
+  function clearSeatNodeSecrets(card, group) {
+    if (group) {
+      delete nodeUriCache[group];
+      delete openNodeQrByGroup[group];
+      nodeFetchSeqByGroup[group] = (nodeFetchSeqByGroup[group] || 0) + 1;
+    }
+    if (!card) return;
+    var bay = card.querySelector(".seatNodeBay");
+    var copyBtn = card.querySelector(".nodeCopyBtn");
+    var qrBtn = card.querySelector(".nodeQrBtn");
+    var uriInput = card.querySelector(".nodeUriInput");
+    var qrWrap = card.querySelector(".seatNodeQr");
+    if (bay) bay.hidden = true;
+    if (copyBtn) copyBtn.removeAttribute("data-copy");
+    if (qrBtn) {
+      qrBtn.setAttribute("aria-expanded", "false");
+      qrBtn.classList.remove("key-active");
+    }
+    if (uriInput) {
+      uriInput.value = "";
+      uriInput.defaultValue = "";
+      uriInput.removeAttribute("value");
+    }
+    if (qrWrap) {
+      qrWrap.innerHTML = "";
+      qrWrap.removeAttribute("data-rendered-uri");
+    }
+  }
+
+  function renderSeatNodeBay(card, group, uri) {
+    var bay = card.querySelector(".seatNodeBay");
+    var qrBtn = card.querySelector(".nodeQrBtn");
+    var uriInput = card.querySelector(".nodeUriInput");
+    var qrWrap = card.querySelector(".seatNodeQr");
+    if (bay) bay.hidden = false;
+    if (qrBtn) {
+      qrBtn.setAttribute("aria-expanded", "true");
+      qrBtn.classList.add("key-active");
+    }
+    if (uriInput) uriInput.value = uri;
+    if (qrWrap && qrWrap.getAttribute("data-rendered-uri") !== uri) {
+      qrWrap.setAttribute("data-rendered-uri", uri);
+      qrWrap.innerHTML = QR.toSVG(uri) || '<div class="seatNodeQrFallback">节点链接较长<br>请直接复制导入</div>';
+    }
+  }
+
+  function fetchSeatNodeUri(card, group) {
+    var url = buildNodeExportUrl(group);
+    if (!url || tokenInvalidated || !nodeExportableByGroup[group]) {
+      return Promise.reject(new Error("unavailable"));
+    }
+    var seq = (nodeFetchSeqByGroup[group] || 0) + 1;
+    nodeFetchSeqByGroup[group] = seq;
+    return fetch(url, {
+      headers: { "Accept": "application/json" },
+      credentials: "omit",
+      cache: "no-store"
+    }).then(function(res){
+      if (res.status === 404) {
+        var err404 = new Error("not_found");
+        err404.status = 404;
+        throw err404;
+      }
+      if (!res.ok) {
+        var err = new Error("http " + res.status);
+        err.status = res.status;
+        throw err;
+      }
+      return res.json();
+    }).then(function(data){
+      if (tokenInvalidated || nodeFetchSeqByGroup[group] !== seq || !nodeExportableByGroup[group]) {
+        throw new Error("stale");
+      }
+      var uri = data && typeof data.uri === "string" ? data.uri.trim() : "";
+      if (!uri) throw new Error("empty");
+      nodeUriCache[group] = uri;
+      return uri;
+    }).catch(function(err){
+      if (err && err.status === 404) {
+        nodeExportableByGroup[group] = false;
+        clearSeatNodeSecrets(card, group);
+        var dock = card ? card.querySelector(".nodeExportDock") : null;
+        if (dock) dock.hidden = true;
+        pollTelemetry(false);
+      }
+      throw err;
+    });
+  }
+
+  function syncSeatNodeShare(card, group, exportable, proto) {
+    var dock = card.querySelector(".nodeExportDock");
+    var copyBtn = card.querySelector(".nodeCopyBtn");
+    var protoTag = card.querySelector(".nodeProtoTag");
+    var canExport = Boolean(exportable) && !tokenInvalidated;
+
+    nodeExportableByGroup[group] = canExport;
+    card.setAttribute("data-exportable", canExport ? "1" : "");
+    card.setAttribute("data-proto", canExport && proto ? String(proto) : "");
+
+    if (!canExport) {
+      clearSeatNodeSecrets(card, group);
+      if (dock) dock.hidden = true;
+      return;
+    }
+
+    var protoLabel = formatProtocolLabel(proto);
+    var copyLabel = protoLabel ? ("复制 " + protoLabel + " 节点") : "复制单节点";
+    if (dock) dock.hidden = false;
+    if (copyBtn) {
+      copyBtn.removeAttribute("data-copy");
+      copyBtn.setAttribute("data-label", copyLabel);
+      if (!copyBtn.classList.contains("copied") && !copyBtn.disabled) {
+        var sp = copyBtn.querySelector("span");
+        if (sp) sp.textContent = copyLabel;
+      }
+    }
+    if (protoTag) protoTag.textContent = protoLabel || "NODE";
+
+    if (openNodeQrByGroup[group] && nodeUriCache[group]) {
+      renderSeatNodeBay(card, group, nodeUriCache[group]);
+    }
+  }
 
   function renderProbeHTML(seat) {
     var node = seat.node;
@@ -2266,8 +2960,8 @@ body {
   var IDLE_BPS = 512;
   var ABSORB_MS = 230;
   var RIPPLE_MS = 740;
-  var topoAnimStates = {}; // linkKey -> anim state (persisted across 30s polls)
-  var topoScenes = {};     // seatGroup -> { links: [{ key, active, txBps, rxBps, checkedAt, x1, y1, c1x, c1y, c2x, c2y, x2, y2, dotDom, ripDom }] }
+  var topoAnimStates = Object.create(null); // linkKey -> anim state (persisted across 30s polls)
+  var topoScenes = Object.create(null);     // seatGroup -> { links: [{ key, active, txBps, rxBps, checkedAt, x1, y1, c1x, c1y, c2x, c2y, x2, y2, dotDom, ripDom }] }
   var topoRafId = 0;
   var topoLastTs = 0;
 
@@ -2768,9 +3462,10 @@ body {
         totalLiveTx += lr.tx;
         hasLiveTx = true;
       }
-      if (live && lr.rx != null && w >= 190) {
+      if (live && lr.rx != null && w >= 220) {
+        var rxX = w >= 270 ? Math.max(44, w - 44) : Math.max(36, w - 34);
         badgeParts.push(
-          '<span class="topoRateChip is-down' + (lr.rx < IDLE_BPS ? ' is-idle' : '') + '" style="left:' + Math.max(36, w - 34) + 'px;top:' + Math.round(y2) + 'px" title="落地链路下行速率">↓ ' + esc(formatRate(lr.rx, true)) + '</span>'
+          '<span class="topoRateChip is-down' + (lr.rx < IDLE_BPS ? ' is-idle' : '') + '" style="left:' + rxX + 'px;top:' + Math.round(y2) + 'px" title="落地链路下行速率">↓ ' + esc(formatRate(lr.rx, true)) + '</span>'
         );
       }
 
@@ -2799,9 +3494,10 @@ body {
       });
     });
 
-    if (hasLiveTx && w >= 190) {
+    if (hasLiveTx && w >= 220) {
+      var txX = w >= 270 ? 44 : 34;
       badgeParts.push(
-        '<span class="topoRateChip is-up' + (totalLiveTx < IDLE_BPS ? ' is-idle' : '') + '" style="left:34px;top:' + Math.round(y1Base) + 'px" title="入口链路汇总上行速率">↑ ' + esc(formatRate(totalLiveTx, true)) + '</span>'
+        '<span class="topoRateChip is-up' + (totalLiveTx < IDLE_BPS ? ' is-idle' : '') + '" style="left:' + txX + 'px;top:' + Math.round(y1Base) + 'px" title="入口链路汇总上行速率">↑ ' + esc(formatRate(totalLiveTx, true)) + '</span>'
       );
     }
 
@@ -2863,12 +3559,31 @@ body {
     ensureTopoAnimLoop();
   }
 
-  /* === Update Seat Cards from Structured State === */
+  /* === Update Seat Cards & Left Rail Channel Rack === */
   var latestState = null;
   var serverClockOffset = 0;
+  var activeSeatIdx = 0;
+  var viewMode = "focus"; // "focus" | "all"
+  try {
+    var savedView = sessionStorage.getItem("raydeck.portal.viewMode");
+    if (savedView === "all" || savedView === "focus") viewMode = savedView;
+  } catch (e) {}
+  if (window.location.hash && /^#seat-(\d+)$/.test(window.location.hash)) {
+    activeSeatIdx = Number(window.location.hash.slice(6)) || 0;
+  }
 
   function serverNow() {
     return Date.now() + serverClockOffset;
+  }
+
+  function getSeatCards() {
+    return Array.prototype.slice.call(document.querySelectorAll(".seatCard"));
+  }
+
+  function getStatementForCard(card, idx, stmts) {
+    var group = card.getAttribute("data-group") || "";
+    if (stmts[idx] && stmts[idx].group === group) return stmts[idx];
+    return stmts.find(function(s){ return s.group === group; }) || null;
   }
 
   function hydrateSeatCard(card, seat, idx, now) {
@@ -3005,39 +3720,193 @@ body {
     var relEl = card.querySelector(".relSample");
     if (relEl) relEl.textContent = formatRel(sampled, now);
 
-    // Mount Probe & Topology bays
+    // Per-seat single node share button & QR drawer (only present on unified /sub/ portal for active seats)
+    var groupName = card.getAttribute("data-group") || (seat ? seat.group : "");
+    var exportable = seat ? Boolean(seat.nodeExportable) : (card.getAttribute("data-exportable") === "1");
+    var proto = seat ? (seat.nodeProtocol || "") : (card.getAttribute("data-proto") || "");
+    syncSeatNodeShare(card, groupName, exportable, proto);
+
+    // Mount Probe & Topology bays; enable 2-column split only when rich probe content exists
+    var mainGrid = card.querySelector(".seatMainGrid");
     var probeMount = card.querySelector(".probeMount");
     var topoMount = card.querySelector(".topoMount");
+    var hasRichProbe = Boolean(seat && seat.node && ((seat.node.metrics && seat.node.metrics.online) || (Array.isArray(seat.node.carriers) && seat.node.carriers.length > 0)));
+
     if (seat && probeMount) {
       var pHtml = renderProbeHTML(seat);
       probeMount.innerHTML = pHtml;
       probeMount.hidden = !pHtml;
     }
+    if (mainGrid) {
+      mainGrid.classList.toggle("has-probe", hasRichProbe);
+    }
     if (seat && topoMount) {
       var tHtml = renderTopoHTML(seat);
       topoMount.innerHTML = tHtml;
       topoMount.hidden = !tHtml;
-      if (tHtml) {
-        window.requestAnimationFrame(function(){ drawDesktopTopoCurves(card, seat); });
-      }
     }
   }
 
-  function renderQuickNav(statements) {
-    var nav = document.getElementById("seat-nav");
-    if (!nav) return;
-    if (!statements || statements.length < 2) {
-      nav.hidden = true;
-      return;
+  function renderChannelRack(items, now) {
+    var workspace = document.getElementById("deck-workspace");
+    var rail = document.getElementById("deck-rail");
+    var rack = document.getElementById("seat-rack");
+    var subPlate = document.getElementById("sub-plate");
+    var listEl = document.getElementById("channel-list");
+    var countEl = document.getElementById("rack-count");
+    var viewSwitch = document.getElementById("view-switch");
+    var summaryEl = document.getElementById("rack-summary");
+
+    var total = items.length;
+    var showRack = total >= 2;
+    if (rack) rack.hidden = !showRack;
+    if (countEl) countEl.textContent = String(total);
+    if (viewSwitch) {
+      viewSwitch.hidden = total < 2;
+      viewSwitch.querySelectorAll("[data-view-mode]").forEach(function(btn){
+        btn.setAttribute("aria-pressed", btn.getAttribute("data-view-mode") === viewMode ? "true" : "false");
+      });
     }
-    var items = statements.map(function(st, i){
-      var hasFault = Array.isArray(st.reasons) && st.reasons.length > 0;
-      var dotCls = hasFault ? "led-fault" : "led-on";
-      var reg = st.node && st.node.region ? ' <span style="color:var(--ink-3);font-weight:500">· ' + esc(st.node.region) + '</span>' : '';
-      return '<a class="seatJump" href="#seat-' + i + '"><span class="led ' + dotCls + '"></span><span>' + esc(st.group) + '</span>' + reg + '</a>';
+
+    var hasRailContent = Boolean(subPlate) || showRack;
+    if (rail) rail.hidden = !hasRailContent;
+    if (workspace) workspace.classList.toggle("is-single-col", !hasRailContent);
+
+    if (!showRack || !listEl) return;
+
+    var healthyCount = 0;
+    var issueCount = 0;
+    items.forEach(function(it){
+      if (it.reasons && it.reasons.length > 0) issueCount++;
+      else healthyCount++;
+    });
+
+    if (summaryEl) {
+      summaryEl.hidden = false;
+      summaryEl.innerHTML =
+        '<span>总览</span>' +
+        '<span class="rackSummaryNums">' +
+          '<span style="color:var(--power)">● 正常 ' + healthyCount + '</span>' +
+          (issueCount > 0 ? '<span style="color:var(--fault)">● 异常 ' + issueCount + '</span>' : '') +
+        '</span>';
+    }
+
+    listEl.innerHTML = items.map(function(st, i){
+      var reasons = Array.isArray(st.reasons) ? st.reasons : [];
+      var hasFault = reasons.some(function(r){ return r === "expired" || r === "exhausted"; });
+      var hasWarn = reasons.length > 0 && !hasFault;
+      var rawQuota = Number(st.quotaBytes || 0);
+      var rem = Number(st.remainingBytes || 0);
+      var unlimited = rawQuota === 0;
+      var ratio = unlimited ? 1 : Math.max(0, Math.min(1, rem / Math.max(1, rawQuota)));
+      var isLow = !unlimited && rawQuota > 0 && rem <= Math.floor(rawQuota / 10);
+      var lit = unlimited ? 10 : Math.round(ratio * 10);
+      if (!unlimited && rem > 0 && lit === 0) lit = 1;
+      var meterTone = (hasFault || isLow) ? "lit-fault" : (hasWarn || (!unlimited && ratio <= 0.25) ? "lit-signal" : "lit-ok");
+      var dotCls = hasFault ? "led-fault" : (hasWarn || isLow ? "led-warn" : "led-on");
+
+      var cells = "";
+      for (var c = 0; c < 10; c++) {
+        cells += '<span class="seg-cell' + (c < lit ? ' ' + meterTone : '') + '"></span>';
+      }
+
+      var rightText = "";
+      var rightCls = "";
+      if (reasons.length > 0) {
+        rightText = REASON_LABELS[reasons[0]] || reasons[0];
+        rightCls = hasFault ? " is-fault" : " is-warn";
+      } else if (Number(st.expiresAt || 0) === 0) {
+        rightText = "长期有效";
+      } else {
+        var days = Math.ceil((Number(st.expiresAt) - now) / 86400000);
+        if (days <= 0) {
+          rightText = "已过期";
+          rightCls = " is-fault";
+        } else {
+          rightText = "剩 " + days + " 天";
+          if (days <= 7) rightCls = " is-warn";
+        }
+      }
+
+      var region = st.node && st.node.region ? st.node.region : "";
+      var quotaLabel = unlimited ? "不限流量" : (formatGiB(rem) + " / " + formatGiB(rawQuota));
+      var active = viewMode === "focus" && i === activeSeatIdx;
+
+      return (
+        '<button type="button" class="chStrip' + (active ? ' is-active' : '') + '" data-select-seat="' + i + '" role="tab" aria-selected="' + (active ? 'true' : 'false') + '">' +
+          '<div class="chStripTop">' +
+            '<div class="chStripId">' +
+              '<span class="chIndex">CH ' + String(i + 1).padStart(2, "0") + '</span>' +
+              '<span class="chStripName">' + esc(st.group) + '</span>' +
+              (region ? '<span class="chStripRegion">· ' + esc(region) + '</span>' : '') +
+            '</div>' +
+            '<span class="led ' + dotCls + '"></span>' +
+          '</div>' +
+          '<div class="chStripMeta">' +
+            '<span class="chStripQuota">' + esc(quotaLabel) + '</span>' +
+            '<span class="chStripRight' + rightCls + '">' + esc(rightText) + '</span>' +
+          '</div>' +
+          '<div class="seg-meter is-rack">' + cells + '</div>' +
+        '</button>'
+      );
     }).join("");
-    nav.innerHTML = '<span class="seatNavLabel mono">SEATS (' + statements.length + ')</span>' + items;
-    nav.hidden = false;
+  }
+
+  function redrawVisibleTopos() {
+    var cards = getSeatCards();
+    var stmts = latestState && Array.isArray(latestState.statements) ? latestState.statements : [];
+    cards.forEach(function(card, idx){
+      var group = card.getAttribute("data-group") || "";
+      var st = getStatementForCard(card, idx, stmts);
+      if (card.classList.contains("is-seat-hidden")) {
+        delete topoScenes[group];
+        return;
+      }
+      if (st && st.exits && st.exits.length > 0) {
+        drawDesktopTopoCurves(card, st);
+      }
+    });
+    stopTopoAnimIfIdle();
+  }
+
+  function syncSeatVisibility(scrollToCard) {
+    var cards = getSeatCards();
+    var total = cards.length;
+    if (total === 0) return;
+    if (activeSeatIdx < 0 || activeSeatIdx >= total) activeSeatIdx = 0;
+
+    var focusActive = total >= 2 && viewMode === "focus";
+
+    cards.forEach(function(card, idx){
+      var shouldHide = focusActive && idx !== activeSeatIdx;
+      card.classList.toggle("is-seat-hidden", shouldHide);
+      var pager = card.querySelector(".seatPager");
+      if (pager) {
+        pager.hidden = !focusActive;
+        var cnt = pager.querySelector(".pagerCount");
+        if (cnt) cnt.textContent = (idx + 1) + "/" + total;
+      }
+    });
+
+    document.querySelectorAll("[data-select-seat]").forEach(function(btn){
+      var idx = Number(btn.getAttribute("data-select-seat"));
+      var isAct = focusActive && idx === activeSeatIdx;
+      btn.classList.toggle("is-active", isAct);
+      btn.setAttribute("aria-selected", isAct ? "true" : "false");
+    });
+
+    document.querySelectorAll("[data-view-mode]").forEach(function(btn){
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-view-mode") === viewMode ? "true" : "false");
+    });
+
+    window.requestAnimationFrame(function(){
+      redrawVisibleTopos();
+      if (scrollToCard && cards[activeSeatIdx]) {
+        if (viewMode === "all" || window.innerWidth < 1040) {
+          cards[activeSeatIdx].scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      }
+    });
   }
 
   var hasHydratedOnce = false;
@@ -3048,7 +3917,7 @@ body {
       serverClockOffset = Number(state.generatedAt) - Date.now();
     }
     var now = serverNow();
-    var cards = Array.prototype.slice.call(document.querySelectorAll(".seatCard"));
+    var cards = getSeatCards();
     var stmts = state && Array.isArray(state.statements) ? state.statements : [];
     if (hasHydratedOnce && state && Array.isArray(state.statements)) {
       var domGroups = cards.map(function(c){ return c.getAttribute("data-group") || ""; });
@@ -3060,31 +3929,172 @@ body {
       }
     }
     hasHydratedOnce = true;
+
     cards.forEach(function(card, idx){
-      var group = card.getAttribute("data-group") || "";
-      var match = stmts[idx] && stmts[idx].group === group
-        ? stmts[idx]
-        : stmts.find(function(s){ return s.group === group; }) || null;
+      var match = getStatementForCard(card, idx, stmts);
       hydrateSeatCard(card, match, idx, now);
     });
-    if (stmts.length > 0) {
-      renderQuickNav(stmts);
-    } else if (cards.length >= 2) {
-      var fallback = [];
-      cards.forEach(function(c){ fallback.push({ group: c.getAttribute("data-group") || "", reasons: [] }); });
-      renderQuickNav(fallback);
-    }
+
+    var rackItems = stmts.length > 0
+      ? stmts
+      : cards.map(function(c){
+          return {
+            group: c.getAttribute("data-group") || "",
+            quotaBytes: Number(c.getAttribute("data-quota") || 0),
+            remainingBytes: Number(c.getAttribute("data-rem") || 0),
+            expiresAt: Number(c.getAttribute("data-expires") || 0),
+            reasons: []
+          };
+        });
+
+    renderChannelRack(rackItems, now);
+    syncSeatVisibility(false);
   }
 
-  // Delegate IPv4/IPv6 carrier toggle clicks
+  // Delegate interactions: IPv4/IPv6 toggle, channel select, view mode switch, prev/next pager
   document.addEventListener("click", function(ev){
-    var btn = ev.target && ev.target.closest ? ev.target.closest("[data-stack-group]") : null;
-    if (!btn) return;
-    var grp = btn.getAttribute("data-stack-group");
-    var stk = btn.getAttribute("data-stack");
-    if (!grp || !stk) return;
-    carrierStackByGroup[grp] = stk;
-    if (latestState) applyState(latestState);
+    var target = ev.target;
+    if (!target || !target.closest) return;
+
+    var stackBtn = target.closest("[data-stack-group]");
+    if (stackBtn) {
+      var grp = stackBtn.getAttribute("data-stack-group");
+      var stk = stackBtn.getAttribute("data-stack");
+      if (grp && stk) {
+        carrierStackByGroup[grp] = stk;
+        if (latestState) applyState(latestState);
+      }
+      return;
+    }
+
+    var seatBtn = target.closest("[data-select-seat]");
+    if (seatBtn) {
+      var nextIdx = Number(seatBtn.getAttribute("data-select-seat"));
+      if (!isNaN(nextIdx)) {
+        activeSeatIdx = nextIdx;
+        syncSeatVisibility(true);
+      }
+      return;
+    }
+
+    var viewBtn = target.closest("[data-view-mode]");
+    if (viewBtn) {
+      var nextMode = viewBtn.getAttribute("data-view-mode");
+      if (nextMode === "focus" || nextMode === "all") {
+        viewMode = nextMode;
+        try { sessionStorage.setItem("raydeck.portal.viewMode", viewMode); } catch (e) {}
+        syncSeatVisibility(false);
+      }
+      return;
+    }
+
+    var stepBtn = target.closest("[data-seat-step]");
+    if (stepBtn) {
+      var cards = getSeatCards();
+      if (cards.length >= 2) {
+        var delta = Number(stepBtn.getAttribute("data-seat-step")) || 0;
+        activeSeatIdx = (activeSeatIdx + delta + cards.length) % cards.length;
+        syncSeatVisibility(false);
+      }
+      return;
+    }
+
+    var nodeCopyBtn = target.closest(".nodeCopyBtn");
+    if (nodeCopyBtn) {
+      var copyCard = nodeCopyBtn.closest(".seatCard");
+      if (copyCard && !nodeCopyBtn.disabled) {
+        var copyGroup = copyCard.getAttribute("data-group") || "";
+        if (!copyGroup || !nodeExportableByGroup[copyGroup] || tokenInvalidated) return;
+        var spanEl = nodeCopyBtn.querySelector("span") || nodeCopyBtn;
+        var origLabel = nodeCopyBtn.getAttribute("data-label") || "复制单节点";
+        nodeCopyBtn.disabled = true;
+        spanEl.textContent = "获取中…";
+        fetchSeatNodeUri(copyCard, copyGroup).then(function(uri){
+          nodeCopyBtn.disabled = false;
+          spanEl.textContent = nodeCopyBtn.getAttribute("data-label") || origLabel;
+          copyTextWithFeedback(uri, nodeCopyBtn, function(){
+            openNodeQrByGroup[copyGroup] = true;
+            renderSeatNodeBay(copyCard, copyGroup, uri);
+            var inp = copyCard.querySelector(".nodeUriInput");
+            if (inp) { inp.focus(); inp.select(); }
+            window.requestAnimationFrame(redrawVisibleTopos);
+          });
+        }).catch(function(err){
+          nodeCopyBtn.disabled = false;
+          if (err && err.status === 404) {
+            spanEl.textContent = nodeCopyBtn.getAttribute("data-label") || origLabel;
+            return;
+          }
+          spanEl.textContent = "获取失败";
+          window.setTimeout(function(){
+            spanEl.textContent = nodeCopyBtn.getAttribute("data-label") || origLabel;
+          }, 1800);
+        });
+      }
+      return;
+    }
+
+    var nodeQrBtn = target.closest(".nodeQrBtn");
+    if (nodeQrBtn) {
+      var qrCard = nodeQrBtn.closest(".seatCard");
+      if (qrCard) {
+        var qGroup = qrCard.getAttribute("data-group") || "";
+        if (!qGroup || !nodeExportableByGroup[qGroup] || tokenInvalidated) return;
+        if (openNodeQrByGroup[qGroup]) {
+          clearSeatNodeSecrets(qrCard, qGroup);
+          window.requestAnimationFrame(redrawVisibleTopos);
+          return;
+        }
+        openNodeQrByGroup[qGroup] = true;
+        var bayEl = qrCard.querySelector(".seatNodeBay");
+        var qrBox = qrCard.querySelector(".seatNodeQr");
+        var inpEl = qrCard.querySelector(".nodeUriInput");
+        if (bayEl) bayEl.hidden = false;
+        nodeQrBtn.setAttribute("aria-expanded", "true");
+        nodeQrBtn.classList.add("key-active");
+        if (qrBox) {
+          qrBox.removeAttribute("data-rendered-uri");
+          qrBox.innerHTML = '<div class="seatNodeQrFallback">正在获取<br>节点链接…</div>';
+        }
+        if (inpEl) inpEl.value = "";
+        fetchSeatNodeUri(qrCard, qGroup).then(function(uri){
+          if (!openNodeQrByGroup[qGroup]) return;
+          renderSeatNodeBay(qrCard, qGroup, uri);
+          window.requestAnimationFrame(redrawVisibleTopos);
+        }).catch(function(err){
+          if (!openNodeQrByGroup[qGroup]) return;
+          if (err && err.status === 404) return;
+          if (qrBox) qrBox.innerHTML = '<div class="seatNodeQrFallback">获取失败<br>请稍后重试</div>';
+        });
+        window.requestAnimationFrame(redrawVisibleTopos);
+      }
+      return;
+    }
+
+    var closeBayBtn = target.closest(".nodeBayCloseBtn");
+    if (closeBayBtn) {
+      var cCard = closeBayBtn.closest(".seatCard");
+      if (cCard) {
+        var cGroup = cCard.getAttribute("data-group") || "";
+        clearSeatNodeSecrets(cCard, cGroup);
+        window.requestAnimationFrame(redrawVisibleTopos);
+      }
+    }
+  });
+
+  // Keyboard quick channel step: [ and ]
+  document.addEventListener("keydown", function(ev){
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    var tag = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    var cards = getSeatCards();
+    if (cards.length < 2 || viewMode !== "focus") return;
+    if (ev.key === "[" || ev.key === "]") {
+      ev.preventDefault();
+      var delta = ev.key === "]" ? 1 : -1;
+      activeSeatIdx = (activeSeatIdx + delta + cards.length) % cards.length;
+      syncSeatVisibility(false);
+    }
   });
 
   // Redraw desktop topology SVG curves cleanly on resize
@@ -3092,21 +4102,14 @@ body {
   window.addEventListener("resize", function(){
     if (!latestState) return;
     window.clearTimeout(resizeTimer);
-    resizeTimer = window.setTimeout(function(){
-      var cards = document.querySelectorAll(".seatCard");
-      var stmts = latestState.statements || [];
-      cards.forEach(function(card){
-        var group = card.getAttribute("data-group") || "";
-        var st = stmts.find(function(s){ return s.group === group; });
-        if (st && st.exits && st.exits.length > 0) drawDesktopTopoCurves(card, st);
-      });
-    }, 100);
+    resizeTimer = window.setTimeout(redrawVisibleTopos, 100);
   });
 
   /* === Initial Boot + 30s Silent Polling === */
   var boot = document.getElementById("portal-boot");
   var rawBoot = boot ? boot.getAttribute("data-telemetry") : "";
   var telemetryUrl = boot ? (boot.getAttribute("data-telemetry-url") || "") : "";
+  if (boot) boot.removeAttribute("data-telemetry");
   var initialData = null;
   if (rawBoot) {
     try { initialData = JSON.parse(rawBoot); } catch (e) {}
@@ -3118,6 +4121,7 @@ body {
   var refreshBtn = document.getElementById("refresh-btn");
   var inFlight = false;
   var activePollCtrl = null;
+  var pollIntervalId = 0;
   var lastPollAt = Date.now();
   var POLL_TIMEOUT_MS = 10000;
 
@@ -3128,7 +4132,39 @@ body {
     if (syncText && text) syncText.textContent = text;
   }
 
+  function invalidatePortalSession() {
+    if (tokenInvalidated) return;
+    tokenInvalidated = true;
+    if (pollIntervalId) {
+      window.clearInterval(pollIntervalId);
+      pollIntervalId = 0;
+    }
+    if (activePollCtrl) {
+      activePollCtrl.abort();
+      activePollCtrl = null;
+    }
+    getSeatCards().forEach(function(card){
+      var grp = card.getAttribute("data-group") || "";
+      if (grp) nodeExportableByGroup[grp] = false;
+      clearSeatNodeSecrets(card, grp);
+      var dock = card.querySelector(".nodeExportDock");
+      if (dock) dock.hidden = true;
+    });
+    var subPlate = document.getElementById("sub-plate");
+    if (subPlate) {
+      subPlate.hidden = true;
+      subPlate.querySelectorAll("[data-copy]").forEach(function(el){ el.removeAttribute("data-copy"); });
+      subPlate.querySelectorAll(".urlSlot").forEach(function(el){ el.value = ""; el.defaultValue = ""; el.removeAttribute("value"); });
+      subPlate.querySelectorAll("[data-qr-url]").forEach(function(el){ el.removeAttribute("data-qr-url"); });
+    }
+    if (qrWrap) qrWrap.innerHTML = "";
+    currentQrUrl = "";
+    if (refreshBtn) refreshBtn.disabled = true;
+    setSyncUI("off", "链接已失效");
+  }
+
   function pollTelemetry(manual) {
+    if (tokenInvalidated) return;
     if (!telemetryUrl) {
       if (manual) window.location.reload();
       return;
@@ -3148,10 +4184,16 @@ body {
     if (ctrl) opts.signal = ctrl.signal;
     fetch(telemetryUrl, opts)
       .then(function(res){
+        if (res.status === 404) {
+          var err404 = new Error("http 404");
+          err404.status = 404;
+          throw err404;
+        }
         if (!res.ok) throw new Error("http " + res.status);
         return res.json();
       })
       .then(function(data){
+        if (tokenInvalidated) return;
         if (!data || !Array.isArray(data.statements)) {
           throw new Error("invalid telemetry payload");
         }
@@ -3159,15 +4201,19 @@ body {
         lastPollAt = Date.now();
         setSyncUI("ok", "更新于 " + formatClockUtc8(data.generatedAt || serverNow()));
       })
-      .catch(function(){
-        setSyncUI("warn", "同步延迟");
+      .catch(function(err){
+        if (err && err.status === 404) {
+          invalidatePortalSession();
+          return;
+        }
+        if (!tokenInvalidated) setSyncUI("warn", "同步延迟");
       })
       .finally(function(){
         window.clearTimeout(timer);
         if (activePollCtrl === ctrl) activePollCtrl = null;
         inFlight = false;
         if (refreshBtn) {
-          refreshBtn.disabled = false;
+          refreshBtn.disabled = tokenInvalidated;
           refreshBtn.classList.remove("is-spinning");
         }
       });
@@ -3190,15 +4236,15 @@ body {
     var needsWarmFetch = initialData &&
       (initialData.statements || []).some(function(s){ return s.node && !s.node.metrics; });
     if (needsWarmFetch) {
-      window.setTimeout(function(){ if (!document.hidden) pollTelemetry(false); }, 1200);
+      window.setTimeout(function(){ if (!document.hidden && !tokenInvalidated) pollTelemetry(false); }, 1200);
     }
 
-    window.setInterval(function(){
-      if (!document.hidden) pollTelemetry(false);
+    pollIntervalId = window.setInterval(function(){
+      if (!document.hidden && !tokenInvalidated) pollTelemetry(false);
     }, POLL_MS);
 
     document.addEventListener("visibilitychange", function(){
-      if (!document.hidden && Date.now() - lastPollAt >= POLL_MS) {
+      if (!document.hidden && !tokenInvalidated && Date.now() - lastPollAt >= POLL_MS) {
         pollTelemetry(false);
       }
     });

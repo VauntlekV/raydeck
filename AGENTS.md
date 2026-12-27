@@ -7,3 +7,4 @@
 5. 正式发布通过推送语义化版本标签（`v*.*.*`）触发 `.github/workflows/release.yml` 自动构建并发布至 GitHub Releases；`frontend/src/distribution.ts` 在仓库中保持默认占位值，仅在发布构建期注入具体标签与安装脚本摘要。每次 Release 工作流发布完成后，必须及时通过 `gh release edit <tag>` 将该版本的 GitHub Release 正文补全为面向用户的中文「## 更新内容」（简明列出功能变更、问题修复及必要的迁移/升级 `> 提示：`，并保留 `**Full Changelog**` 对比链接），不可仅留自动生成的英文 commit 列表。
 6. 真实凭据、订阅、生产配置、数据库、访问正文及本地目录（`archive/`、`local/`）禁止入库，只提交脱敏的 `configs/*.example.*`，禁用完整订阅路径日志。
 7. 本地开发不读写生产服务。不得自动切换线路、自动切回或恢复跨机共享额度。保留 `frontend/dist/.keep` 以保证无前端构建产物时 Go 嵌入编译正常。
+8. 凡新增或调整功能、协议能力、公开接口契约、Agent 能力或数据结构，开发完毕后必须核查并同步本地开发环境（`frontend/dev-demo.mjs`、`frontend/dev-sub.mjs`、`frontend/vite.config.ts` 等），优先通过实时读取源码或走真实协议接口自动追踪项目进展，避免硬编码过期版本号、能力表或演示数据结构；必要时用 `make dev` / `make dev-reset` 实测验证主控与订阅面板双端热刷一致。

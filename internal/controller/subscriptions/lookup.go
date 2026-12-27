@@ -66,18 +66,20 @@ type PortalTelemetry struct {
 }
 
 type Statement struct {
-	Node      *PortalNodeProbe `json:"node,omitempty"`
-	Exits     []PortalExitLink `json:"exits,omitempty"`
-	Group     string           `json:"group"`
-	Quota     int64            `json:"quotaBytes"`
-	Upload    int64            `json:"uploadBytes"`
-	Download  int64            `json:"downloadBytes"`
-	Remaining int64            `json:"remainingBytes"`
-	Carried   int64            `json:"carriedBytes"`
-	Expires   int64            `json:"expiresAt"`
-	Reset     int64            `json:"resetsAt"`
-	Sampled   int64            `json:"lastSampled"`
-	Reasons   []string         `json:"reasons"`
+	NodeExportable bool             `json:"nodeExportable,omitempty"`
+	NodeProtocol   string           `json:"nodeProtocol,omitempty"`
+	Node           *PortalNodeProbe `json:"node,omitempty"`
+	Exits          []PortalExitLink `json:"exits,omitempty"`
+	Group          string           `json:"group"`
+	Quota          int64            `json:"quotaBytes"`
+	Upload         int64            `json:"uploadBytes"`
+	Download       int64            `json:"downloadBytes"`
+	Remaining      int64            `json:"remainingBytes"`
+	Carried        int64            `json:"carriedBytes"`
+	Expires        int64            `json:"expiresAt"`
+	Reset          int64            `json:"resetsAt"`
+	Sampled        int64            `json:"lastSampled"`
+	Reasons        []string         `json:"reasons"`
 }
 
 //go:embed lookup.html

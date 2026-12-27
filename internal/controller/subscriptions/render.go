@@ -18,6 +18,11 @@ type Client struct {
 	Name, UUID, Flow string
 }
 
+func (c Client) Link() string {
+	link, _ := c.render()
+	return link
+}
+
 func Render(list []Client, mihomo bool) []byte {
 	return render(list, mihomo, "")
 }

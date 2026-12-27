@@ -298,6 +298,172 @@ function makePingHistory(now, base, jitter, lossIdx) {
   return out;
 }
 
+const DEMO_NODE_EXPORTS = {
+  "HK-PRO": {
+    protocol: "vless",
+    uri: "vless://11111111-1111-1111-1111-111111111111@hk.demo.invalid:443?encryption=none&flow=xtls-rprx-vision&fp=chrome&pbk=demoPublicKey1234567890&security=reality&sid=a1b2c3d4&sni=www.example.com&type=tcp#HK-PRO",
+  },
+  "JP-CN2": {
+    protocol: "trojan",
+    uri: "trojan://22222222-2222-2222-2222-222222222222@jp.demo.invalid:443?security=tls&sni=jp.demo.invalid&type=tcp#JP-CN2",
+  },
+  "US-UNLIMITED": {
+    protocol: "hysteria",
+    uri: "hysteria2://33333333-3333-3333-3333-333333333333@us.demo.invalid:443?sni=us.demo.invalid#US-UNLIMITED",
+  },
+};
+
+function buildNormalStatements(now, includeNodeExport) {
+  const jitter = Math.sin(now / 8000);
+  const attachExport = (group) => {
+    if (!includeNodeExport) return {};
+    const exp = DEMO_NODE_EXPORTS[group];
+    return exp ? { nodeExportable: true, nodeProtocol: exp.protocol } : {};
+  };
+  return [
+    {
+      group: "HK-PRO",
+      ...attachExport("HK-PRO"),
+      quotaBytes: 200 * GiB,
+      uploadBytes: 14.35 * GiB,
+      downloadBytes: 57.25 * GiB,
+      remainingBytes: 128.4 * GiB,
+      carriedBytes: 0,
+      expiresAt: now + 35 * DAY,
+      resetsAt: now + 11 * DAY,
+      lastSampled: now - 3 * 60_000,
+      reasons: [],
+      node: {
+        region: "中国香港",
+        status: "online",
+        metrics: {
+          online: true,
+          cpu: Math.round((24 + jitter * 6) * 10) / 10,
+          memoryPct: 46.2,
+          netRxBps: Math.round(6_450_000 + jitter * 1_100_000),
+          netTxBps: Math.round(1_520_000 + jitter * 350_000),
+          updatedAt: now - 8_000,
+        },
+        carriers: [
+          { slot: "ct4", label: "电信", line: "CN2 GIA", tier: "premium", latencyMs: 24, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 24, 2, -1) },
+          { slot: "cu4", label: "联通", line: "AS9929", tier: "premium", latencyMs: 29, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 29, 2.5, -1) },
+          { slot: "cm4", label: "移动", line: "CMIN2", tier: "premium", latencyMs: 19, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 19, 1.8, -1) },
+          { slot: "ct6", label: "电信", ipv6: true, line: "CN2 GIA", tier: "premium", latencyMs: 31, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 31, 3, -1) },
+          { slot: "cu6", label: "联通", ipv6: true, line: "4837", tier: "standard", latencyMs: 36, loss: 1.5, checkedAt: now - 12_000, history: makePingHistory(now, 36, 4, 4) },
+          { slot: "cm6", label: "移动", ipv6: true, line: "CMIN2", tier: "premium", latencyMs: 23, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 23, 2, -1) },
+        ],
+      },
+      exits: [
+        {
+          name: "美国住宅家宽",
+          region: "美国 · 圣何塞",
+          managed: true,
+          online: true,
+          probed: true,
+          reachable: true,
+          latencyMs: 138,
+          loss: 0,
+          txBps: Math.round(310_000 + jitter * 85_000),
+          rxBps: Math.round(1_420_000 + jitter * 260_000),
+          checkedAt: now - 18_000,
+          rules: ["AI 服务", "OpenAI / Claude"],
+          exitMetrics: { online: true, cpu: 14.5, memoryPct: 31.0, netRxBps: 980_000, netTxBps: 420_000 },
+        },
+        {
+          name: "新加坡流媒体落地",
+          region: "新加坡",
+          managed: true,
+          online: true,
+          probed: true,
+          reachable: true,
+          latencyMs: 34,
+          loss: 0.5,
+          txBps: Math.round(620_000 + jitter * 140_000),
+          rxBps: Math.round(2_850_000 + jitter * 480_000),
+          checkedAt: now - 18_000,
+          rules: ["Netflix / Disney+"],
+          exitMetrics: { online: true, cpu: 19.2, memoryPct: 38.4, netRxBps: 2_310_000, netTxBps: 680_000 },
+        },
+      ],
+    },
+    {
+      group: "JP-CN2",
+      ...attachExport("JP-CN2"),
+      quotaBytes: 100 * GiB,
+      uploadBytes: 11.9 * GiB,
+      downloadBytes: 83.9 * GiB,
+      remainingBytes: 4.2 * GiB,
+      carriedBytes: 1.85 * GiB,
+      expiresAt: now + 6 * DAY,
+      resetsAt: now + 4 * DAY,
+      lastSampled: now - 8 * 60_000,
+      reasons: [],
+      node: {
+        region: "日本 · 东京",
+        status: "online",
+        metrics: {
+          online: true,
+          cpu: Math.round((39 + jitter * 8) * 10) / 10,
+          memoryPct: 62.5,
+          netRxBps: Math.round(4_120_000 + jitter * 600_000),
+          netTxBps: Math.round(980_000 + jitter * 210_000),
+          updatedAt: now - 9_000,
+        },
+        carriers: [
+          { slot: "ct4", label: "电信", line: "CN2 GIA", tier: "premium", latencyMs: 56, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 56, 3.5, -1) },
+          { slot: "cu4", label: "联通", line: "软银", tier: "optimized", latencyMs: 68, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 68, 5, -1) },
+          { slot: "cm4", label: "移动", line: "CMI", tier: "standard", latencyMs: 84, loss: 2.0, checkedAt: now - 12_000, history: makePingHistory(now, 84, 7, 3) },
+        ],
+      },
+      exits: [
+        {
+          name: "日本原生出口",
+          managed: false,
+          online: true,
+          probed: true,
+          reachable: true,
+          latencyMs: 9,
+          loss: 0,
+          txBps: Math.round(180_000 + jitter * 42_000),
+          rxBps: Math.round(890_000 + jitter * 190_000),
+          checkedAt: now - 20_000,
+          rules: ["日区番剧 / 游戏"],
+        },
+      ],
+    },
+    {
+      group: "US-UNLIMITED",
+      ...attachExport("US-UNLIMITED"),
+      quotaBytes: 0,
+      uploadBytes: 38.6 * GiB,
+      downloadBytes: 246.2 * GiB,
+      remainingBytes: 0,
+      carriedBytes: 0,
+      expiresAt: 0,
+      resetsAt: now + 15 * DAY,
+      lastSampled: now - 2 * 60_000,
+      reasons: [],
+      node: {
+        region: "美国 · 洛杉矶",
+        status: "online",
+        metrics: {
+          online: true,
+          cpu: 18.4,
+          memoryPct: 29.8,
+          netRxBps: 12_300_000,
+          netTxBps: 3_400_000,
+          updatedAt: now - 11_000,
+        },
+        carriers: [
+          { slot: "ct4", label: "电信", line: "CN2 GIA", tier: "premium", latencyMs: 146, loss: 0, checkedAt: now - 14_000, history: makePingHistory(now, 146, 4, -1) },
+          { slot: "cu4", label: "联通", line: "AS9929", tier: "premium", latencyMs: 152, loss: 0, checkedAt: now - 14_000, history: makePingHistory(now, 152, 5, -1) },
+          { slot: "cm4", label: "移动", line: "CMIN2", tier: "premium", latencyMs: 159, loss: 0, checkedAt: now - 14_000, history: makePingHistory(now, 159, 6, -1) },
+        ],
+      },
+    },
+  ];
+}
+
 function buildDemoTelemetry(presetId, now) {
   if (presetId === "empty") {
     return { generatedAt: now, monitorAvailable: true, statements: [] };
@@ -397,156 +563,18 @@ function buildDemoTelemetry(presetId, now) {
     };
   }
 
-  // default & lookup
-  const jitter = Math.sin(now / 8000);
   return {
     generatedAt: now,
     monitorAvailable: true,
-    statements: [
-      {
-        group: "HK-PRO",
-        quotaBytes: 200 * GiB,
-        uploadBytes: 14.35 * GiB,
-        downloadBytes: 57.25 * GiB,
-        remainingBytes: 128.4 * GiB,
-        carriedBytes: 0,
-        expiresAt: now + 35 * DAY,
-        resetsAt: now + 11 * DAY,
-        lastSampled: now - 3 * 60_000,
-        reasons: [],
-        node: {
-          region: "中国香港",
-          status: "online",
-          metrics: {
-            online: true,
-            cpu: Math.round((24 + jitter * 6) * 10) / 10,
-            memoryPct: 46.2,
-            netRxBps: Math.round(6_450_000 + jitter * 1_100_000),
-            netTxBps: Math.round(1_520_000 + jitter * 350_000),
-            updatedAt: now - 8_000,
-          },
-          carriers: [
-            { slot: "ct4", label: "电信", line: "CN2 GIA", tier: "premium", latencyMs: 24, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 24, 2, -1) },
-            { slot: "cu4", label: "联通", line: "AS9929", tier: "premium", latencyMs: 29, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 29, 2.5, -1) },
-            { slot: "cm4", label: "移动", line: "CMIN2", tier: "premium", latencyMs: 19, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 19, 1.8, -1) },
-            { slot: "ct6", label: "电信", ipv6: true, line: "CN2 GIA", tier: "premium", latencyMs: 31, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 31, 3, -1) },
-            { slot: "cu6", label: "联通", ipv6: true, line: "4837", tier: "standard", latencyMs: 36, loss: 1.5, checkedAt: now - 12_000, history: makePingHistory(now, 36, 4, 4) },
-            { slot: "cm6", label: "移动", ipv6: true, line: "CMIN2", tier: "premium", latencyMs: 23, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 23, 2, -1) },
-          ],
-        },
-        exits: [
-          {
-            name: "美国住宅家宽",
-            region: "美国 · 圣何塞",
-            managed: true,
-            online: true,
-            probed: true,
-            reachable: true,
-            latencyMs: 138,
-            loss: 0,
-            txBps: Math.round(310_000 + jitter * 85_000),
-            rxBps: Math.round(1_420_000 + jitter * 260_000),
-            checkedAt: now - 18_000,
-            rules: ["AI 服务", "OpenAI / Claude"],
-            exitMetrics: { online: true, cpu: 14.5, memoryPct: 31.0, netRxBps: 980_000, netTxBps: 420_000 },
-          },
-          {
-            name: "新加坡流媒体落地",
-            region: "新加坡",
-            managed: true,
-            online: true,
-            probed: true,
-            reachable: true,
-            latencyMs: 34,
-            loss: 0.5,
-            txBps: Math.round(620_000 + jitter * 140_000),
-            rxBps: Math.round(2_850_000 + jitter * 480_000),
-            checkedAt: now - 18_000,
-            rules: ["Netflix / Disney+"],
-            exitMetrics: { online: true, cpu: 19.2, memoryPct: 38.4, netRxBps: 2_310_000, netTxBps: 680_000 },
-          },
-        ],
-      },
-      {
-        group: "JP-CN2",
-        quotaBytes: 100 * GiB,
-        uploadBytes: 11.9 * GiB,
-        downloadBytes: 83.9 * GiB,
-        remainingBytes: 4.2 * GiB,
-        carriedBytes: 1.85 * GiB,
-        expiresAt: now + 6 * DAY,
-        resetsAt: now + 4 * DAY,
-        lastSampled: now - 8 * 60_000,
-        reasons: [],
-        node: {
-          region: "日本 · 东京",
-          status: "online",
-          metrics: {
-            online: true,
-            cpu: Math.round((39 + jitter * 8) * 10) / 10,
-            memoryPct: 62.5,
-            netRxBps: Math.round(4_120_000 + jitter * 600_000),
-            netTxBps: Math.round(980_000 + jitter * 210_000),
-            updatedAt: now - 9_000,
-          },
-          carriers: [
-            { slot: "ct4", label: "电信", line: "CN2 GIA", tier: "premium", latencyMs: 56, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 56, 3.5, -1) },
-            { slot: "cu4", label: "联通", line: "软银", tier: "optimized", latencyMs: 68, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 68, 5, -1) },
-            { slot: "cm4", label: "移动", line: "CMI", tier: "standard", latencyMs: 84, loss: 2.0, checkedAt: now - 12_000, history: makePingHistory(now, 84, 7, 3) },
-          ],
-        },
-        exits: [
-          {
-            name: "日本原生出口",
-            managed: false,
-            online: true,
-            probed: true,
-            reachable: true,
-            latencyMs: 9,
-            loss: 0,
-            txBps: Math.round(180_000 + jitter * 42_000),
-            rxBps: Math.round(890_000 + jitter * 190_000),
-            checkedAt: now - 20_000,
-            rules: ["日区番剧 / 游戏"],
-          },
-        ],
-      },
-      {
-        group: "US-UNLIMITED",
-        quotaBytes: 0,
-        uploadBytes: 38.6 * GiB,
-        downloadBytes: 246.2 * GiB,
-        remainingBytes: 0,
-        carriedBytes: 0,
-        expiresAt: 0,
-        resetsAt: now + 15 * DAY,
-        lastSampled: now - 2 * 60_000,
-        reasons: [],
-        node: {
-          region: "美国 · 洛杉矶",
-          status: "online",
-          metrics: {
-            online: true,
-            cpu: 18.4,
-            memoryPct: 29.8,
-            netRxBps: 12_300_000,
-            netTxBps: 3_400_000,
-            updatedAt: now - 11_000,
-          },
-          carriers: [
-            { slot: "ct4", label: "电信", line: "CN2 GIA", tier: "premium", latencyMs: 146, loss: 0, checkedAt: now - 14_000, history: makePingHistory(now, 146, 4, -1) },
-            { slot: "cu4", label: "联通", line: "AS9929", tier: "premium", latencyMs: 152, loss: 0, checkedAt: now - 14_000, history: makePingHistory(now, 152, 5, -1) },
-            { slot: "cm4", label: "移动", line: "CMIN2", tier: "premium", latencyMs: 159, loss: 0, checkedAt: now - 14_000, history: makePingHistory(now, 159, 6, -1) },
-          ],
-        },
-      },
-    ],
+    statements: buildNormalStatements(now, presetId === "default"),
   };
 }
 
 function toTemplateStatements(stmts) {
   return stmts.map((s) => ({
     Group: s.group ?? "",
+    NodeExportable: Boolean(s.nodeExportable),
+    NodeProtocol: s.nodeProtocol ?? "",
     Quota: Number(s.quotaBytes ?? 0),
     Upload: Number(s.uploadBytes ?? 0),
     Download: Number(s.downloadBytes ?? 0),
@@ -611,13 +639,14 @@ function buildDevOverlay(activePreset, clean) {
 ${liveReloadScript}`;
 }
 
-function getLanUrls(port) {
+export function getLanUrls(port) {
   const urls = [`http://127.0.0.1:${port}`];
   const nets = os.networkInterfaces();
   for (const [name, addrs] of Object.entries(nets)) {
     if (!addrs) continue;
     for (const addr of addrs) {
       if (addr.family !== "IPv4" || addr.internal) continue;
+      if (addr.address.startsWith("198.18.") || addr.address.startsWith("198.19.")) continue;
       if (name.startsWith("docker") || name.startsWith("br-") || name.startsWith("veth")) continue;
       urls.push(`http://${addr.address}:${port}  (${name})`);
     }
@@ -631,7 +660,7 @@ const PORTAL_HTML_HEADERS = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "Content-Security-Policy":
-    "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    "default-src 'none'; connect-src 'self'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
 };
 
 const MAX_DEV_PROXY_BODY_BYTES = 64 * 1024;
@@ -667,6 +696,7 @@ function createTemplateReloader(warnOnFailure = false) {
   }
 
   return {
+    broadcastReload,
     handleSSE(req, res) {
       res.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
@@ -686,13 +716,17 @@ function createTemplateReloader(warnOnFailure = false) {
   };
 }
 
-function startServer() {
-  const reloader = createTemplateReloader(true);
+export function startSubDevServer({
+  host = HOST,
+  port = PORT,
+  quiet = false,
+} = {}) {
+  const reloader = createTemplateReloader(!quiet);
 
   const server = http.createServer((req, res) => {
     let reqUrl;
     try {
-      reqUrl = new URL(req.url || "/", `http://${req.headers.host || `127.0.0.1:${PORT}`}`);
+      reqUrl = new URL(req.url || "/", `http://${req.headers.host || `127.0.0.1:${port}`}`);
     } catch {
       res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Bad Request");
@@ -720,10 +754,37 @@ function startServer() {
       });
       res.end(
         [
-          "vless://11111111-1111-1111-1111-111111111111@hk.demo.invalid:443?encryption=none&security=reality#HK-PRO",
-          "vless://22222222-2222-2222-2222-222222222222@jp.demo.invalid:443?encryption=none&security=reality#JP-CN2",
+          DEMO_NODE_EXPORTS["HK-PRO"].uri,
+          DEMO_NODE_EXPORTS["JP-CN2"].uri,
         ].join("\n"),
       );
+      return;
+    }
+
+    if (reqUrl.searchParams.get("format") === "node") {
+      const rawPreset = reqUrl.searchParams.get("preset") || (reqUrl.pathname.startsWith("/lookup/") ? "lookup" : "default");
+      const presetId = PRESETS.some((p) => p.id === rawPreset) ? rawPreset : "default";
+      const group = reqUrl.searchParams.get("group") || "";
+      const exp = presetId === "default" && Object.prototype.hasOwnProperty.call(DEMO_NODE_EXPORTS, group)
+        ? DEMO_NODE_EXPORTS[group]
+        : null;
+      if (!exp) {
+        res.writeHead(404, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end("Not Found");
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.end(JSON.stringify({ group, protocol: exp.protocol, uri: exp.uri }));
       return;
     }
 
@@ -760,29 +821,57 @@ function startServer() {
     }
   });
 
-  server.listen(PORT, HOST, () => {
-    console.log("");
-    console.log("============================================================");
-    console.log("  Raydeck 订阅面板本地开发预览已就绪（实时监听热刷新）");
-    console.log("------------------------------------------------------------");
-    console.log("  预览地址:");
-    for (const u of getLanUrls(PORT)) {
-      console.log(`    • ${u}`);
-    }
-    console.log("------------------------------------------------------------");
-    console.log(`  监听模板: ${path.relative(repoRoot, templatePath)}`);
-    console.log("  场景预设: ?preset=default | warning | empty | lookup");
-    console.log("  纯净模式: ?clean=1（隐藏右下角开发切换条）");
-    console.log("============================================================");
-    console.log("");
-  });
-
-  const shutdown = () => {
+  const close = () => {
     reloader.close();
-    server.close(() => process.exit(0));
+    try {
+      server.close();
+    } catch {
+      // already closed
+    }
   };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+
+  return new Promise((resolve, reject) => {
+    server.once("error", (err) => {
+      reloader.close();
+      reject(err);
+    });
+    server.listen(port, host, () => {
+      const urls = getLanUrls(port);
+      if (!quiet) {
+        console.log("");
+        console.log("============================================================");
+        console.log("  Raydeck 订阅面板本地开发预览已就绪（实时监听热刷新）");
+        console.log("------------------------------------------------------------");
+        console.log("  预览地址:");
+        for (const u of urls) {
+          console.log(`    • ${u}`);
+        }
+        console.log("------------------------------------------------------------");
+        console.log(`  监听模板: ${path.relative(repoRoot, templatePath)}`);
+        console.log("  场景预设: ?preset=default | warning | empty | lookup");
+        console.log("  纯净模式: ?clean=1（隐藏右下角开发切换条）");
+        console.log("============================================================");
+        console.log("");
+      }
+      resolve({ server, host, port, urls, close });
+    });
+  });
+}
+
+function startServer() {
+  startSubDevServer({ host: HOST, port: PORT, quiet: false })
+    .then(({ server, close }) => {
+      const shutdown = () => {
+        close();
+        server.close(() => process.exit(0));
+      };
+      process.on("SIGINT", shutdown);
+      process.on("SIGTERM", shutdown);
+    })
+    .catch((err) => {
+      console.error("[sub-dev] 启动失败:", err);
+      process.exit(1);
+    });
 }
 
 export function createDevDemoSubPlugin({
@@ -834,6 +923,21 @@ export function createDevDemoSubPlugin({
 
         if (reqUrl.pathname === "/__sub_dev_events") {
           reloader.handleSSE(req, res);
+          return;
+        }
+
+        if (req.method === "POST" && reqUrl.pathname === "/__sub_dev_reload") {
+          const remote = req.socket?.remoteAddress || "";
+          const isLoopback =
+            remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+          if (!isLoopback) {
+            res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Forbidden");
+            return;
+          }
+          reloader.broadcastReload();
+          res.writeHead(204);
+          res.end();
           return;
         }
 

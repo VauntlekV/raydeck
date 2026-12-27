@@ -1,4 +1,4 @@
-.PHONY: all controller agent ops ui certs demo frontend-dev frontend-dev-reset sub-dev check dist
+.PHONY: all controller agent ops ui certs demo dev dev-reset frontend-dev frontend-dev-reset sub-dev check dist
 all: controller agent ops
 ops:
 	CGO_ENABLED=0 go build -o bin/raydeck-ops ./cmd/raydeck-ops
@@ -12,10 +12,12 @@ certs:
 	sh tests/certs.sh
 demo: all certs
 	sh tests/demo.sh
-frontend-dev:
+dev:
 	node frontend/dev-demo.mjs
-frontend-dev-reset:
+dev-reset:
 	node frontend/dev-demo.mjs --reset
+frontend-dev: dev
+frontend-dev-reset: dev-reset
 sub-dev:
 	node frontend/dev-sub.mjs
 check: export PATH := $(PATH):$(HOME)/.cargo/bin

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"raydeck/internal/controller/admin"
@@ -46,14 +47,35 @@ func checkSubscription(t *testing.T, api admin.Service, member, route string, sy
 		return l
 	}
 	l := links("")
+	var uuid string
+	if err := api.DB.QueryRow(`SELECT i.uuid FROM identities i JOIN assignments a ON a.id=i.assignment JOIN seats s ON s.id=a.seat_id WHERE s.member_id=? AND a.route_id=? AND a.ended_at IS NULL`, member, route).Scan(&uuid); err != nil || uuid == "" {
+		t.Fatal("missing test identity")
+	}
+	checkPrivate := func(body string, exportable bool) {
+		t.Helper()
+		body = html.UnescapeString(body)
+		for _, secret := range []string{uuid, "test.invalid", "vless://", `"nodeUri"`} {
+			if strings.Contains(body, secret) {
+				t.Fatal("portal leaked test credentials")
+			}
+		}
+		if strings.Contains(body, `"nodeExportable":true`) != exportable || strings.Contains(body, `"nodeProtocol":"vless"`) != exportable {
+			t.Fatal("unexpected node export metadata")
+		}
+	}
 	req := httptest.NewRequest("GET", "/lookup/"+l.Lookup, nil)
 	req.Header.Set("Accept", "text/html")
 	page := httptest.NewRecorder()
 	api.Public().ServeHTTP(page, req)
-	if page.Code != 200 || !strings.Contains(page.Body.String(), `class="valSampled">`) || strings.Contains(page.Body.String(), `class="valSampled"></span>`) || strings.Contains(page.Body.String(), "vless://") {
+	if page.Code != 200 || !strings.Contains(page.Body.String(), `class="valSampled">`) || strings.Contains(page.Body.String(), `class="valSampled"></span>`) {
 		t.Fatal("invalid lookup page")
 	}
 	bill := callJSON(t, api.Public(), "GET", "/lookup/"+l.Lookup, nil, 200)
+	checkPrivate(page.Body.String(), false)
+	checkPrivate(bill, false)
+	checkPrivate(callJSON(t, api.Public(), "GET", "/lookup/"+l.Lookup+"?format=telemetry", nil, 200), false)
+	const nodeQuery = "?format=node&group=g"
+	checkPrivate(callJSON(t, api.Public(), "GET", "/lookup/"+l.Lookup+nodeQuery, nil, 404), false)
 	var rows []struct{ LastSampled, QuotaBytes int64 }
 	if json.Unmarshal([]byte(bill), &rows) != nil || len(rows) != 1 || rows[0].QuotaBytes != 150 || strings.Contains(bill, `"node"`) || strings.Contains(bill, `"exits"`) {
 		t.Fatal("invalid billing response")
@@ -79,6 +101,12 @@ func checkSubscription(t *testing.T, api admin.Service, member, route string, sy
 		return w
 	}
 	unified := fetchProfile("Mozilla", "")
+	checkPrivate(unified.Body.String(), true)
+	checkPrivate(fetchProfile("Mozilla", "?format=telemetry").Body.String(), true)
+	var node struct{ Group, Protocol, URI string }
+	if json.Unmarshal(fetchProfile("Mihomo", nodeQuery).Body.Bytes(), &node) != nil || node.Group != "g" || node.Protocol != "vless" || !strings.Contains(node.URI, uuid+"@test.invalid:443") {
+		t.Fatal("invalid single node")
+	}
 	if !strings.Contains(unified.Body.String(), "/sub/"+l.Subscription) || !strings.Contains(unified.Body.String(), "/mihomo/"+l.Subscription) || links("").Fetched != 0 || unified.Header().Get("Subscription-Userinfo") != "" {
 		t.Fatal("unified page")
 	}
@@ -89,7 +117,7 @@ func checkSubscription(t *testing.T, api admin.Service, member, route string, sy
 		}
 	}
 	get := func(path string, status int) string { return callJSON(t, api.Public(), "GET", path, nil, status) }
-	if !strings.HasPrefix(get("/sub/"+l.Subscription, 200), "vless://") || !strings.Contains(get("/mihomo/"+l.Subscription, 200), "test.invalid") || links("").Fetched == 0 {
+	if get("/sub/"+l.Subscription, 200) != node.URI || !strings.Contains(get("/mihomo/"+l.Subscription, 200), "test.invalid") || links("").Fetched == 0 {
 		t.Fatal("subscription")
 	}
 	if _, err := api.DB.Exec("UPDATE endpoints SET protocol='trojan' WHERE route=?", route); err != nil {
@@ -160,6 +188,8 @@ func checkSubscription(t *testing.T, api admin.Service, member, route string, sy
 		t.Fatal("coupled links")
 	}
 	get("/sub/"+l.Subscription, 404)
+	checkPrivate(get("/sub/"+l.Subscription+nodeQuery, 404), false)
+	checkPrivate(get("/sub/"+l.Subscription+"?format=telemetry", 404), false)
 	get("/lookup/"+l.Lookup, 200)
 	links("lookup")
 	get("/lookup/"+l.Lookup, 404)

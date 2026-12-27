@@ -67,6 +67,171 @@ func portalGet(h http.Handler, path string) *httptest.ResponseRecorder {
 	return w
 }
 
+func nodeFixture(t *testing.T) Service {
+	t.Helper()
+	s := portalFixture(t)
+	portalExec(t, s, `INSERT INTO policies(assignment,seat_id,route_id,exit_policy,state,payload,staged)
+ SELECT id,seat_id,route_id,exit_policy,'pending','{}',1 FROM pending_assignments;
+ INSERT INTO identities VALUES('private-assignment','854f7425-070b-4abc-adc7-62c72995d777','xtls-rprx-vision'),('private-pending','spare-password','');
+ INSERT INTO endpoints(route,host,port,sni,public_key,short_id) VALUES
+ ('private-route','node.invalid',57891,'sni.invalid','node-public-key','abcd'),
+ ('private-spare','192.0.2.85',57892,'','','')`)
+	return s
+}
+
+func checkNodePrivacy(t *testing.T, body string) {
+	t.Helper()
+	body = html.UnescapeString(body)
+	for _, secret := range []string{`"nodeUri"`, "vless://", "trojan://", "vmess://", "ss://", "hysteria2://",
+		"854f7425-070b-4abc-adc7-62c72995d777", "node.invalid", "57891", "node-public-key", "sni.invalid",
+		"spare-password", "192.0.2.85", "57892", "obfs-password-test", "MDEyMzQ1Njc4OWFiY2RlZg"} {
+		if strings.Contains(body, secret) {
+			t.Fatal("response leaked node details")
+		}
+	}
+}
+
+func checkPortalNode(t *testing.T, h http.Handler, path, protocol string) {
+	t.Helper()
+	w := portalGet(h, path)
+	body := w.Body.String()
+	checkNodePrivacy(t, body)
+	if strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") {
+		_, rest, _ := strings.Cut(body, `data-telemetry="`)
+		attr, _, _ := strings.Cut(rest, `"`)
+		body = html.UnescapeString(attr)
+	}
+	var data subscriptions.PortalTelemetry
+	if w.Code != 200 || json.Unmarshal([]byte(body), &data) != nil || len(data.Statements) != 1 {
+		t.Fatalf("missing portal snapshot (HTTP %d)", w.Code)
+	}
+	v := data.Statements[0]
+	if v.NodeExportable != (protocol != "") || v.NodeProtocol != protocol ||
+		strings.Contains(body, `"nodeExportable"`) != (protocol != "") || strings.Contains(body, `"nodeProtocol"`) != (protocol != "") {
+		t.Fatal("unexpected export metadata")
+	}
+}
+
+func exportNode(t *testing.T, h http.Handler, sub, group, protocol string) string {
+	t.Helper()
+	w := portalGet(h, sub+"?format=node&group="+group)
+	if protocol == "" {
+		checkNodePrivacy(t, w.Body.String())
+		if w.Code != 404 || strings.Contains(w.Body.String(), "nodeExportable") {
+			t.Fatal("expected node export to be unavailable")
+		}
+		return ""
+	}
+	var node struct{ Group, Protocol, URI string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &node) != nil || node.Group != group || node.Protocol != protocol || node.URI == "" {
+		t.Fatalf("invalid node export (HTTP %d)", w.Code)
+	}
+	for key, want := range map[string]string{"Content-Type": "application/json", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"} {
+		if w.Header().Get(key) != want {
+			t.Errorf("incorrect %s", key)
+		}
+	}
+	return node.URI
+}
+
+func TestPortalNodeExport(t *testing.T) {
+	for _, tc := range []struct{ protocol, want, prefix string }{
+		{"", "vless", "vless://"}, {"vless", "vless", "vless://"}, {"trojan", "trojan", "trojan://"},
+		{"vmess", "vmess", "vmess://"}, {"shadowsocks", "shadowsocks", "ss://2022-blake3-aes-128-gcm:"}, {"hysteria", "hysteria", "hysteria2://"},
+	} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			s := nodeFixture(t)
+			portalExec(t, s, `UPDATE endpoints SET protocol=?,ss_method='2022-blake3-aes-128-gcm',ss_server_key='MDEyMzQ1Njc4OWFiY2RlZg==',hy_obfs_password='obfs-password-test' WHERE route='private-route'`, tc.protocol)
+			h := s.Public()
+			for _, suffix := range []string{"", "?format=telemetry"} {
+				checkPortalNode(t, h, portalSub+suffix, tc.want)
+				checkPortalNode(t, h, portalLookup+suffix, "")
+			}
+			bill := httptest.NewRecorder()
+			h.ServeHTTP(bill, httptest.NewRequest("GET", portalLookup, nil))
+			if bill.Code != 200 || !json.Valid(bill.Body.Bytes()) || strings.Contains(bill.Body.String(), "nodeExportable") || strings.Contains(bill.Body.String(), "nodeProtocol") {
+				t.Fatal("unexpected lookup billing JSON")
+			}
+			checkNodePrivacy(t, bill.Body.String())
+			exportNode(t, h, portalLookup, "basic", "")
+			for _, group := range []string{"", "unknown", "private-spare", "private-pending"} {
+				exportNode(t, h, portalSub, group, "")
+			}
+			uri := exportNode(t, h, portalSub, "basic", tc.want)
+			var fetched int64
+			if err := s.DB.QueryRow("SELECT fetched FROM access_links WHERE member='m'").Scan(&fetched); err != nil || fetched != 123 {
+				t.Fatal("node export changed fetched")
+			}
+			raw := portalGet(h, portalSub+"?raw=1")
+			if raw.Code != 200 || raw.Body.String() != uri || !strings.HasPrefix(uri, tc.prefix) || strings.Contains(uri, "spare-password") || strings.Contains(uri, "192.0.2.85") {
+				t.Fatal("export does not match the current subscription")
+			}
+		})
+	}
+}
+
+func TestPortalNodeUnavailable(t *testing.T) {
+	for name, query := range map[string]string{
+		"paused":      "UPDATE seats SET manual_pause=1",
+		"expired":     "",
+		"exhausted":   "UPDATE usage_periods SET upload_bytes=100",
+		"blocked":     "UPDATE seats SET ip_block_until=1800000000001",
+		"revoked":     "UPDATE policies SET revoked=1 WHERE assignment='private-assignment'",
+		"pending":     "UPDATE policies SET state='pending'",
+		"failed":      "UPDATE policies SET state='failed' WHERE assignment='private-assignment'",
+		"unassigned":  "UPDATE assignments SET ended_at=2",
+		"pendingOnly": "DELETE FROM endpoints WHERE route='private-route'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := nodeFixture(t)
+			if name == "expired" {
+				later := s.Now().AddDate(0, 2, 0)
+				s.Now = func() time.Time { return later }
+			} else {
+				portalExec(t, s, query)
+			}
+			h := s.Public()
+			checkPortalNode(t, h, portalSub, "")
+			checkPortalNode(t, h, portalSub+"?format=telemetry", "")
+			exportNode(t, h, portalSub, "basic", "")
+		})
+	}
+}
+
+func TestPortalNodeIsolation(t *testing.T) {
+	s := nodeFixture(t)
+	other, err := s.links(t.Context(), "other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSub := "/sub/" + other.Subscription
+	for _, group := range []string{"constructor", "other-only"} {
+		portalExec(t, s, `INSERT INTO routes VALUES(?,?,'private-edge',?)`, group, group, group)
+		portalExec(t, s, `INSERT INTO endpoints(route,host,port,sni,public_key,short_id) VALUES(?,'example.invalid',443,'','','')`, group)
+	}
+	for _, tc := range []struct{ member, group, route string }{{"m", "constructor", "constructor"}, {"other", "basic", "private-route"}, {"other", "other-only", "other-only"}} {
+		seat, err := s.Open(t.Context(), Opening{MemberID: tc.member, GroupID: tc.group, Quota: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		portalExec(t, s, `INSERT INTO assignments(id,seat_id,group_id,route_id,exit_policy,started_at) VALUES(?,?,?,?,'direct',1)`, seat, seat, tc.group, tc.route)
+		portalExec(t, s, `INSERT INTO policies(assignment,seat_id,route_id,exit_policy,state,payload) VALUES(?,?,?,'direct','applied','{}')`, seat, seat, tc.route)
+		portalExec(t, s, `INSERT INTO identities VALUES(?,?,'')`, seat, tc.member+"-"+tc.group)
+	}
+	h := s.Public()
+	for _, tc := range []struct{ sub, group, credential string }{
+		{portalSub, "basic", "854f7425-070b-4abc-adc7-62c72995d777"}, {portalSub, "constructor", "m-constructor"},
+		{otherSub, "basic", "other-basic"}, {otherSub, "other-only", "other-other-only"},
+	} {
+		uri := exportNode(t, h, tc.sub, tc.group, "vless")
+		if !strings.HasPrefix(uri, "vless://"+tc.credential+"@") || !slices.Contains(strings.Split(portalGet(h, tc.sub+"?raw=1").Body.String(), "\n"), uri) {
+			t.Fatal("wrong member or seat")
+		}
+	}
+	exportNode(t, h, portalSub, "other-only", "")
+	exportNode(t, h, otherSub, "constructor", "")
+}
+
 func TestPortalPrivacy(t *testing.T) {
 	s := portalFixture(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +288,8 @@ func TestPortalPrivacy(t *testing.T) {
 		}
 		w := portalGet(h, path)
 		check(w)
-		if !strings.Contains(w.Header().Get("Content-Security-Policy"), "connect-src 'self'") {
+		csp := w.Header().Get("Content-Security-Policy")
+		if !strings.Contains(csp, "connect-src 'self'") || !strings.Contains(csp, "img-src data:;") {
 			t.Fatal(w.Header())
 		}
 		_, rest, found := strings.Cut(w.Body.String(), `data-telemetry="`)

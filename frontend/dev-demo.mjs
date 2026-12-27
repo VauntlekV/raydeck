@@ -1,20 +1,25 @@
 #!/usr/bin/env node
 /**
- * Local frontend development launcher for Raydeck.
+ * Unified local development launcher for Raydeck.
  *
- * Starts an isolated local controller (local/fe-demo/), a lightweight loopback
- * mock monitor server, seeds rich demo fixtures on first run (or --reset), and
- * launches Vite dev server bound to 0.0.0.0 for LAN observation + HMR.
+ * Starts in one terminal:
+ * 1. Isolated local Go controller (local/fe-demo/) with auto hot-rebuild
+ * 2. Lightweight mock monitor server (127.0.0.1:18082)
+ * 3. Real mTLS virtual demo agents syncing latest revision, protocol & capabilities
+ *    directly discovered from repo sources (internal/protocol, agent/src, git tags)
+ * 4. Vite dev server for the admin console (0.0.0.0:5173, HMR + live lookup.html bridge)
+ * 5. Standalone multi-scenario subscription portal preview (0.0.0.0:5174, live reload)
  */
 
 import { spawn, execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
+import https from "node:https";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { getLanUrls, startSubDevServer } from "./dev-sub.mjs";
 
 const frontendDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(frontendDir, "..");
@@ -23,12 +28,17 @@ const demoLocal = path.join(demoRoot, "local");
 const demoDbPath = path.join(demoLocal, "controller.db");
 const demoTokenPath = path.join(demoLocal, "admin.token");
 const demoPkiDir = path.join(demoLocal, "pki");
-const controllerBin = path.join(repoRoot, "bin", "raydeck-controller");
+const demoNodeCertDir = path.join(demoPkiDir, "nodes");
+const controllerBin = path.join(demoRoot, "raydeck-controller");
+const controllerBuildMetaPath = path.join(demoRoot, ".controller-build.json");
 
 const FE_HOST = process.env.RAYDECK_FE_HOST || "0.0.0.0";
 const FE_PORT = Number(process.env.RAYDECK_FE_PORT || 5173);
+const SUB_HOST = process.env.RAYDECK_SUB_HOST || FE_HOST;
+const SUB_PORT = Number(process.env.RAYDECK_SUB_PORT || 5174);
 const API_ORIGIN = process.env.RAYDECK_API_TARGET || "http://127.0.0.1:18080";
 const PUBLIC_ORIGIN = process.env.RAYDECK_PUBLIC_TARGET || "http://127.0.0.1:18081";
+const AGENT_PORT = Number(process.env.RAYDECK_DEMO_AGENT_PORT || 18443);
 const MONITOR_PORT = Number(process.env.RAYDECK_DEMO_MONITOR_PORT || 18082);
 const MONITOR_ORIGIN = `http://127.0.0.1:${MONITOR_PORT}`;
 
@@ -36,13 +46,78 @@ const DEMO_USER = "demo";
 const DEMO_PASS = "raydeck-demo-2026";
 const DEMO_PLACEHOLDER_ORIGIN =
   process.env.RAYDECK_DEFAULT_PUBLIC_ORIGIN || "https://sub.demo.invalid";
-const HEARTBEAT_MS = 15_000;
+const HEARTBEAT_MS = 10_000;
 const RESET = process.argv.includes("--reset");
+const NO_SUB_DEV =
+  process.argv.includes("--no-sub") || process.env.RAYDECK_NO_SUB_DEV === "1";
+const OUTDATED_NODE = (process.env.RAYDECK_DEV_OUTDATED_NODE || "").trim();
 const GiB = 1024 ** 3;
 const DAY = 86_400_000;
 
+const DEMO_NODES = [
+  {
+    id: "hk-edge-01",
+    region: "中国香港",
+    role: "edge",
+    online: true,
+    publicIps: ["192.0.2.10", "2001:db8:1::10"],
+    localIps: ["192.0.2.10", "2001:db8:1::10"],
+    managedPorts: [
+      { port: 443, protocol: "tcp" },
+      { port: 8443, protocol: "tcp" },
+      { port: 8443, protocol: "udp" },
+    ],
+  },
+  {
+    id: "jp-edge-02",
+    region: "日本东京",
+    role: "edge",
+    online: true,
+    publicIps: ["198.51.100.20", "2001:db8:2::20"],
+    localIps: ["198.51.100.20", "2001:db8:2::20"],
+    managedPorts: [{ port: 443, protocol: "tcp" }],
+  },
+  {
+    id: "sg-dual-01",
+    region: "新加坡",
+    role: "both",
+    online: true,
+    publicIps: ["203.0.113.30", "2001:db8:3::30"],
+    localIps: ["203.0.113.30", "2001:db8:3::30"],
+    managedPorts: [
+      { port: 443, protocol: "tcp" },
+      { port: 28443, protocol: "tcp" },
+      { port: 28443, protocol: "udp" },
+    ],
+  },
+  {
+    id: "us-att-exit",
+    region: "美国洛杉矶",
+    role: "exit",
+    online: true,
+    publicIps: ["203.0.113.40", "2001:db8:4::40"],
+    localIps: ["203.0.113.40", "2001:db8:4::40"],
+    managedPorts: [
+      { port: 38443, protocol: "tcp" },
+      { port: 38443, protocol: "udp" },
+    ],
+  },
+  {
+    id: "us-exit-01",
+    region: "美国圣何塞",
+    role: "exit",
+    online: false,
+    publicIps: ["198.51.100.50"],
+    localIps: ["198.51.100.50"],
+    managedPorts: [
+      { port: 10808, protocol: "tcp" },
+      { port: 10808, protocol: "udp" },
+    ],
+  },
+];
+
 function log(msg) {
-  process.stdout.write(`[fe-demo] ${msg}\n`);
+  process.stdout.write(`[dev] ${msg}\n`);
 }
 
 function totp(base32Key, offset = 0) {
@@ -59,6 +134,122 @@ function totp(base32Key, offset = 0) {
   return String(code).padStart(6, "0");
 }
 
+function stableDemoUuid(seed) {
+  const hex = crypto.createHash("sha256").update(`raydeck-demo:${seed}`).digest("hex");
+  const ver = `4${hex.slice(13, 16)}`;
+  const variant = ((parseInt(hex.slice(16, 18), 16) & 0x3f) | 0x80)
+    .toString(16)
+    .padStart(2, "0");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${ver}-${variant}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
+}
+
+// --- Live repository introspection (tracks latest revision, protocol & agent capabilities) ---
+
+function resolveDevRevision() {
+  const override = (process.env.RAYDECK_DEV_REVISION || "").trim();
+  if (override) return override;
+  try {
+    const out = execFileSync("git", ["tag", "--list", "v*.*.*", "--sort=-v:refname"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    for (const line of out.split(/\r?\n/)) {
+      const tag = line.trim();
+      if (/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(tag)) return tag;
+    }
+  } catch {
+    // fallback to dev when git tags are unavailable
+  }
+  return "dev";
+}
+
+function olderSemver(tag) {
+  const m = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag);
+  if (!m) return "v0.0.1";
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const patch = Number(m[3]);
+  if (patch > 0) return `v${major}.${minor}.${patch - 1}`;
+  if (minor > 0) return `v${major}.${minor - 1}.0`;
+  if (major > 0) return `v${major - 1}.0.0`;
+  return "v0.0.0";
+}
+
+function resolveNodeAgentVersion(nodeId, currentRevision) {
+  if (OUTDATED_NODE && OUTDATED_NODE === nodeId) {
+    return olderSemver(currentRevision);
+  }
+  return currentRevision;
+}
+
+function discoverProtocolVersion() {
+  const helloPath = path.join(repoRoot, "internal", "protocol", "hello.go");
+  let major = 1;
+  let minor = 4;
+  try {
+    const src = fs.readFileSync(helloPath, "utf8");
+    const mj = /\bMajor\s*=\s*(\d+)/.exec(src);
+    const mn = /\bMinor\s*=\s*(\d+)/.exec(src);
+    if (mj) major = Number(mj[1]);
+    if (mn) minor = Number(mn[1]);
+  } catch {
+    // keep defaults
+  }
+  return { major, minor };
+}
+
+function discoverAgentCapabilities() {
+  const caps = new Set(["heartbeat"]);
+  const capLiteralRe = /"([a-z0-9]+(?:-[a-z0-9]+)*-v\d+)"/g;
+
+  const protoDir = path.join(repoRoot, "internal", "protocol");
+  if (fs.existsSync(protoDir)) {
+    for (const entry of fs.readdirSync(protoDir)) {
+      if (!entry.endsWith(".go") || entry.endsWith("_test.go")) continue;
+      const src = fs.readFileSync(path.join(protoDir, entry), "utf8");
+      let match;
+      while ((match = capLiteralRe.exec(src)) !== null) {
+        caps.add(match[1]);
+      }
+    }
+  }
+
+  for (const rel of ["agent/src/main.rs", "agent/src/sni.rs"]) {
+    const full = path.join(repoRoot, rel);
+    if (!fs.existsSync(full)) continue;
+    const src = fs.readFileSync(full, "utf8");
+    let match;
+    while ((match = capLiteralRe.exec(src)) !== null) {
+      caps.add(match[1]);
+    }
+  }
+
+  return [...caps];
+}
+
+function discoverProjectSpec() {
+  const revision = resolveDevRevision();
+  const { major, minor } = discoverProtocolVersion();
+  const capabilities = discoverAgentCapabilities();
+  return { revision, major, minor, capabilities };
+}
+
+// --- Backend source watching & safe controller hot-rebuild ---
+
+function isBackendSourceFile(filename) {
+  if (!filename) return false;
+  const base = path.basename(filename);
+  if (base === "lookup.html" || base.endsWith("_test.go")) return false;
+  return /\.(go|sql|yaml|yml)$/.test(base);
+}
+
+function isAgentCapabilitySource(filename) {
+  if (!filename) return false;
+  const base = path.basename(filename);
+  return base === "main.rs" || base === "sni.rs";
+}
+
 function newestMtimeMs(dir) {
   let max = 0;
   if (!fs.existsSync(dir)) return 0;
@@ -66,15 +257,32 @@ function newestMtimeMs(dir) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       max = Math.max(max, newestMtimeMs(full));
-    } else if (/\.(go|html|sql|yaml|yml)$/.test(entry.name)) {
+    } else if (isBackendSourceFile(entry.name)) {
       max = Math.max(max, fs.statSync(full).mtimeMs);
     }
   }
   return max;
 }
 
-function controllerBinaryStale() {
+function readBuildMeta() {
+  try {
+    return JSON.parse(fs.readFileSync(controllerBuildMetaPath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writeBuildMeta(revision) {
+  fs.writeFileSync(
+    controllerBuildMetaPath,
+    JSON.stringify({ revision, builtAt: Date.now() }, null, 2) + "\n",
+  );
+}
+
+function controllerBinaryStale(revision) {
   if (!fs.existsSync(controllerBin)) return true;
+  const meta = readBuildMeta();
+  if (!meta || meta.revision !== revision) return true;
   const binMtime = fs.statSync(controllerBin).mtimeMs;
   const srcMtime = Math.max(
     newestMtimeMs(path.join(repoRoot, "cmd", "controller")),
@@ -84,15 +292,269 @@ function controllerBinaryStale() {
   return srcMtime > binMtime;
 }
 
-function ensureArtifacts() {
+function controllerBuildArgs(outPath, revision) {
+  return [
+    "build",
+    "-ldflags",
+    `-X main.revision=${revision}`,
+    "-o",
+    outPath,
+    "./cmd/controller",
+  ];
+}
+
+function buildControllerAsync(outPath, revision) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("go", controllerBuildArgs(outPath, revision), {
+      cwd: repoRoot,
+      env: { ...process.env, CGO_ENABLED: "0" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stdout.on("data", (d) => process.stdout.write(`[dev:go] ${d}`));
+    child.stderr.on("data", (d) => {
+      stderr += d.toString();
+      process.stderr.write(`[dev:go] ${d}`);
+    });
+    child.on("error", reject);
+    child.on("exit", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(stderr.trim() || `go build 退出 (${code ?? signal})`));
+    });
+  });
+}
+
+function isChildExited(child) {
+  return !child || child.exitCode !== null || child.signalCode !== null;
+}
+
+function stopChildGracefully(child, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    if (isChildExited(child)) {
+      resolve();
+      return;
+    }
+    let done = false;
+    let termTimer = null;
+    let killTimer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (termTimer) clearTimeout(termTimer);
+      if (killTimer) clearTimeout(killTimer);
+      resolve();
+    };
+    child.once("exit", finish);
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      finish();
+      return;
+    }
+    termTimer = setTimeout(() => {
+      if (isChildExited(child)) {
+        finish();
+        return;
+      }
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        finish();
+        return;
+      }
+      // Wait for the OS to reap the process and release listening sockets.
+      killTimer = setTimeout(finish, 1500);
+    }, timeoutMs);
+  });
+}
+
+function watchTree(dir, onChange) {
+  const watchers = [];
+  const register = (target) => {
+    if (!fs.existsSync(target)) return;
+    try {
+      watchers.push(
+        fs.watch(target, { recursive: true }, (_ev, filename) => {
+          onChange(filename ? path.join(target, String(filename)) : target);
+        }),
+      );
+      return;
+    } catch {
+      // Fall back to per-directory watchers if recursive watch is unsupported.
+    }
+    const walk = (cur) => {
+      try {
+        watchers.push(
+          fs.watch(cur, (_ev, filename) => {
+            onChange(filename ? path.join(cur, String(filename)) : cur);
+          }),
+        );
+      } catch {
+        return;
+      }
+      for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+        if (entry.isDirectory()) walk(path.join(cur, entry.name));
+      }
+    };
+    walk(target);
+  };
+  register(dir);
+  return () => {
+    for (const w of watchers) {
+      try {
+        w.close();
+      } catch {
+        // ignore
+      }
+    }
+  };
+}
+
+function ensureNodeCert(nodeId) {
+  fs.mkdirSync(demoNodeCertDir, { recursive: true });
+  const keyPath = path.join(demoNodeCertDir, `${nodeId}.key`);
+  const crtPath = path.join(demoNodeCertDir, `${nodeId}.crt`);
+  const caCrt = path.join(demoPkiDir, "ca.crt");
+  const caKey = path.join(demoPkiDir, "ca.key");
+
+  let needsIssue = !fs.existsSync(keyPath) || !fs.existsSync(crtPath);
+  if (!needsIssue) {
+    try {
+      const caMtime = fs.statSync(caCrt).mtimeMs;
+      const crtStat = fs.statSync(crtPath);
+      if (crtStat.mtimeMs < caMtime || Date.now() - crtStat.mtimeMs > 20 * DAY) {
+        needsIssue = true;
+      }
+    } catch {
+      needsIssue = true;
+    }
+  }
+  if (needsIssue) {
+    const csrPath = path.join(demoNodeCertDir, `${nodeId}.csr`);
+    const extPath = path.join(demoNodeCertDir, `${nodeId}.ext`);
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-new",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-keyout",
+        keyPath,
+        "-subj",
+        `/CN=${nodeId}`,
+        "-out",
+        csrPath,
+      ],
+      { stdio: ["ignore", "ignore", "pipe"] },
+    );
+    fs.writeFileSync(
+      extPath,
+      `extendedKeyUsage=clientAuth\nsubjectAltName=DNS:${nodeId}\n`,
+    );
+    execFileSync(
+      "openssl",
+      [
+        "x509",
+        "-req",
+        "-in",
+        csrPath,
+        "-CA",
+        caCrt,
+        "-CAkey",
+        caKey,
+        "-CAcreateserial",
+        "-days",
+        "30",
+        "-extfile",
+        extPath,
+        "-out",
+        crtPath,
+      ],
+      { stdio: ["ignore", "ignore", "pipe"] },
+    );
+    for (const tmp of [csrPath, extPath]) {
+      if (fs.existsSync(tmp)) fs.rmSync(tmp);
+    }
+  }
+  return {
+    ca: fs.readFileSync(caCrt),
+    key: fs.readFileSync(keyPath),
+    cert: fs.readFileSync(crtPath),
+  };
+}
+
+const nodeTlsCache = new Map();
+function getNodeTls(nodeId) {
+  let entry = nodeTlsCache.get(nodeId);
+  if (!entry) {
+    entry = ensureNodeCert(nodeId);
+    nodeTlsCache.set(nodeId, entry);
+  }
+  return entry;
+}
+
+function agentRequest(nodeId, method, apiPath, body, extraHeaders = {}) {
+  const tls = getNodeTls(nodeId);
+  const payload = body !== undefined ? JSON.stringify(body) : null;
+  const headers = { ...extraHeaders };
+  if (payload !== null) {
+    headers["Content-Type"] = "application/json";
+    headers["Content-Length"] = Buffer.byteLength(payload);
+  }
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        hostname: "127.0.0.1",
+        port: AGENT_PORT,
+        path: apiPath,
+        method,
+        ca: tls.ca,
+        cert: tls.cert,
+        key: tls.key,
+        rejectUnauthorized: true,
+        headers,
+        timeout: 5000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let json = null;
+          if (text) {
+            try {
+              json = JSON.parse(text);
+            } catch {
+              // non-JSON response
+            }
+          }
+          resolve({ status: res.statusCode || 0, text, json });
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error(`agent mTLS ${method} ${apiPath} timeout`));
+    });
+    req.on("error", reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+}
+
+function ensureArtifacts(spec) {
   fs.mkdirSync(demoLocal, { recursive: true });
-  if (controllerBinaryStale()) {
-    log("bin/raydeck-controller 缺失或落后于源码，正在编译主控二进制…");
-    execFileSync("go", ["build", "-o", controllerBin, "./cmd/controller"], {
+  if (controllerBinaryStale(spec.revision)) {
+    log(`正在编译隔离演示主控 (revision=${spec.revision})…`);
+    execFileSync("go", controllerBuildArgs(controllerBin, spec.revision), {
       cwd: repoRoot,
       env: { ...process.env, CGO_ENABLED: "0" },
       stdio: "inherit",
     });
+    writeBuildMeta(spec.revision);
   }
   if (!fs.existsSync(path.join(demoPkiDir, "ready"))) {
     log("正在生成隔离演示 PKI 证书 (local/fe-demo/local/pki)…");
@@ -100,6 +562,9 @@ function ensureArtifacts() {
       cwd: repoRoot,
       stdio: "inherit",
     });
+  }
+  for (const n of DEMO_NODES) {
+    ensureNodeCert(n.id);
   }
   if (RESET) {
     log("检测到 --reset，重建演示数据库…");
@@ -152,7 +617,6 @@ function startMockMonitor() {
       monthTx: Math.round(502.5 * GiB),
       totalRx: Math.round(2180 * GiB),
       totalTx: Math.round(2290 * GiB),
-      // Only IPv6 probes to exercise pure-v6 3-row card alignment
       pings: [
         { id: 7, name: "电信v6", base: 74, loss: 0 },
         { id: 6, name: "联通v6", base: 62, loss: 0 },
@@ -274,7 +738,6 @@ function startMockMonitor() {
       for (const p of node.pings || []) {
         probes[String(p.id)] = p.name;
         if (p.loss > 0) loss[String(p.id)] = p.loss;
-        // Exercise partial history (left empty dark cells -> right lit cells) on jp-edge-02 (6 pts) & sg-dual-01 (8 pts)
         const count = node.id === 2 ? 6 : node.id === 3 ? 8 : 10;
         for (let k = count - 1; k >= 0; k--) {
           const ts = nowSec - (k + 1) * 60;
@@ -303,8 +766,10 @@ function startMockMonitor() {
 async function waitForController(controller, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (controller.exitCode !== null) {
-      throw new Error(`主控提前退出 (code=${controller.exitCode})，请检查 18080/18081/18443 端口是否被占用`);
+    if (isChildExited(controller)) {
+      throw new Error(
+        `主控提前退出 (code=${controller.exitCode}, signal=${controller.signalCode})，请检查 18080/18081/18443 端口是否被占用`,
+      );
     }
     try {
       const res = await fetch(`${API_ORIGIN}/api/session/setup`, {
@@ -378,7 +843,6 @@ async function setupDemoOwner(token) {
   if (!step2.ok) {
     throw new Error(`绑定演示账号失败: ${step2.status} ${await step2.text()}`);
   }
-  // Disable TOTP so local frontend demo can sign in with username + password directly.
   await adminApi(token, "admin/owner/totp", "DELETE");
 }
 
@@ -405,28 +869,292 @@ function buildDemoLiveOutbounds(now, phase = 0) {
   };
 }
 
-function refreshNodeHeartbeats() {
+function buildCarrierFixtures(probedAt) {
+  return {
+    "hk-edge-01": [
+      { slot: "ct4", line: "CN2 GIA", tier: "premium", asn: "AS4809", detail: "59.43.* 精品回程", probedAt },
+      { slot: "cu4", line: "9929", tier: "premium", asn: "AS9929", detail: "218.105.* 联通精品网", probedAt },
+      { slot: "cm4", line: "CMIN2", tier: "premium", asn: "AS58807", detail: "223.120.19.* 移动精品", probedAt },
+      { slot: "ct6", line: "CN2 GIA", tier: "premium", asn: "AS4809", detail: "240e:0:a:: CN2 v6", probedAt },
+      { slot: "cu6", line: "4837", tier: "standard", asn: "AS4837", detail: "2408:: 联通直连 v6", probedAt },
+      { slot: "cm6", line: "CMI", tier: "standard", asn: "AS58453", detail: "2409:: 移动直连 v6", probedAt },
+    ],
+    "jp-edge-02": [
+      { slot: "ct6", line: "CN2 GT", tier: "optimized", asn: "AS4809", detail: "202.97.* -> 59.43.*", probedAt },
+      { slot: "cu6", line: "9929", tier: "premium", asn: "AS9929", detail: "2408:8000:2:: 精品 v6", probedAt },
+      { slot: "cm6", line: "CMI", tier: "standard", asn: "AS58453", detail: "2409:: 移动直连 v6", probedAt },
+    ],
+    "sg-dual-01": [
+      { slot: "ct4", line: "163", tier: "standard", asn: "AS4134", detail: "202.97.* 电信骨干", probedAt },
+      { slot: "cu4", line: "4837", tier: "standard", asn: "AS4837", detail: "219.158.* 联通骨干", probedAt },
+      { slot: "cm4", line: "CMI", tier: "standard", asn: "AS58453", detail: "223.120.* 移动骨干", probedAt },
+    ],
+  };
+}
+
+function buildSniFixtures(probedAt, requestedAt = 0) {
+  return {
+    "hk-edge-01": {
+      requestedAt,
+      probedAt,
+      region: "hk",
+      tested: 39,
+      candidates: [
+        { domain: "lg.hkg.hosthatch.com", group: "speed", latencyMs: 2 },
+        { domain: "hkust.edu.hk", group: "near", latencyMs: 3 },
+        { domain: "lib.hku.hk", group: "near", latencyMs: 5 },
+        { domain: "www.hkapa.edu", group: "near", latencyMs: 7 },
+        { domain: "lg.sgp.hosthatch.com", group: "speed", latencyMs: 34 },
+        { domain: "lg.tok.hosthatch.com", group: "speed", latencyMs: 48 },
+      ],
+      error: "",
+    },
+    "jp-edge-02": {
+      requestedAt,
+      probedAt,
+      region: "jp",
+      tested: 46,
+      candidates: [
+        { domain: "lg.tok.hosthatch.com", group: "speed", latencyMs: 2 },
+        { domain: "www.tmu.ac.jp", group: "near", latencyMs: 4 },
+        { domain: "www.toyo.ac.jp", group: "near", latencyMs: 6 },
+        { domain: "www.hit-u.ac.jp", group: "near", latencyMs: 8 },
+        { domain: "lg.sel.hosthatch.com", group: "speed", latencyMs: 29 },
+        { domain: "lg.hkg.hosthatch.com", group: "speed", latencyMs: 46 },
+      ],
+      error: "",
+    },
+    "sg-dual-01": {
+      requestedAt,
+      probedAt,
+      region: "sg",
+      tested: 36,
+      candidates: [
+        { domain: "lg.sgp.hosthatch.com", group: "speed", latencyMs: 3 },
+        { domain: "www.tll.org.sg", group: "near", latencyMs: 5 },
+        { domain: "www.stengg.com", group: "near", latencyMs: 7 },
+        { domain: "lg.hkg.hosthatch.com", group: "speed", latencyMs: 33 },
+      ],
+      error: "",
+    },
+  };
+}
+
+// Track per-node applied routing hash & firewall whitelist across ticks.
+const appliedHashByNode = new Map();
+const whitelistByNode = new Map();
+
+function readDesiredRoutingHashes() {
+  const map = new Map();
+  if (!fs.existsSync(demoDbPath)) return map;
+  const db = new DatabaseSync(demoDbPath, { readOnly: true });
+  try {
+    const rows = db
+      .prepare("SELECT node_id, applied_hash FROM node_routing_status")
+      .all();
+    for (const r of rows) {
+      if (r.applied_hash) map.set(r.node_id, r.applied_hash);
+    }
+  } catch {
+    // table may not exist yet
+  } finally {
+    db.close();
+  }
+  return map;
+}
+
+function backdateOfflineNodes(now) {
   if (!fs.existsSync(demoDbPath)) return;
   const db = new DatabaseSync(demoDbPath);
   try {
-    const now = Date.now();
-    db.prepare(
-      "UPDATE nodes SET last_seen = ? WHERE id IN ('hk-edge-01', 'jp-edge-02', 'sg-dual-01', 'us-att-exit')",
-    ).run(now);
-    const live = buildDemoLiveOutbounds(now, now / 12_000);
-    const stmt = db.prepare(
-      "UPDATE node_routing_status SET reported_at = ?, payload_json = ? WHERE node_id = ?",
-    );
-    for (const [nodeId, outbounds] of Object.entries(live)) {
-      stmt.run(now, JSON.stringify({ reportedAt: now, outbounds, rules: [] }), nodeId);
+    const offlineIds = DEMO_NODES.filter((n) => !n.online).map((n) => n.id);
+    const stmt = db.prepare("UPDATE nodes SET last_seen = ? WHERE id = ?");
+    for (const id of offlineIds) {
+      stmt.run(now - 35 * 60_000, id);
     }
   } finally {
     db.close();
   }
 }
 
+function ensureInitialNodeRoles() {
+  if (!fs.existsSync(demoDbPath)) return;
+  const db = new DatabaseSync(demoDbPath);
+  try {
+    const stmt = db.prepare(
+      `INSERT INTO node_meta(node_id, region, role, region_manual) VALUES (?, ?, ?, 0)
+       ON CONFLICT(node_id) DO UPDATE SET role = excluded.role WHERE role = 'edge' AND excluded.role != 'edge'`,
+    );
+    for (const n of DEMO_NODES) {
+      stmt.run(n.id, n.region, n.role);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+async function registerVirtualNode(node, spec, now) {
+  const agentVersion = resolveNodeAgentVersion(node.id, spec.revision);
+  const hello = await agentRequest(node.id, "POST", "/v1/hello", {
+    major: spec.major,
+    minor: spec.minor,
+    agentVersion,
+    capabilities: spec.capabilities,
+    region: node.region,
+    publicIps: node.publicIps,
+    localIps: node.localIps,
+    configVersion: 0,
+  });
+  if (hello.status < 200 || hello.status >= 300) {
+    throw new Error(`hello ${node.id} -> ${hello.status} ${hello.text}`);
+  }
+
+  await agentRequest(node.id, "POST", "/v1/core/status", {
+    reportedAt: now,
+    xrayVersion: "25.3.6",
+    xrayBinary: "/usr/local/bin/xray",
+    xrayState: node.online ? "active" : "inactive",
+    xrayHealthy: node.online,
+    xrayStartedAt: now - 3 * DAY,
+    agentVersion,
+    arch: "amd64",
+    geoipUpdatedAt: now - 3 * DAY,
+    geoipSize: 12_450_000,
+    geositeUpdatedAt: now - 3 * DAY,
+    geositeSize: 6_820_000,
+    capabilities: spec.capabilities,
+  });
+
+  const whitelistedPorts = whitelistByNode.get(node.id) || [];
+  await agentRequest(node.id, "POST", "/v1/firewall-status", {
+    reportedAt: now,
+    state: "active",
+    managedPorts: node.managedPorts,
+    whitelistedPorts,
+    conflicts: [],
+  });
+}
+
+async function syncSingleOnlineNode(node, spec, now, { includeInitialTelemetry = false, desiredHashes } = {}) {
+  await registerVirtualNode(node, spec, now);
+
+  // 1. Poll & ACK pending policies via real mTLS /v1/policies -> /v1/results (atomic & version-safe)
+  const pulled = await agentRequest(
+    node.id,
+    "POST",
+    "/v1/policies",
+    {},
+    { "X-Raydeck-Wake-Seq": "poll" },
+  );
+  if (pulled.status === 200 && Array.isArray(pulled.json) && pulled.json.length > 0) {
+    const results = pulled.json.map((p) =>
+      p.revoked
+        ? { assignment: p.assignment, version: p.version, applied: true }
+        : {
+            assignment: p.assignment,
+            version: p.version,
+            applied: true,
+            uuid: stableDemoUuid(p.assignment),
+            flow: "xtls-rprx-vision",
+          },
+    );
+    await agentRequest(node.id, "POST", "/v1/results", results);
+  }
+
+  // 2. Poll & ACK pending config/inbound/routing/exit releases + honor probe requests via /v1/config
+  const cfg = await agentRequest(node.id, "GET", "/v1/config");
+  const release = cfg.status === 200 && cfg.json ? cfg.json : null;
+  if (release) {
+    if (Array.isArray(release.firewallPolicies) && release.firewallPolicies.length > 0) {
+      const wl = release.firewallPolicies
+        .filter((p) => p.restricted && Array.isArray(p.sources) && p.sources.length > 0)
+        .map((p) => ({
+          port: p.port,
+          protocol: p.protocol,
+          ...(p.listenIp ? { listenIp: p.listenIp } : {}),
+          sources: p.sources,
+        }));
+      whitelistByNode.set(node.id, wl);
+      await agentRequest(node.id, "POST", "/v1/firewall-status", {
+        reportedAt: now,
+        state: "active",
+        managedPorts: node.managedPorts,
+        whitelistedPorts: wl,
+        conflicts: [],
+      });
+    }
+    if (release.version > 0) {
+      if (release.routing?.hash) {
+        appliedHashByNode.set(node.id, release.routing.hash);
+      }
+      await agentRequest(node.id, "POST", "/v1/config", {
+        version: release.version,
+        applied: true,
+      });
+    }
+    if (release.carrierTraceRequested || includeInitialTelemetry) {
+      const routes = buildCarrierFixtures(now - 2 * 3600_000)[node.id];
+      if (routes) {
+        await agentRequest(node.id, "POST", "/v1/carrier-routes", {
+          probedAt: release.carrierTraceRequested ? now : now - 2 * 3600_000,
+          routes: release.carrierTraceRequested
+            ? routes.map((r) => ({ ...r, probedAt: now }))
+            : routes,
+        });
+      }
+    }
+    if (release.sniProbeRequested || includeInitialTelemetry) {
+      const sni = buildSniFixtures(
+        release.sniProbeRequested ? now : now - 12 * 60_000,
+        release.sniProbeRequestedAt || 0,
+      )[node.id];
+      if (sni) {
+        await agentRequest(node.id, "POST", "/v1/sni-candidates", sni);
+      }
+    }
+  }
+
+  // 3. Report live outbound routing telemetry via real mTLS /v1/routing-status
+  const liveOutbounds = buildDemoLiveOutbounds(now, now / 12_000)[node.id];
+  if (liveOutbounds) {
+    const hash = appliedHashByNode.get(node.id) || desiredHashes?.get(node.id) || "";
+    await agentRequest(node.id, "POST", "/v1/routing-status", {
+      reportedAt: now,
+      appliedHash: hash,
+      outbounds: liveOutbounds,
+      rules: [],
+    });
+  }
+}
+
+async function syncVirtualAgents({
+  includeOffline = false,
+  includeInitialTelemetry = false,
+  syncRoles = false,
+} = {}) {
+  const spec = discoverProjectSpec();
+  const now = Date.now();
+  const desiredHashes = readDesiredRoutingHashes();
+
+  if (includeOffline) {
+    for (const n of DEMO_NODES.filter((x) => !x.online)) {
+      await registerVirtualNode(n, spec, now);
+    }
+    backdateOfflineNodes(now);
+  }
+  for (const n of DEMO_NODES.filter((x) => x.online)) {
+    await syncSingleOnlineNode(n, spec, now, {
+      includeInitialTelemetry,
+      desiredHashes,
+    });
+  }
+  if (syncRoles) {
+    ensureInitialNodeRoles();
+  }
+  return spec;
+}
+
 function monthStartUtc8(monthsAgo) {
-  // Align to 1st 00:00:00 UTC+8
   const nowUtc8 = new Date(Date.now() + 8 * 3600_000);
   const y = nowUtc8.getUTCFullYear();
   const m = nowUtc8.getUTCMonth() - monthsAgo;
@@ -434,56 +1162,18 @@ function monthStartUtc8(monthsAgo) {
 }
 
 async function seedDemoData(token) {
-  log("首次启动，正在注入本地前端演示数据…");
+  log("首次启动，正在注入本地开发演示数据…");
   await setupDemoOwner(token);
 
-  const now = Date.now();
-  const db = new DatabaseSync(demoDbPath);
-  try {
-    db.exec("PRAGMA foreign_keys = ON;");
+  // 1. Register all 5 demo nodes through the REAL mTLS /v1/hello protocol
+  //    so every current capability table, IP list & agent version is populated natively.
+  await syncVirtualAgents({
+    includeOffline: true,
+    includeInitialTelemetry: true,
+    syncRoles: true,
+  });
 
-    // 1. Nodes (5 nodes covering edge / dual / online exit / offline exit + managed capabilities)
-    const demoNodes = [
-      { id: "hk-edge-01", region: "中国香港", role: "edge", lastSeen: now, ready: 1, online: true, agentVersion: "v0.4.0", telemetry: true, autoUpdate: true },
-      { id: "jp-edge-02", region: "日本东京", role: "edge", lastSeen: now, ready: 1, online: true, agentVersion: "v0.3.0", telemetry: true, autoUpdate: true },
-      { id: "sg-dual-01", region: "新加坡", role: "both", lastSeen: now, ready: 1, online: true, agentVersion: "", telemetry: false, autoUpdate: false },
-      { id: "us-att-exit", region: "美国洛杉矶", role: "exit", lastSeen: now, ready: 1, online: true, agentVersion: "v0.4.0", telemetry: true, autoUpdate: true },
-      { id: "us-exit-01", region: "美国圣何塞", role: "exit", lastSeen: now - 35 * 60_000, ready: 0, online: false, agentVersion: "v0.3.0", telemetry: true, autoUpdate: true },
-    ];
-    for (const n of demoNodes) {
-      db.prepare("INSERT INTO nodes(id, major, minor, last_seen, agent_version) VALUES (?, 1, 4, ?, ?)").run(
-        n.id,
-        n.lastSeen,
-        n.agentVersion,
-      );
-      db.prepare("INSERT INTO node_meta(node_id, region, role) VALUES (?, ?, ?)").run(
-        n.id,
-        n.region,
-        n.role,
-      );
-      db.prepare("INSERT INTO managed_nodes(node_id, ready) VALUES (?, ?)").run(n.id, n.ready);
-      db.prepare("INSERT INTO publishers(node) VALUES (?)").run(n.id);
-      db.prepare("INSERT INTO inbound_publishers(node) VALUES (?)").run(n.id);
-      db.prepare("INSERT INTO inbound_v2_publishers(node) VALUES (?)").run(n.id);
-      db.prepare("INSERT INTO unlimited_publishers(node) VALUES (?)").run(n.id);
-      db.prepare("INSERT INTO routing_publishers(node) VALUES (?)").run(n.id);
-      db.prepare("INSERT INTO core_publishers(node) VALUES (?)").run(n.id);
-      if (n.telemetry) db.prepare("INSERT INTO telemetry_publishers(node) VALUES (?)").run(n.id);
-      if (n.autoUpdate) db.prepare("INSERT INTO agent_update_publishers(node) VALUES (?)").run(n.id);
-      db.prepare("INSERT INTO node_core_status(node_id, reported_at, payload_json) VALUES (?, ?, ?)").run(
-        n.id,
-        n.lastSeen,
-        JSON.stringify({
-          xrayVersion: "25.3.6",
-          serviceState: n.online ? "active" : "inactive",
-          geodataUpdatedAt: now - 3 * DAY,
-          configValid: true,
-        }),
-      );
-    }
-  } finally {
-    db.close();
-  }
+  const now = Date.now();
 
   // 2. Routes via real admin API
   const routeDefs = [
@@ -567,7 +1257,6 @@ async function seedDemoData(token) {
     routeMap.set(r.inboundTag, { id, ...r });
   }
 
-  // Insert applied endpoints directly so demo routes immediately show full config & previews
   const dbEp = new DatabaseSync(demoDbPath);
   try {
     for (const r of routeMap.values()) {
@@ -577,7 +1266,19 @@ async function seedDemoData(token) {
           `INSERT INTO endpoints(route, host, port, sni, public_key, short_id, transport, client_flow, x_path, x_host, x_mode)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(r.id, e.host, e.port, e.sni, e.publicKey, e.shortId, e.transport, e.clientFlow, e.xPath, e.xHost, e.xMode);
+        .run(
+          r.id,
+          e.host,
+          e.port,
+          e.sni,
+          e.publicKey,
+          e.shortId,
+          e.transport,
+          e.clientFlow,
+          e.xPath,
+          e.xHost,
+          e.xMode,
+        );
     }
   } finally {
     dbEp.close();
@@ -715,32 +1416,18 @@ async function seedDemoData(token) {
         exitPolicy: "direct",
       },
     );
-    // Simulate managed-node policy ACK (promote pending_assignments -> assignments & mark applied)
-    const dbAck = new DatabaseSync(demoDbPath);
-    try {
-      dbAck.exec("BEGIN");
-      dbAck
-        .prepare(
-          `INSERT INTO assignments(id, seat_id, group_id, route_id, backup_route_id, exit_policy, started_at)
-           SELECT id, seat_id, group_id, route_id, backup_route_id, exit_policy, ? FROM pending_assignments WHERE id = ?`,
-        )
-        .run(monthStartUtc8(5), proposalId);
-      dbAck.prepare("DELETE FROM pending_assignments WHERE id = ?").run(proposalId);
-      dbAck
-        .prepare("UPDATE policies SET state = 'applied', last_sent = ? WHERE assignment = ?")
-        .run(now, proposalId);
-      dbAck.exec("COMMIT");
-    } catch (e) {
-      dbAck.exec("ROLLBACK");
-      throw e;
-    } finally {
-      dbAck.close();
-    }
-    if (sp.paused) {
-      await adminApi(token, `admin/seats/${seatId}/pause`, "PUT", { paused: true });
-    }
     createdSeats.push({ seatId, assignmentId: proposalId, routeId: route.id, ...sp });
   }
+
+  // Promote newly created pending_assignments through REAL mTLS /v1/policies -> /v1/results!
+  await syncVirtualAgents();
+
+  for (const sp of createdSeats) {
+    if (sp.paused) {
+      await adminApi(token, `admin/seats/${sp.seatId}/pause`, "PUT", { paused: true });
+    }
+  }
+  await syncVirtualAgents();
 
   // 4. Managed exits, external outbound & routing rules via real admin API
   await adminApi(token, "admin/exits", "POST", {
@@ -782,9 +1469,8 @@ async function seedDemoData(token) {
     enabled: true,
   });
 
-  // Attach managed exits to front edge nodes for rich topology demonstration
   const seededOutbounds = await adminApi(token, "admin/outbounds");
-  const attachExit = async (tag, targetNodes) => {
+  const attachExit = (tag, targetNodes) => {
     const ob = seededOutbounds.find((o) => o.tag === tag);
     if (!ob) return;
     const dbOb = new DatabaseSync(demoDbPath);
@@ -798,8 +1484,8 @@ async function seedDemoData(token) {
       dbOb.close();
     }
   };
-  await attachExit("exit-us-att", ["hk-edge-01", "jp-edge-02", "sg-dual-01"]);
-  await attachExit("exit-us-sj", ["hk-edge-01"]);
+  attachExit("exit-us-att", ["hk-edge-01", "jp-edge-02", "sg-dual-01"]);
+  attachExit("exit-us-sj", ["hk-edge-01"]);
 
   await adminApi(token, "admin/outbounds", "POST", {
     tag: "exit-us-stream",
@@ -897,19 +1583,18 @@ async function seedDemoData(token) {
     await adminApi(token, `admin/members/${memberIds[key]}/links`, "POST", { reset: "" });
   }
 
-  // 6. Populate usage periods (current + past 5 months for overview trend chart & history),
-  //    applied policy states, and expired term sample.
+  // 6. Populate 6-month historical usage periods & watermarks for trend charts
   const dbUsage = new DatabaseSync(demoDbPath);
   try {
     dbUsage.exec("PRAGMA foreign_keys = OFF;");
     const curStart = monthStartUtc8(0);
-    const curReset = monthStartUtc8(-1);
+    const openedAt = monthStartUtc8(5);
 
     for (const s of createdSeats) {
-      const openedAt = monthStartUtc8(5);
       const expiresAt = s.expired ? now - 3 * DAY : now + s.expiresDays * DAY;
-
-      // Replace term window so opened_at starts 5 months ago (avoids term_update trigger)
+      dbUsage
+        .prepare("UPDATE assignments SET started_at = ? WHERE id = ?")
+        .run(openedAt, s.assignmentId);
       dbUsage.prepare("DELETE FROM usage_periods WHERE seat_id = ?").run(s.seatId);
       dbUsage.prepare("DELETE FROM terms WHERE seat_id = ?").run(s.seatId);
       dbUsage
@@ -920,7 +1605,6 @@ async function seedDemoData(token) {
         const pStart = monthStartUtc8(ago);
         const pReset = monthStartUtc8(ago - 1);
         if (s.expired && ago === 0) {
-          // Expired seat holds usage in current/final window before expiry
           dbUsage
             .prepare(
               `INSERT INTO usage_periods(seat_id, opened_at, starts_at, resets_at, quota_bytes, upload_bytes, download_bytes, carried)
@@ -948,33 +1632,20 @@ async function seedDemoData(token) {
           .run(s.seatId, openedAt, pStart, pReset, quotaBytes, up, down);
       }
 
-      // Mark policies applied + seed identities so subscription previews render VLESS links
       dbUsage
-        .prepare("UPDATE policies SET state = 'applied', last_sent = ? WHERE seat_id = ?")
-        .run(now, s.seatId);
-      const policyRow = dbUsage
-        .prepare("SELECT assignment FROM policies WHERE seat_id = ? AND revoked = 0 LIMIT 1")
-        .get(s.seatId);
-      if (policyRow) {
-        dbUsage
-          .prepare("INSERT OR IGNORE INTO identities(assignment, uuid, flow) VALUES (?, ?, ?)")
-          .run(policyRow.assignment, crypto.randomUUID(), "xtls-rprx-vision");
-        dbUsage
-          .prepare(
-            `INSERT OR REPLACE INTO usage_watermarks(assignment, period, seq, upload, download, sampled, review)
-             VALUES (?, ?, 12, ?, ?, ?, 0)`,
-          )
-          .run(
-            policyRow.assignment,
-            curStart,
-            Math.round(s.usedUpGiB * GiB),
-            Math.round(s.usedDownGiB * GiB),
-            now - 5 * 60_000,
-          );
-      }
+        .prepare(
+          `INSERT OR REPLACE INTO usage_watermarks(assignment, period, seq, upload, download, sampled, review)
+           VALUES (?, ?, 12, ?, ?, ?, 0)`,
+        )
+        .run(
+          s.assignmentId,
+          curStart,
+          Math.round(s.usedUpGiB * GiB),
+          Math.round(s.usedDownGiB * GiB),
+          now - 5 * 60_000,
+        );
     }
 
-    // Mark lin's link as recently fetched
     dbUsage
       .prepare("UPDATE access_links SET fetched = ? WHERE member = ?")
       .run(now - 18 * 60_000, memberIds.lin);
@@ -984,182 +1655,262 @@ async function seedDemoData(token) {
     dbUsage.close();
   }
 
-  // 7. Mark online nodes' routing status as applied with realistic outbound probes for topology
+  // 7. Sync routing & managed-exit desired state through real admin API + virtual agent ACK
   const routingViews = await adminApi(token, "admin/routing/nodes");
-  const mockLiveOutbounds = buildDemoLiveOutbounds(now, 0);
-  const dbRoute = new DatabaseSync(demoDbPath);
-  try {
-    for (const view of routingViews) {
-      if (view.nodeId === "us-exit-01") continue;
-      const payload = JSON.stringify({
-        reportedAt: now,
-        appliedHash: view.desiredHash || "",
-        outbounds: mockLiveOutbounds[view.nodeId] || [],
-        rules: [],
-      });
-      dbRoute
-        .prepare(
-          `INSERT INTO node_routing_status(node_id, reported_at, probe_requested_at, applied_hash, payload_json)
-           VALUES (?, ?, 0, ?, ?)
-           ON CONFLICT(node_id) DO UPDATE SET reported_at = excluded.reported_at, applied_hash = excluded.applied_hash, payload_json = excluded.payload_json`,
-        )
-        .run(view.nodeId, now, view.desiredHash || "", payload);
-    }
-    // 8. Seed carrier return-route telemetry across demo edge servers (when migration 023 exists)
-    const hasCarrierTable = dbRoute
-      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='node_carrier_routes'")
-      .get();
-    if (hasCarrierTable) {
-      const probedAt = now - 2 * 3600_000;
-      const carrierFixtures = {
-        "hk-edge-01": [
-          { slot: "ct4", line: "CN2 GIA", tier: "premium", asn: "AS4809", detail: "59.43.* 精品回程", probedAt },
-          { slot: "cu4", line: "9929", tier: "premium", asn: "AS9929", detail: "218.105.* 联通精品网", probedAt },
-          { slot: "cm4", line: "CMIN2", tier: "premium", asn: "AS58807", detail: "223.120.19.* 移动精品", probedAt },
-          { slot: "ct6", line: "CN2 GIA", tier: "premium", asn: "AS4809", detail: "240e:0:a:: CN2 v6", probedAt },
-          { slot: "cu6", line: "4837", tier: "standard", asn: "AS4837", detail: "2408:: 联通直连 v6", probedAt },
-          { slot: "cm6", line: "CMI", tier: "standard", asn: "AS58453", detail: "2409:: 移动直连 v6", probedAt },
-        ],
-        "jp-edge-02": [
-          { slot: "ct6", line: "CN2 GT", tier: "optimized", asn: "AS4809", detail: "202.97.* -> 59.43.*", probedAt },
-          { slot: "cu6", line: "9929", tier: "premium", asn: "AS9929", detail: "2408:8000:2:: 精品 v6", probedAt },
-          { slot: "cm6", line: "CMI", tier: "standard", asn: "AS58453", detail: "2409:: 移动直连 v6", probedAt },
-        ],
-        "sg-dual-01": [
-          { slot: "ct4", line: "163", tier: "standard", asn: "AS4134", detail: "202.97.* 电信骨干", probedAt },
-          { slot: "cu4", line: "4837", tier: "standard", asn: "AS4837", detail: "219.158.* 联通骨干", probedAt },
-          { slot: "cm4", line: "CMI", tier: "standard", asn: "AS58453", detail: "223.120.* 移动骨干", probedAt },
-        ],
-      };
-      const stmt = dbRoute.prepare(
-        `INSERT INTO node_carrier_routes(node_id, probed_at, probe_requested_at, payload_json)
-         VALUES (?, ?, 0, ?)
-         ON CONFLICT(node_id) DO UPDATE SET probed_at = excluded.probed_at, payload_json = excluded.payload_json`,
-      );
-      for (const [nodeId, routes] of Object.entries(carrierFixtures)) {
-        stmt.run(nodeId, probedAt, JSON.stringify({ probedAt, routes }));
-      }
-    }
-    // 9. Seed SNI probe capability and sample candidates for demo edge nodes (when migration 026 exists)
-    const hasSniTable = dbRoute
-      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='node_sni_probes'")
-      .get();
-    if (hasSniTable) {
-      const probedAt = now - 12 * 60_000;
-      const sniFixtures = {
-        "hk-edge-01": {
-          region: "hk",
-          tested: 39,
-          candidates: [
-            { domain: "lg.hkg.hosthatch.com", group: "speed", latencyMs: 2 },
-            { domain: "hkust.edu.hk", group: "near", latencyMs: 3 },
-            { domain: "lib.hku.hk", group: "near", latencyMs: 5 },
-            { domain: "www.hkapa.edu", group: "near", latencyMs: 7 },
-            { domain: "lg.sgp.hosthatch.com", group: "speed", latencyMs: 34 },
-            { domain: "lg.tok.hosthatch.com", group: "speed", latencyMs: 48 },
-          ],
-        },
-        "jp-edge-02": {
-          region: "jp",
-          tested: 46,
-          candidates: [
-            { domain: "lg.tok.hosthatch.com", group: "speed", latencyMs: 2 },
-            { domain: "www.tmu.ac.jp", group: "near", latencyMs: 4 },
-            { domain: "www.toyo.ac.jp", group: "near", latencyMs: 6 },
-            { domain: "www.hit-u.ac.jp", group: "near", latencyMs: 8 },
-            { domain: "lg.sel.hosthatch.com", group: "speed", latencyMs: 29 },
-            { domain: "lg.hkg.hosthatch.com", group: "speed", latencyMs: 46 },
-          ],
-        },
-        "sg-dual-01": {
-          region: "sg",
-          tested: 36,
-          candidates: [
-            { domain: "lg.sgp.hosthatch.com", group: "speed", latencyMs: 3 },
-            { domain: "www.tll.org.sg", group: "near", latencyMs: 5 },
-            { domain: "www.stengg.com", group: "near", latencyMs: 7 },
-            { domain: "lg.hkg.hosthatch.com", group: "speed", latencyMs: 33 },
-          ],
-        },
-      };
-      const capStmt = dbRoute.prepare(
-        `INSERT OR IGNORE INTO sni_probe_publishers(node) VALUES (?)`,
-      );
-      const probeStmt = dbRoute.prepare(
-        `INSERT INTO node_sni_probes(node_id, probed_at, probe_requested_at, payload_json)
-         VALUES (?, ?, 0, ?)
-         ON CONFLICT(node_id) DO UPDATE SET probed_at = excluded.probed_at, payload_json = excluded.payload_json`,
-      );
-      for (const [nodeId, fixture] of Object.entries(sniFixtures)) {
-        capStmt.run(nodeId);
-        probeStmt.run(
-          nodeId,
-          probedAt,
-          JSON.stringify({ probedAt, ...fixture, error: "" }),
-        );
-      }
-    }
-  } finally {
-    dbRoute.close();
+  for (const view of routingViews) {
+    if (view.nodeId === "us-exit-01") continue;
+    if (view.desiredHash) appliedHashByNode.set(view.nodeId, view.desiredHash);
   }
+  await adminApi(token, "admin/routing/sync-all", "POST").catch(() => {});
+  for (const exitNode of ["sg-dual-01", "us-att-exit"]) {
+    await adminApi(token, `admin/nodes/${exitNode}/exits/sync`, "POST").catch(() => {});
+  }
+  // Two quick sync passes so queued routing/exit releases + firewall whitelists are ACKed cleanly.
+  await syncVirtualAgents({ includeInitialTelemetry: true });
+  await syncVirtualAgents();
 
   log("演示数据注入完成！");
 }
 
-function getLanUrls(port) {
-  const urls = [`http://127.0.0.1:${port}`];
-  const nets = os.networkInterfaces();
-  for (const [iface, addrs] of Object.entries(nets)) {
-    if (!addrs) continue;
-    for (const addr of addrs) {
-      if (addr.family !== "IPv4" || addr.internal) continue;
-      // Skip fake-ip / proxy TUN ranges (198.18.0.0/15)
-      if (addr.address.startsWith("198.18.") || addr.address.startsWith("198.19.")) continue;
-      urls.push(`http://${addr.address}:${port}  (${iface})`);
-    }
-  }
-  return urls;
-}
-
 async function main() {
-  ensureArtifacts();
+  let activeSpec = discoverProjectSpec();
+  ensureArtifacts(activeSpec);
 
   const monitorServer = await startMockMonitor();
   log(`模拟探针已启动 -> ${MONITOR_ORIGIN}`);
 
-  const controller = spawn(controllerBin, [], {
-    cwd: demoRoot,
-    env: {
-      ...process.env,
-      RAYDECK_MONITOR_ORIGIN: MONITOR_ORIGIN,
-      RAYDECK_DEFAULT_PUBLIC_ORIGIN: DEMO_PLACEHOLDER_ORIGIN,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  let subDev = null;
+  if (!NO_SUB_DEV) {
+    subDev = await startSubDevServer({
+      host: SUB_HOST,
+      port: SUB_PORT,
+      quiet: true,
+    });
+    log(`独立订阅面板预览已启动 -> http://127.0.0.1:${SUB_PORT}`);
+  }
 
-  controller.stdout.on("data", (d) => process.stdout.write(`[controller] ${d}`));
-  controller.stderr.on("data", (d) => process.stderr.write(`[controller] ${d}`));
-
+  let controller = null;
   let vite = null;
   let heartbeatTimer = null;
+  let heartbeatInFlight = false;
   let shuttingDown = false;
+  let restartingController = false;
+  let stopWatchers = [];
+  let rebuildTimer = null;
+  let agentResyncTimer = null;
+  let rebuildInFlight = false;
+  let rebuildPending = false;
+
+  const spawnController = () => {
+    const child = spawn(controllerBin, [], {
+      cwd: demoRoot,
+      env: {
+        ...process.env,
+        RAYDECK_MONITOR_ORIGIN: MONITOR_ORIGIN,
+        RAYDECK_DEFAULT_PUBLIC_ORIGIN: DEMO_PLACEHOLDER_ORIGIN,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stdout.on("data", (d) => process.stdout.write(`[controller] ${d}`));
+    child.stderr.on("data", (d) => process.stderr.write(`[controller] ${d}`));
+    child.on("exit", (code, signal) => {
+      if (child !== controller || shuttingDown || restartingController) return;
+      log(`主控进程意外退出 (code=${code}, signal=${signal})`);
+      shutdown(code ?? 1);
+    });
+    controller = child;
+    return child;
+  };
+
+  const viteBin = path.join(frontendDir, "node_modules", ".bin", "vite");
+  const spawnVite = () => {
+    const child = spawn(
+      viteBin,
+      ["--host", FE_HOST, "--port", String(FE_PORT), "--strictPort"],
+      {
+        cwd: frontendDir,
+        env: {
+          ...process.env,
+          RAYDECK_FE_HOST: FE_HOST,
+          RAYDECK_FE_PORT: String(FE_PORT),
+          RAYDECK_API_TARGET: API_ORIGIN,
+          RAYDECK_PUBLIC_TARGET: PUBLIC_ORIGIN,
+          RAYDECK_DEV_DEMO_PLACEHOLDER_ORIGIN: DEMO_PLACEHOLDER_ORIGIN,
+        },
+        stdio: "inherit",
+      },
+    );
+    child.on("exit", (code) => {
+      if (child !== vite || shuttingDown) return;
+      shutdown(code ?? 0);
+    });
+    vite = child;
+    return child;
+  };
+
+  const notifySubPortalReload = async () => {
+    try {
+      await fetch(`http://127.0.0.1:${FE_PORT}/__sub_dev_reload`, { method: "POST" });
+    } catch {
+      // vite not ready or restarting
+    }
+  };
+
+  const runHeartbeatTick = async () => {
+    if (shuttingDown || restartingController || heartbeatInFlight) return;
+    heartbeatInFlight = true;
+    try {
+      await syncVirtualAgents();
+    } catch (err) {
+      if (!shuttingDown && !restartingController) {
+        log(`虚拟 Agent 心跳同步告警: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      heartbeatInFlight = false;
+    }
+  };
+
+  const runControllerHotReload = async () => {
+    if (shuttingDown) return;
+    if (rebuildInFlight) {
+      rebuildPending = true;
+      return;
+    }
+    rebuildInFlight = true;
+    const nextSpec = discoverProjectSpec();
+    const nextBin = `${controllerBin}.next`;
+    const prevBin = `${controllerBin}.prev`;
+    const t0 = Date.now();
+    let swapped = false;
+
+    try {
+      log(`检测到 Go 后端源码变更，正在后台增量编译主控 (revision=${nextSpec.revision})…`);
+      await buildControllerAsync(nextBin, nextSpec.revision);
+      if (shuttingDown) return;
+
+      restartingController = true;
+      const oldController = controller;
+      controller = null;
+      await stopChildGracefully(oldController);
+
+      if (fs.existsSync(prevBin)) fs.rmSync(prevBin);
+      if (fs.existsSync(controllerBin)) fs.renameSync(controllerBin, prevBin);
+      fs.renameSync(nextBin, controllerBin);
+      swapped = true;
+
+      const nextController = spawnController();
+      await waitForController(nextController);
+      writeBuildMeta(nextSpec.revision);
+      if (fs.existsSync(prevBin)) fs.rmSync(prevBin);
+      restartingController = false;
+
+      activeSpec = await syncVirtualAgents({ includeOffline: true });
+      log(
+        `主控热重启完成 (${Date.now() - t0}ms · revision=${activeSpec.revision} · ${activeSpec.capabilities.length} 项能力)，Vite :${FE_PORT} 保持在线！`,
+      );
+      await notifySubPortalReload();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!swapped) {
+        log(`主控增量编译失败，旧主控保持运行: ${msg}`);
+        if (fs.existsSync(nextBin)) fs.rmSync(nextBin);
+      } else {
+        log(`新主控启动或就绪失败 (${msg})，正在停止并回滚至旧主控…`);
+        const failedController = controller;
+        controller = null;
+        await stopChildGracefully(failedController);
+        if (fs.existsSync(nextBin)) fs.rmSync(nextBin);
+        if (fs.existsSync(prevBin)) {
+          fs.renameSync(prevBin, controllerBin);
+        }
+        if (!shuttingDown && fs.existsSync(controllerBin)) {
+          try {
+            const recovered = spawnController();
+            await waitForController(recovered);
+            restartingController = false;
+            await syncVirtualAgents({ includeOffline: true });
+            log("已成功回滚并恢复旧主控运行。");
+          } catch (recErr) {
+            restartingController = false;
+            log(
+              `回滚旧主控失败（可能由不可逆数据库迁移引起，请修复源码或运行 make dev-reset）: ${recErr instanceof Error ? recErr.message : String(recErr)}`,
+            );
+          }
+        } else {
+          restartingController = false;
+        }
+      }
+    } finally {
+      restartingController = false;
+      rebuildInFlight = false;
+      if (rebuildPending && !shuttingDown) {
+        rebuildPending = false;
+        void runControllerHotReload();
+      }
+    }
+  };
+
+  const scheduleControllerReload = (changedPath) => {
+    if (shuttingDown || !isBackendSourceFile(changedPath)) return;
+    clearTimeout(rebuildTimer);
+    rebuildTimer = setTimeout(() => {
+      void runControllerHotReload();
+    }, 450);
+  };
+
+  const scheduleAgentCapabilityResync = (changedPath) => {
+    if (shuttingDown || !isAgentCapabilitySource(changedPath)) return;
+    clearTimeout(agentResyncTimer);
+    agentResyncTimer = setTimeout(async () => {
+      if (shuttingDown || restartingController) return;
+      try {
+        activeSpec = await syncVirtualAgents({ includeOffline: true });
+        log(`检测到 Agent 源码变更，已重新同步虚拟节点能力 (${activeSpec.capabilities.length} 项)。`);
+      } catch (err) {
+        log(`重新同步 Agent 能力失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }, 450);
+  };
+
   const cleanupChildren = () => {
+    clearTimeout(rebuildTimer);
+    clearTimeout(agentResyncTimer);
+    for (const stop of stopWatchers) stop();
+    stopWatchers = [];
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = null;
     }
-    if (vite && vite.exitCode === null) vite.kill("SIGTERM");
-    if (controller.exitCode === null) controller.kill("SIGTERM");
+    if (!isChildExited(vite)) {
+      try {
+        vite.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
+    if (!isChildExited(controller)) {
+      try {
+        controller.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      subDev?.close();
+    } catch {
+      // already closed
+    }
     try {
       monitorServer.close();
     } catch {
       // already closed
     }
   };
+
   const shutdown = (code = 0) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    log("正在关闭前端开发演示环境…");
+    log("正在关闭本地开发环境…");
     cleanupChildren();
     setTimeout(() => process.exit(code), 250);
   };
@@ -1167,12 +1918,8 @@ async function main() {
   process.on("SIGINT", () => shutdown(0));
   process.on("SIGTERM", () => shutdown(0));
   process.on("exit", cleanupChildren);
-  controller.on("exit", (code) => {
-    if (!shuttingDown) {
-      log(`主控进程意外退出 (code=${code})`);
-      shutdown(code ?? 1);
-    }
-  });
+
+  spawnController();
 
   try {
     const status = await waitForController(controller);
@@ -1190,58 +1937,47 @@ async function main() {
         throw err;
       }
     } else {
-      log("复用已有演示库 (local/fe-demo/local/controller.db)，即将刷新在线节点心跳。");
+      log("复用已有演示库 (local/fe-demo/local/controller.db)，正在通过真实 mTLS 握手同步最新版本与全量能力…");
+      activeSpec = await syncVirtualAgents({
+        includeOffline: true,
+        includeInitialTelemetry: true,
+        syncRoles: true,
+      });
     }
 
     if (shuttingDown) return;
-    // Keep online demo nodes alive so they never drop to offline during frontend sessions.
-    refreshNodeHeartbeats();
     heartbeatTimer = setInterval(() => {
-      try {
-        refreshNodeHeartbeats();
-      } catch (err) {
-        const msg = String(err?.message || err);
-        if (err?.errcode === 5 || /busy|locked/i.test(msg)) return;
-        console.error("[dev-demo] 心跳刷新异常，已停止定时刷新:", msg);
-        clearInterval(heartbeatTimer);
-        heartbeatTimer = null;
-      }
+      void runHeartbeatTick();
     }, HEARTBEAT_MS);
 
-    const viteBin = path.join(frontendDir, "node_modules", ".bin", "vite");
-    vite = spawn(viteBin, ["--host", FE_HOST, "--port", String(FE_PORT), "--strictPort"], {
-      cwd: frontendDir,
-      env: {
-        ...process.env,
-        RAYDECK_FE_HOST: FE_HOST,
-        RAYDECK_FE_PORT: String(FE_PORT),
-        RAYDECK_API_TARGET: API_ORIGIN,
-        RAYDECK_PUBLIC_TARGET: PUBLIC_ORIGIN,
-        RAYDECK_DEV_DEMO_PLACEHOLDER_ORIGIN: DEMO_PLACEHOLDER_ORIGIN,
-      },
-      stdio: "inherit",
-    });
+    spawnVite();
 
-    vite.on("exit", (code) => {
-      if (!shuttingDown) shutdown(code ?? 0);
-    });
+    for (const rel of ["cmd/controller", "internal", "migrations"]) {
+      stopWatchers.push(watchTree(path.join(repoRoot, rel), scheduleControllerReload));
+    }
+    stopWatchers.push(watchTree(path.join(repoRoot, "agent", "src"), scheduleAgentCapabilityResync));
 
     setTimeout(() => {
       if (shuttingDown) return;
       console.log("");
       console.log("============================================================");
-      console.log("  Raydeck 本地前端开发 Demo 已就绪（支持 HMR 热更新）");
+      console.log("  Raydeck 本地一体开发环境已就绪（主控 + 订阅面板双端热刷）");
       console.log("------------------------------------------------------------");
-      console.log("  局域网访问地址:");
+      console.log("  主控管理台 Dev (Vite HMR + 后端热重启 + 真实数据 /sub/):");
       for (const u of getLanUrls(FE_PORT)) {
         console.log(`    • ${u}`);
       }
+      if (subDev) {
+        console.log("  独立订阅面板多场景预览 Dev (?preset=default|warning|empty|lookup):");
+        for (const u of subDev.urls) {
+          console.log(`    • ${u}`);
+        }
+      }
       console.log("------------------------------------------------------------");
-      console.log(`  演示账号: ${DEMO_USER}`);
-      console.log(`  演示密码: ${DEMO_PASS}  (已关闭 2FA，直接登录)`);
-      console.log("  订阅门户预览: 在管理台「订阅」或「车友 → 订阅链接」点击「打开网页」");
-      console.log("  独立订阅模板热刷新预览: make sub-dev (http://127.0.0.1:5174)");
-      console.log("  重置演示数据: make frontend-dev-reset");
+      console.log(`  实时同步: revision=${activeSpec.revision} · protocol=v${activeSpec.major}.${activeSpec.minor} · ${activeSpec.capabilities.length} 项 Agent 能力`);
+      console.log(`  演示账号: ${DEMO_USER} / ${DEMO_PASS}  (已关闭 2FA，直接登录)`);
+      console.log("  热刷新能力: 前端 HMR · lookup.html 毫秒级直刷 · Go 后端自动增量重编重启");
+      console.log("  常用命令: make dev (一体启动) · make dev-reset (重置演示库) · make sub-dev (仅订阅预览)");
       console.log("============================================================");
       console.log("");
     }, 1200);
@@ -1252,6 +1988,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("[fe-demo] 启动失败:", err);
+  console.error("[dev] 启动失败:", err);
   process.exit(1);
 });

@@ -65,7 +65,7 @@ func (s Service) publicationRoutes(m *http.ServeMux) {
 			fail(w, e)
 			return
 		}
-		data, e := s.publicData(r.Context(), "sub", token, false, nil)
+		data, e := s.publicData(r.Context(), "sub", token, "", false, nil)
 		result(w, string(data), e)
 	})
 	s.configRoutes(m)
@@ -73,6 +73,14 @@ func (s Service) publicationRoutes(m *http.ServeMux) {
 
 func publicKind(r *http.Request, path string) string {
 	q := r.URL.Query()
+	if q.Get("format") == "node" {
+		switch path {
+		case "sub":
+			return "sub_node"
+		case "lookup":
+			return ""
+		}
+	}
 	if (path == "sub" || path == "lookup") && q.Get("format") == "telemetry" {
 		return path + "_telemetry"
 	}
@@ -159,7 +167,11 @@ func (s Service) Public() http.Handler {
 				return
 			}
 			kind := publicKind(r, path)
-			data, e := s.publicData(r.Context(), kind, r.PathValue("token"), r.Method == "GET", w.Header())
+			if kind == "" {
+				http.NotFound(w, r)
+				return
+			}
+			data, e := s.publicData(r.Context(), kind, r.PathValue("token"), r.URL.Query().Get("group"), r.Method == "GET", w.Header())
 			if e != nil {
 				if errors.Is(e, sql.ErrNoRows) || errors.Is(e, ErrInput) {
 					http.NotFound(w, r)
@@ -170,9 +182,9 @@ func (s Service) Public() http.Handler {
 			}
 			if kind == "html" || kind == "unified" {
 				kind = "html"
-				w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+				w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 			}
-			if kind == "sub_telemetry" || kind == "lookup_telemetry" {
+			if kind == "sub_node" || kind == "sub_telemetry" || kind == "lookup_telemetry" {
 				kind = "lookup"
 			}
 			media := map[string]string{"sub": "text/plain; charset=utf-8", "vless": "text/plain; charset=utf-8", "mihomo": "application/yaml", "lookup": "application/json", "html": "text/html; charset=utf-8"}[kind]
@@ -189,7 +201,40 @@ func (s Service) Public() http.Handler {
 	})
 }
 
-func (s Service) publicData(ctx context.Context, kind, token string, track bool, header http.Header) ([]byte, error) {
+func appliedClient(ctx context.Context, tx *sql.Tx, v Seat) (*subscriptions.Client, error) {
+	if v.EffectiveRoute == nil {
+		return nil, nil
+	}
+	c := subscriptions.Client{Name: v.GroupID}
+	err := tx.QueryRowContext(ctx, `SELECT e.host,e.port,e.sni,e.public_key,e.short_id,e.transport,e.client_flow,e.x_path,e.x_host,e.x_mode,i.uuid,i.flow,`+endpointV2Columns+` FROM identities i JOIN policies p USING(assignment) JOIN endpoints e ON e.route=p.route_id WHERE p.assignment=? AND p.revoked=0 AND p.state='applied'`, v.Current.ID).Scan(append([]any{&c.Host, &c.Port, &c.SNI, &c.PublicKey, &c.ShortID, &c.Transport, &c.ClientFlow, &c.XPath, &c.XHost, &c.XMode, &c.UUID, &c.Flow}, endpointV2Scan(&c.Endpoint)...)...)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if c.Protocol == "" {
+		c.Protocol = "vless"
+	}
+	switch c.ClientFlow {
+	case "none":
+		c.Flow = ""
+	case "xtls-rprx-vision":
+		c.Flow = c.ClientFlow
+	}
+	if c.Protocol != "vless" || c.Transport != "tcp" {
+		c.Flow = ""
+	}
+	if c.Flow != "" && c.SNI == "" {
+		return nil, nil
+	}
+	return &c, nil
+}
+
+func (s Service) publicData(ctx context.Context, kind, token, group string, track bool, header http.Header) ([]byte, error) {
+	if kind == "sub_node" && group == "" {
+		return nil, ErrInput
+	}
 	q := "SELECT member FROM access_links WHERE subscription=?"
 	if kind == "lookup" || kind == "html" || kind == "lookup_telemetry" {
 		q = "SELECT member FROM access_links WHERE lookup=?"
@@ -208,7 +253,7 @@ func (s Service) publicData(ctx context.Context, kind, token string, track bool,
 			probes, _ = s.cachedMonitorNodes(ctx, true)
 		}
 	}
-	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: portal || kind == "lookup"})
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: portal || kind == "lookup" || kind == "sub_node"})
 	if err != nil {
 		return nil, err
 	}
@@ -222,6 +267,26 @@ func (s Service) publicData(ctx context.Context, kind, token string, track bool,
 	if err != nil {
 		return nil, err
 	}
+	if kind == "sub_node" {
+		for _, v := range seats {
+			if v.GroupID != group {
+				continue
+			}
+			c, err := appliedClient(ctx, tx, v)
+			if err != nil {
+				return nil, err
+			}
+			if c == nil {
+				break
+			}
+			uri := c.Link()
+			if uri == "" {
+				break
+			}
+			return json.Marshal(map[string]string{"group": v.GroupID, "protocol": c.Protocol, "uri": uri})
+		}
+		return nil, sql.ErrNoRows
+	}
 	if kind == "lookup" {
 		return json.Marshal(billingStatements(seats))
 	}
@@ -234,6 +299,18 @@ func (s Service) publicData(ctx context.Context, kind, token string, track bool,
 		out, err := portalStatements(ctx, tx, member, seats, now, probes)
 		if err != nil {
 			return nil, err
+		}
+		if kind == "unified" || kind == "sub_telemetry" {
+			for i, v := range seats {
+				c, err := appliedClient(ctx, tx, v)
+				if err != nil {
+					return nil, err
+				}
+				if c != nil {
+					out[i].NodeExportable = true
+					out[i].NodeProtocol = c.Protocol
+				}
+			}
 		}
 		data, err := json.Marshal(subscriptions.PortalTelemetry{GeneratedAt: now, MonitorAvailable: probes != nil, Statements: out})
 		if err != nil || telemetry {
@@ -250,33 +327,14 @@ func (s Service) publicData(ctx context.Context, kind, token string, track bool,
 	}
 	list := []subscriptions.Client{}
 	for _, v := range seats {
-		if v.EffectiveRoute == nil {
-			continue
-		}
-		c := subscriptions.Client{Name: v.GroupID}
-		err = tx.QueryRowContext(ctx, `SELECT e.host,e.port,e.sni,e.public_key,e.short_id,e.transport,e.client_flow,e.x_path,e.x_host,e.x_mode,i.uuid,i.flow,`+endpointV2Columns+` FROM identities i JOIN policies p USING(assignment) JOIN endpoints e ON e.route=p.route_id WHERE p.assignment=? AND p.revoked=0 AND p.state='applied'`, v.Current.ID).Scan(append([]any{&c.Host, &c.Port, &c.SNI, &c.PublicKey, &c.ShortID, &c.Transport, &c.ClientFlow, &c.XPath, &c.XHost, &c.XMode, &c.UUID, &c.Flow}, endpointV2Scan(&c.Endpoint)...)...)
-		if err == sql.ErrNoRows {
-			continue
-		}
+		c, err := appliedClient(ctx, tx, v)
 		if err != nil {
 			return nil, err
 		}
-		if kind == "vless" && c.Protocol != "" && c.Protocol != "vless" {
+		if c == nil || (kind == "vless" && c.Protocol != "vless") {
 			continue
 		}
-		switch c.ClientFlow {
-		case "none":
-			c.Flow = ""
-		case "xtls-rprx-vision":
-			c.Flow = c.ClientFlow
-		}
-		if c.Protocol != "vless" || c.Transport != "tcp" {
-			c.Flow = ""
-		}
-		if c.Flow != "" && c.SNI == "" {
-			continue
-		}
-		list = append(list, c)
+		list = append(list, *c)
 	}
 	var template string
 	if kind == "mihomo" {
