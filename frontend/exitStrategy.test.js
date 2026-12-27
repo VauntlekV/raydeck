@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  applyQuickExitIp,
   getExitIpBindingMode,
   isDualStackExitStrategy,
   isExitStrategyLocked,
@@ -73,4 +74,182 @@ test("reconcileExitStrategy locks single-side and restores preferred strategy wh
   assert.equal(isDualStackExitStrategy("auto"), true);
   assert.equal(isDualStackExitStrategy("ipv4_only"), false);
   assert.equal(isDualStackExitStrategy("warp"), false);
+});
+
+test("applyQuickExitIp keeps existing address and prefers IPv4 when clicking IPv6 on dual-stack nodes", () => {
+  const dualNode = {
+    availablePublicIps: {
+      v4: ["23.246.164.154"],
+      v6: ["2602:faa8:784:c4::a", "2600:1700:350:6ef8::1"],
+    },
+    bindableByFamily: {
+      v4: ["23.246.164.154"],
+      v6: ["2602:faa8:784:c4::a", "2600:1700:350:6ef8::1"],
+    },
+  };
+
+  // Fresh exit: clicking IPv6 fills outboundIpv6 and defaults address to node's IPv4.
+  assert.deepEqual(
+    applyQuickExitIp({
+      ip: "2600:1700:350:6ef8::1",
+      isIPv6: true,
+      isBindable: true,
+      preferredStrategy: "auto",
+      current: {
+        address: "",
+        listenIp: "",
+        ipStrategy: "auto",
+        outboundIpv4: "",
+        outboundIpv6: "",
+      },
+      ...dualNode,
+    }),
+    {
+      address: "23.246.164.154",
+      listenIp: "",
+      ipStrategy: "ipv6_only",
+      outboundIpv4: "",
+      outboundIpv6: "2600:1700:350:6ef8::1",
+    },
+  );
+
+  // Existing IPv4 or custom domain address: clicking IPv6 never overwrites address.
+  assert.deepEqual(
+    applyQuickExitIp({
+      ip: "2600:1700:350:6ef8::1",
+      isIPv6: true,
+      isBindable: true,
+      preferredStrategy: "ipv6_first",
+      current: {
+        address: "aether.example.com",
+        listenIp: "",
+        ipStrategy: "ipv4_only",
+        outboundIpv4: "23.246.164.154",
+        outboundIpv6: "",
+      },
+      ...dualNode,
+    }),
+    {
+      address: "aether.example.com",
+      listenIp: "",
+      ipStrategy: "ipv6_first",
+      outboundIpv4: "23.246.164.154",
+      outboundIpv6: "2600:1700:350:6ef8::1",
+    },
+  );
+
+  // Clicking IPv4 fills address and outboundIpv4 while keeping existing outboundIpv6.
+  assert.deepEqual(
+    applyQuickExitIp({
+      ip: "23.246.164.154",
+      isIPv6: false,
+      isBindable: true,
+      preferredStrategy: "ipv6_first",
+      current: {
+        address: "23.246.164.154",
+        listenIp: "",
+        ipStrategy: "ipv6_only",
+        outboundIpv4: "",
+        outboundIpv6: "2600:1700:350:6ef8::1",
+      },
+      ...dualNode,
+    }),
+    {
+      address: "23.246.164.154",
+      listenIp: "",
+      ipStrategy: "ipv6_first",
+      outboundIpv4: "23.246.164.154",
+      outboundIpv6: "2600:1700:350:6ef8::1",
+    },
+  );
+});
+
+test("applyQuickExitIp handles pure-IPv6, NAT, and WARP exits cleanly", () => {
+  const pureV6Node = {
+    availablePublicIps: {
+      v4: [],
+      v6: ["2600:1700:1::1", "2600:1700:2::1"],
+    },
+    bindableByFamily: {
+      v4: [],
+      v6: ["2600:1700:1::1", "2600:1700:2::1"],
+    },
+  };
+
+  // Pure-IPv6 multi-IP node falls back to IPv6 address and isolates listenIp.
+  assert.deepEqual(
+    applyQuickExitIp({
+      ip: "2600:1700:2::1",
+      isIPv6: true,
+      isBindable: true,
+      preferredStrategy: "auto",
+      current: {
+        address: "",
+        listenIp: "",
+        ipStrategy: "auto",
+        outboundIpv4: "",
+        outboundIpv6: "",
+      },
+      ...pureV6Node,
+    }),
+    {
+      address: "2600:1700:2::1",
+      listenIp: "2600:1700:2::1",
+      ipStrategy: "ipv6_only",
+      outboundIpv4: "",
+      outboundIpv6: "2600:1700:2::1",
+    },
+  );
+
+  // WARP mode does not bind outbound IPv6 and preserves existing address.
+  assert.deepEqual(
+    applyQuickExitIp({
+      ip: "2600:1700:2::1",
+      isIPv6: true,
+      isBindable: true,
+      preferredStrategy: "warp",
+      current: {
+        address: "23.246.164.154",
+        listenIp: "",
+        ipStrategy: "warp",
+        outboundIpv4: "",
+        outboundIpv6: "",
+      },
+      availablePublicIps: { v4: ["23.246.164.154"], v6: ["2600:1700:2::1"] },
+      bindableByFamily: { v4: ["23.246.164.154"], v6: ["2600:1700:2::1"] },
+    }),
+    {
+      address: "23.246.164.154",
+      listenIp: "",
+      ipStrategy: "warp",
+      outboundIpv4: "",
+      outboundIpv6: "",
+    },
+  );
+
+  // NAT IPv4 only updates address without setting outboundIpv4.
+  assert.deepEqual(
+    applyQuickExitIp({
+      ip: "1.2.3.4",
+      isIPv6: false,
+      isBindable: false,
+      preferredStrategy: "auto",
+      current: {
+        address: "",
+        listenIp: "",
+        ipStrategy: "auto",
+        outboundIpv4: "",
+        outboundIpv6: "",
+      },
+      availablePublicIps: { v4: ["1.2.3.4"], v6: [] },
+      bindableByFamily: { v4: [], v6: [] },
+    }),
+    {
+      address: "1.2.3.4",
+      listenIp: "",
+      ipStrategy: "auto",
+      outboundIpv4: "",
+      outboundIpv6: "",
+    },
+  );
 });

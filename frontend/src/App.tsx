@@ -74,6 +74,12 @@ import type { ManagedExitDraft } from "./pages/ExitsPage";
 import type { OutboundDraft, RuleDraft } from "./pages/RoutingPage";
 import { LoginPage } from "./pages/LoginPage";
 import { UpdateModal } from "./components/UpdateModal";
+import {
+  buildReorderedRuleIds,
+  buildSplitRuleOrder,
+  removeNodeFromRuleIds,
+  sortRulesByPriority,
+} from "./routingScope";
 
 const MembersPage = lazy(() =>
   import("./pages/MembersPage").then((m) => ({ default: m.MembersPage })),
@@ -1257,6 +1263,7 @@ export function App() {
 
   const handleAddRule = async (draft: RuleDraft) => {
     try {
+      const targetNodeIds = draft.nodeIds;
       await request("admin/routing-rules", "POST", {
         name: draft.name,
         enabled: true,
@@ -1268,8 +1275,9 @@ export function App() {
         protocols: draft.protocols,
         inboundTags: [],
         remark: "",
-        nodeIds: edgeNodeIds,
+        nodeIds: targetNodeIds,
         memberIds: draft.memberIds,
+        autoAttachOutbound: Boolean(draft.autoAttachOutbound),
       });
       await refreshAll();
       toast(`已添加规则「${draft.name}」`, "success");
@@ -1294,8 +1302,9 @@ export function App() {
         protocols: draft.protocols,
         inboundTags: rule.inboundTags || [],
         remark: rule.remark || "",
-        nodeIds: rule.nodeIds.length > 0 ? rule.nodeIds : edgeNodeIds,
+        nodeIds: draft.nodeIds,
         memberIds: draft.memberIds,
+        autoAttachOutbound: Boolean(draft.autoAttachOutbound),
       });
       await refreshAll();
       toast(`已保存规则「${draft.name}」`, "success");
@@ -1306,11 +1315,114 @@ export function App() {
     }
   };
 
+  const handleSplitRuleForNode = async (
+    sourceRule: RoutingRule,
+    targetNodeId: string,
+    draft: RuleDraft,
+  ) => {
+    let createdId = "";
+    try {
+      const remainingNodes = removeNodeFromRuleIds(
+        sourceRule.nodeIds,
+        targetNodeId,
+      );
+      if (remainingNodes.length === 0) {
+        return await handleUpdateRule(sourceRule, {
+          ...draft,
+          nodeIds: [targetNodeId],
+        });
+      }
+      const created = await request<{ id: string }>("admin/routing-rules", "POST", {
+        name: draft.name,
+        enabled: sourceRule.enabled,
+        outboundTag: draft.outboundTag,
+        domains: draft.domains,
+        ips: draft.ips,
+        ports: draft.ports,
+        network: sourceRule.network || "",
+        protocols: draft.protocols,
+        inboundTags: sourceRule.inboundTags || [],
+        remark: sourceRule.remark || "",
+        nodeIds: [targetNodeId],
+        memberIds: draft.memberIds,
+        autoAttachOutbound: Boolean(draft.autoAttachOutbound),
+      });
+      createdId = created?.id || "";
+      await request(
+        "admin/routing-rules/" + encodeURIComponent(sourceRule.id),
+        "PUT",
+        {
+          name: sourceRule.name,
+          enabled: sourceRule.enabled,
+          priority: sourceRule.priority,
+          outboundTag: sourceRule.outboundTag,
+          domains: sourceRule.domains,
+          ips: sourceRule.ips,
+          ports: sourceRule.ports,
+          network: sourceRule.network || "",
+          protocols: sourceRule.protocols,
+          inboundTags: sourceRule.inboundTags || [],
+          remark: sourceRule.remark || "",
+          nodeIds: remainingNodes,
+          memberIds: sourceRule.memberIds,
+        },
+      );
+      if (createdId) {
+        const nextOrder = buildSplitRuleOrder(rules, sourceRule.id, createdId);
+        await reorderRoutingRules(nextOrder).catch(() => {});
+      }
+      await refreshAll();
+      toast(`已为 ${targetNodeId} 拆分独立规则「${draft.name}」`, "success");
+      return true;
+    } catch (err) {
+      if (createdId) {
+        await request(
+          "admin/routing-rules/" + encodeURIComponent(createdId),
+          "DELETE",
+        ).catch(() => {});
+        await refreshAll().catch(() => {});
+      }
+      handleApiError(err);
+      return false;
+    }
+  };
+
+  const handleDetachRuleFromNode = async (
+    rule: RoutingRule,
+    nodeId: string,
+  ) => {
+    try {
+      const remainingNodes = removeNodeFromRuleIds(rule.nodeIds, nodeId);
+      await request("admin/routing-rules/" + encodeURIComponent(rule.id), "PUT", {
+        name: rule.name,
+        enabled: rule.enabled,
+        priority: rule.priority,
+        outboundTag: rule.outboundTag,
+        domains: rule.domains,
+        ips: rule.ips,
+        ports: rule.ports,
+        network: rule.network || "",
+        protocols: rule.protocols,
+        inboundTags: rule.inboundTags || [],
+        remark: rule.remark || "",
+        nodeIds: remainingNodes,
+        memberIds: rule.memberIds,
+      });
+      await refreshAll();
+      toast(`已将规则「${rule.name}」从 ${nodeId} 移出`, "info");
+      return true;
+    } catch (err) {
+      handleApiError(err);
+      return false;
+    }
+  };
+
   const handleAssignRuleOutbound = async (
     rule: RoutingRule,
     outboundTag: string,
+    options?: { autoAttachOutbound?: boolean },
   ) => {
-    if (rule.outboundTag === outboundTag) {
+    if (rule.outboundTag === outboundTag && !options?.autoAttachOutbound) {
       toast(`「${rule.name}」当前已是 ${outboundTag}`, "info");
       return;
     }
@@ -1321,7 +1433,9 @@ export function App() {
       ips: rule.ips,
       ports: rule.ports,
       protocols: rule.protocols,
+      nodeIds: rule.nodeIds,
       memberIds: rule.memberIds,
+      autoAttachOutbound: options?.autoAttachOutbound,
     });
   };
 
@@ -1361,14 +1475,19 @@ export function App() {
     }
   };
 
-  const handleMoveRule = async (id: string, dir: -1 | 1) => {
-    const sorted = [...rules].sort((a, b) => a.priority - b.priority);
-    const idx = sorted.findIndex((r) => r.id === id);
-    const swapIdx = idx + dir;
-    if (idx < 0 || swapIdx < 0 || swapIdx >= sorted.length) return;
-    [sorted[idx], sorted[swapIdx]] = [sorted[swapIdx], sorted[idx]];
+  const handleMoveRule = async (
+    id: string,
+    dir: -1 | 1,
+    visibleRuleIds?: string[],
+  ) => {
+    const scopeIds =
+      visibleRuleIds && visibleRuleIds.length > 0
+        ? visibleRuleIds
+        : sortRulesByPriority(rules).map((r) => r.id);
+    const nextOrder = buildReorderedRuleIds(rules, scopeIds, id, dir);
+    if (!nextOrder) return;
     try {
-      await reorderRoutingRules(sorted.map((r) => r.id));
+      await reorderRoutingRules(nextOrder);
       await refreshAll();
     } catch (err) {
       handleApiError(err);
@@ -1381,19 +1500,24 @@ export function App() {
       await refreshAll();
       toast(`已向 ${nodeId} 下发路由同步（v${res.version}），生效后将自动探测`, "success");
       const revision = probeRevision.current;
-      const timer = window.setTimeout(async () => {
-        probeTimers.current.delete(timer);
-        if (revision !== probeRevision.current) return;
-        try {
-          const next = await loadRoutingNodes();
-          if (revision === probeRevision.current) setNodeRouting(next);
-        } catch (err) {
-          if (revision === probeRevision.current && err instanceof Unauthorized) {
-            handleApiError(err);
+      for (const delay of [2200, 5200]) {
+        const timer = window.setTimeout(async () => {
+          probeTimers.current.delete(timer);
+          if (revision !== probeRevision.current) return;
+          const seq = ++revision.routing;
+          try {
+            const next = await loadRoutingNodes();
+            if (revision === probeRevision.current && seq === revision.routing) {
+              setNodeRouting(next);
+            }
+          } catch (err) {
+            if (revision === probeRevision.current && err instanceof Unauthorized) {
+              handleApiError(err);
+            }
           }
-        }
-      }, 2200);
-      probeTimers.current.add(timer);
+        }, delay);
+        probeTimers.current.add(timer);
+      }
       return true;
     } catch (err) {
       handleApiError(err);
@@ -1803,9 +1927,12 @@ export function App() {
               onAssignRuleOutbound={handleAssignRuleOutbound}
               onAddRule={handleAddRule}
               onUpdateRule={handleUpdateRule}
+              onSplitRuleForNode={handleSplitRuleForNode}
+              onDetachRuleFromNode={handleDetachRuleFromNode}
               onDeleteRule={handleDeleteRule}
               onToggleRule={handleToggleRule}
               onMoveRule={handleMoveRule}
+              onSyncNodeRouting={handleSyncRoutingNode}
               onSyncAllDirty={handleSyncAllDirty}
               onToast={toast}
             />

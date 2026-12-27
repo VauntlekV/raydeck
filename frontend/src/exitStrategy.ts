@@ -56,3 +56,97 @@ export function reconcileExitStrategy(
   }
   return preferredStrategy;
 }
+
+export type QuickApplyExitIpInput = {
+  ip: string;
+  isIPv6: boolean;
+  isBindable: boolean;
+  preferredStrategy: ManagedExitIPStrategy;
+  current: {
+    address: string;
+    listenIp: string;
+    ipStrategy: ManagedExitIPStrategy;
+    outboundIpv4: string;
+    outboundIpv6: string;
+  };
+  availablePublicIps: {
+    v4: string[];
+    v6: string[];
+  };
+  bindableByFamily: {
+    v4: string[];
+    v6: string[];
+  };
+};
+
+export type QuickApplyExitIpResult = {
+  address: string;
+  listenIp: string;
+  ipStrategy: ManagedExitIPStrategy;
+  outboundIpv4: string;
+  outboundIpv6: string;
+};
+
+export function applyQuickExitIp(
+  input: QuickApplyExitIpInput,
+): QuickApplyExitIpResult {
+  const {
+    ip,
+    isIPv6,
+    isBindable,
+    preferredStrategy,
+    current,
+    availablePublicIps,
+    bindableByFamily,
+  } = input;
+
+  const next: QuickApplyExitIpResult = {
+    address: current.address,
+    listenIp: current.listenIp,
+    ipStrategy: current.ipStrategy,
+    outboundIpv4: current.outboundIpv4,
+    outboundIpv6: current.outboundIpv6,
+  };
+
+  if (isIPv6) {
+    if (!current.address.trim()) {
+      const preferredV4 = bindableByFamily.v4[0] ?? availablePublicIps.v4[0];
+      next.address = preferredV4 ?? ip;
+    }
+    if (!isBindable) {
+      return next;
+    }
+    if (current.ipStrategy !== "warp") {
+      next.outboundIpv6 = ip;
+      next.ipStrategy = reconcileExitStrategy(
+        preferredStrategy,
+        next.outboundIpv4,
+        next.outboundIpv6,
+      );
+    }
+    if (
+      bindableByFamily.v4.length === 0 &&
+      bindableByFamily.v6.length > 1
+    ) {
+      next.listenIp = ip;
+    }
+    return next;
+  }
+
+  next.address = ip;
+  if (!isBindable) {
+    return next;
+  }
+  if (current.ipStrategy !== "warp") {
+    next.outboundIpv4 = ip;
+    next.ipStrategy = reconcileExitStrategy(
+      preferredStrategy,
+      next.outboundIpv4,
+      next.outboundIpv6,
+    );
+  }
+  if (bindableByFamily.v6.length === 0 && bindableByFamily.v4.length > 1) {
+    next.listenIp = ip;
+  }
+  return next;
+}

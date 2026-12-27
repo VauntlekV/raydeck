@@ -6,7 +6,7 @@
     "dev": "vite --host 0.0.0.0",
     "dev:demo": "node dev-demo.mjs",
     "dev:sub": "node dev-sub.mjs",
-    "test": "node --test outboundLink.test.js agentVersion.test.js xrayVersion.test.js updateNotes.test.js carrierPresets.test.js publicOrigin.test.js exitStrategy.test.js nodeIps.test.js nodeOrder.test.js routeProtocol.test.js",
+    "test": "node --test outboundLink.test.js agentVersion.test.js xrayVersion.test.js updateNotes.test.js carrierPresets.test.js publicOrigin.test.js exitStrategy.test.js nodeIps.test.js nodeOrder.test.js routeProtocol.test.js routingScope.test.js",
     "build": "tsc --noEmit && vite build && touch dist/.keep"
   },
   "dependencies": {

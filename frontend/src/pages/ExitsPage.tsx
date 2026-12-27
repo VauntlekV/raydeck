@@ -34,6 +34,7 @@ import {
   portMessage,
 } from "../api";
 import {
+  applyQuickExitIp,
   getExitIpBindingMode,
   isExitStrategyLocked,
   reconcileExitStrategy,
@@ -368,6 +369,10 @@ export function ExitsPage({
     () => new Set(selectedNodeLocalIps),
     [selectedNodeLocalIps],
   );
+  const publicByFamily = useMemo(
+    () => splitIpsByFamily(selectedNodePublicIps),
+    [selectedNodePublicIps],
+  );
   const bindableByFamily = useMemo(
     () => splitIpsByFamily(selectedNodeLocalIps),
     [selectedNodeLocalIps],
@@ -429,48 +434,25 @@ export function ExitsPage({
 
   const handleQuickApplyIp = (ip: string) => {
     if (!draft) return;
-    const isV6 = isIPv6Address(ip);
-    const isBindable = selectedNodeLocalSet.has(ip);
-    const next: ManagedExitDraft = {
+    const patch = applyQuickExitIp({
+      ip,
+      isIPv6: isIPv6Address(ip),
+      isBindable: selectedNodeLocalSet.has(ip),
+      preferredStrategy,
+      current: {
+        address: draft.address,
+        listenIp: draft.listenIp,
+        ipStrategy: draft.ipStrategy,
+        outboundIpv4: draft.outboundIpv4,
+        outboundIpv6: draft.outboundIpv6,
+      },
+      availablePublicIps: publicByFamily,
+      bindableByFamily,
+    });
+    setDraft({
       ...draft,
-      address: ip,
-    };
-    if (!isBindable) {
-      setDraft(next);
-      return;
-    }
-    if (isV6) {
-      if (draft.ipStrategy !== "warp") {
-        next.outboundIpv6 = ip;
-        next.ipStrategy = reconcileExitStrategy(
-          preferredStrategy,
-          next.outboundIpv4,
-          next.outboundIpv6,
-        );
-      }
-      if (
-        bindableByFamily.v4.length === 0 &&
-        bindableByFamily.v6.length > 1
-      ) {
-        next.listenIp = ip;
-      }
-    } else {
-      if (draft.ipStrategy !== "warp") {
-        next.outboundIpv4 = ip;
-        next.ipStrategy = reconcileExitStrategy(
-          preferredStrategy,
-          next.outboundIpv4,
-          next.outboundIpv6,
-        );
-      }
-      if (
-        bindableByFamily.v6.length === 0 &&
-        bindableByFamily.v4.length > 1
-      ) {
-        next.listenIp = ip;
-      }
-    }
-    setDraft(next);
+      ...patch,
+    });
   };
 
   const handleSave = async () => {
@@ -1060,9 +1042,13 @@ export function ExitsPage({
                   value={draft.nodeId}
                   onChange={(e) => {
                     const nextNodeId = e.target.value;
+                    const oldAddr = draft.address.trim();
+                    const resetAddr =
+                      oldAddr !== "" && selectedNodePublicIps.includes(oldAddr);
                     setDraft({
                       ...draft,
                       nodeId: nextNodeId,
+                      address: resetAddr ? "" : draft.address,
                       listenIp: "",
                       outboundIpv4: "",
                       outboundIpv6: "",
@@ -1115,17 +1101,29 @@ export function ExitsPage({
                     </strong>
                   </span>
                   <span className="exit-ip-bar-hint">
-                    点选快速填入连接地址（网卡直绑 IP 同时填入对应出站 IP；NAT IP 仅填连接地址）
+                    点 IPv4 填连接与出站；点 IPv6 填出站（不覆盖已有连接地址，留空时优先用 IPv4 连接）
                   </span>
                 </div>
                 <div className="exit-ip-chips">
                   {selectedNodePublicIps.map((ip) => {
                     const v6 = isIPv6Address(ip);
                     const bindable = selectedNodeLocalSet.has(ip);
-                    const active =
-                      draft.address === ip ||
-                      (bindable &&
-                        (v6 ? draft.outboundIpv6 === ip : draft.outboundIpv4 === ip));
+                    const isAddr = draft.address.trim() === ip;
+                    const isOut =
+                      bindable &&
+                      draft.ipStrategy !== "warp" &&
+                      (v6
+                        ? draft.outboundIpv6.trim() === ip
+                        : draft.outboundIpv4.trim() === ip);
+                    const active = isAddr || isOut;
+                    const roleLabel =
+                      isAddr && isOut
+                        ? "连接·出站"
+                        : isAddr
+                          ? "连接"
+                          : isOut
+                            ? "出站"
+                            : "";
                     return (
                       <button
                         key={ip}
@@ -1133,9 +1131,13 @@ export function ExitsPage({
                         className={`exit-ip-chip mono${active ? " is-active" : ""}`}
                         onClick={() => handleQuickApplyIp(ip)}
                         title={
-                          bindable
-                            ? `网卡可绑定 IP：点击填入连接地址与出站 IP`
-                            : `NAT 公网出口 IP：仅用于连接地址，不绑定本机网卡`
+                          v6
+                            ? bindable
+                              ? "点击填入出站 IPv6（不会覆盖已有连接地址；连接地址为空时优先自动填 IPv4）"
+                              : "NAT IPv6：连接地址为空时作为连接地址填入"
+                            : bindable
+                              ? "网卡可绑定 IPv4：点击填入连接地址与出站 IPv4"
+                              : "NAT 公网出口 IPv4：仅用于连接地址，不绑定本机网卡"
                         }
                       >
                         <span className="exit-ip-family">
@@ -1143,6 +1145,9 @@ export function ExitsPage({
                           {!bindable ? " · NAT" : ""}
                         </span>
                         <span>{ip}</span>
+                        {roleLabel && (
+                          <span className="exit-ip-role">{roleLabel}</span>
+                        )}
                         {active && <Check size={11} />}
                       </button>
                     );
@@ -1183,6 +1188,21 @@ export function ExitsPage({
                     setDraft({ ...draft, address: e.target.value })
                   }
                 />
+                {publicByFamily.v4.length + publicByFamily.v6.length > 0 && (
+                  <div className="exit-ip-mini-row">
+                    {[...publicByFamily.v4, ...publicByFamily.v6].map((ip) => (
+                      <button
+                        key={`addr-${ip}`}
+                        type="button"
+                        className={`exit-ip-mini mono${draft.address.trim() === ip ? " is-active" : ""}`}
+                        title="仅修改连接地址，不影响出站 IP"
+                        onClick={() => setDraft({ ...draft, address: ip })}
+                      >
+                        {isIPv6Address(ip) ? "v6" : "v4"} · {ip}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="field">
                 <label>监听端口</label>
@@ -1237,11 +1257,11 @@ export function ExitsPage({
                     <button
                       key={`listen-${ip}`}
                       type="button"
-                      className={`exit-ip-mini mono${draft.listenIp === ip ? " is-active" : ""}`}
+                      className={`exit-ip-mini mono${draft.listenIp.trim() === ip ? " is-active" : ""}`}
                       onClick={() =>
                         setDraft({
                           ...draft,
-                          listenIp: draft.listenIp === ip ? "" : ip,
+                          listenIp: draft.listenIp.trim() === ip ? "" : ip,
                         })
                       }
                     >
@@ -1376,11 +1396,11 @@ export function ExitsPage({
                               <button
                                 key={`outv4-${ip}`}
                                 type="button"
-                                className={`exit-ip-mini mono${draft.outboundIpv4 === ip ? " is-active" : ""}`}
+                                className={`exit-ip-mini mono${draft.outboundIpv4.trim() === ip ? " is-active" : ""}`}
                                 onClick={() =>
                                   updateDraftOutboundIps({
                                     outboundIpv4:
-                                      draft.outboundIpv4 === ip ? "" : ip,
+                                      draft.outboundIpv4.trim() === ip ? "" : ip,
                                   })
                                 }
                               >
@@ -1415,11 +1435,11 @@ export function ExitsPage({
                               <button
                                 key={`outv6-${ip}`}
                                 type="button"
-                                className={`exit-ip-mini mono${draft.outboundIpv6 === ip ? " is-active" : ""}`}
+                                className={`exit-ip-mini mono${draft.outboundIpv6.trim() === ip ? " is-active" : ""}`}
                                 onClick={() =>
                                   updateDraftOutboundIps({
                                     outboundIpv6:
-                                      draft.outboundIpv6 === ip ? "" : ip,
+                                      draft.outboundIpv6.trim() === ip ? "" : ip,
                                   })
                                 }
                               >

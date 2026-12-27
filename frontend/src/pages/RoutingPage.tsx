@@ -1,12 +1,14 @@
 import type { CSSProperties } from "react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpRight,
   Ban,
   Check,
+  Copy,
   GitBranch,
   Globe,
   GripVertical,
@@ -15,8 +17,10 @@ import {
   RefreshCw,
   Server,
   Trash2,
+  Unlink,
 } from "lucide-react";
 import type {
+  DesiredRuleView,
   Member,
   NodeInfo,
   NodeRoutingView,
@@ -25,7 +29,14 @@ import type {
   RoutingRule,
   ToastItem,
 } from "../types";
+import { formatHostPort } from "../api";
 import { parseOutboundLink } from "../outboundLink";
+import { loadEdgeNodeOrder, sortNodesByOrder } from "../nodeOrder";
+import {
+  filterRulesForScope,
+  isSharedRuleOnNode,
+  summarizeRuleNodes,
+} from "../routingScope";
 import { Modal } from "../components/Overlays";
 import { NavStrip } from "../components/Motion";
 
@@ -47,7 +58,9 @@ export type RuleDraft = {
   ips: string[];
   ports: string;
   protocols: string[];
+  nodeIds: string[];
   memberIds: string[];
+  autoAttachOutbound?: boolean;
 };
 
 const BUILTIN_OUTBOUNDS: Outbound[] = [
@@ -80,6 +93,14 @@ const BUILTIN_OUTBOUNDS: Outbound[] = [
     source: "builtin",
   },
 ];
+
+const SYNC_STATE_LABELS: Record<NodeRoutingView["syncState"], string> = {
+  applied: "已同步",
+  dirty: "有待同步变更",
+  pending: "同步中",
+  failed: "发布失败",
+  unsupported: "不支持路由同步",
+};
 
 const RULE_PRESETS: {
   label: string;
@@ -159,8 +180,13 @@ type RuleToken = {
 
 const MAX_RULE_MEASURE = 20;
 function ruleChip(token: RuleToken) {
-  const className = token.kind === "member" ? "rule-member-chip" : "spec-tag mono rule-cond-tag";
-  return <span key={token.key} className={className}>{token.label}</span>;
+  const className =
+    token.kind === "member" ? "rule-member-chip" : "spec-tag mono rule-cond-tag";
+  return (
+    <span key={token.key} className={className}>
+      {token.label}
+    </span>
+  );
 }
 
 function RuleConditionStrip({
@@ -179,7 +205,11 @@ function RuleConditionStrip({
       list.push({ key: `i:${ip}`, label: ip, kind: "mono" });
     }
     if (rule.ports) {
-      list.push({ key: `p:${rule.ports}`, label: `port:${rule.ports}`, kind: "mono" });
+      list.push({
+        key: `p:${rule.ports}`,
+        label: `port:${rule.ports}`,
+        kind: "mono",
+      });
     }
     for (const p of rule.protocols) {
       list.push({ key: `pr:${p}`, label: p, kind: "mono" });
@@ -191,7 +221,14 @@ function RuleConditionStrip({
       list.push({ key: `m:${names}`, label: `仅 ${names}`, kind: "member" });
     }
     return list;
-  }, [rule.domains, rule.ips, rule.ports, rule.protocols, rule.memberIds, memberMap]);
+  }, [
+    rule.domains,
+    rule.ips,
+    rule.ports,
+    rule.protocols,
+    rule.memberIds,
+    memberMap,
+  ]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const measureRef = useRef<HTMLDivElement | null>(null);
@@ -215,9 +252,14 @@ function RuleConditionStrip({
       const more = measure.lastElementChild as HTMLElement;
       let count = measureTokens.length;
       const last = chips[count - 1] as HTMLElement | undefined;
-      if (last && (count < tokens.length || last.offsetLeft + last.offsetWidth > available)) {
-        // Each next chip starts where the +N badge would go.
-        while (count > 1 && (chips[count] as HTMLElement).offsetLeft + more.offsetWidth > available) {
+      if (
+        last &&
+        (count < tokens.length || last.offsetLeft + last.offsetWidth > available)
+      ) {
+        while (
+          count > 1 &&
+          (chips[count] as HTMLElement).offsetLeft + more.offsetWidth > available
+        ) {
           count--;
         }
       }
@@ -243,22 +285,20 @@ function RuleConditionStrip({
   }, [tokens]);
 
   return (
-    <div
-      ref={containerRef}
-      className="rule-conditions-wrap"
-      title={fullSummary}
-    >
+    <div ref={containerRef} className="rule-conditions-wrap" title={fullSummary}>
       <div className="rule-conditions-line">
         {tokens.slice(0, visibleCount).map(ruleChip)}
         {hiddenCount > 0 && (
-          <span className="spec-tag mono rule-more-tag">
-            +{hiddenCount}
-          </span>
+          <span className="spec-tag mono rule-more-tag">+{hiddenCount}</span>
         )}
       </div>
 
       {/* Offscreen single-line measurement mirror */}
-      <div ref={measureRef} className="rule-conditions-measure" aria-hidden="true">
+      <div
+        ref={measureRef}
+        className="rule-conditions-measure"
+        aria-hidden="true"
+      >
         {measureTokens.map(ruleChip)}
         <span className="spec-tag mono rule-more-tag">
           +{Math.max(99, tokens.length)}
@@ -307,9 +347,12 @@ export function RoutingPage({
   onAssignRuleOutbound,
   onAddRule,
   onUpdateRule,
+  onSplitRuleForNode,
+  onDetachRuleFromNode,
   onDeleteRule,
   onToggleRule,
   onMoveRule,
+  onSyncNodeRouting,
   onSyncAllDirty,
   onToast,
 }: {
@@ -328,21 +371,44 @@ export function RoutingPage({
   onUpdateOutboundNodes: (ob: Outbound, nodeIds: string[]) => Promise<boolean>;
   onProbeOutboundNodes: (nodeIds: string[]) => Promise<void>;
   onJumpToManagedExit: (exitId: string) => void;
-  onAssignRuleOutbound: (rule: RoutingRule, outboundTag: string) => Promise<void>;
+  onAssignRuleOutbound: (
+    rule: RoutingRule,
+    outboundTag: string,
+    options?: { autoAttachOutbound?: boolean },
+  ) => Promise<void>;
   onAddRule: (draft: RuleDraft) => Promise<boolean>;
   onUpdateRule: (rule: RoutingRule, draft: RuleDraft) => Promise<boolean>;
+  onSplitRuleForNode: (
+    sourceRule: RoutingRule,
+    targetNodeId: string,
+    draft: RuleDraft,
+  ) => Promise<boolean>;
+  onDetachRuleFromNode: (rule: RoutingRule, nodeId: string) => Promise<boolean>;
   onDeleteRule: (id: string) => Promise<boolean>;
   onToggleRule: (rule: RoutingRule) => Promise<void>;
-  onMoveRule: (ruleId: string, dir: -1 | 1) => Promise<void>;
+  onMoveRule: (
+    ruleId: string,
+    dir: -1 | 1,
+    visibleRuleIds?: string[],
+  ) => Promise<void>;
+  onSyncNodeRouting: (nodeId: string) => Promise<boolean>;
   onSyncAllDirty: () => Promise<void>;
   onToast: (msg: string, tone?: ToastItem["tone"]) => void;
 }) {
+  const [activeScope, setActiveScope] = useState<string>("all");
+
   const outbounds = useMemo(
     () => [...BUILTIN_OUTBOUNDS, ...customOutbounds],
     [customOutbounds],
   );
 
-  // Build map: tag -> nodeId -> OutboundProbe
+  // Map: nodeId -> NodeRoutingView
+  const nodeRoutingMap = useMemo(
+    () => new Map(nodeRouting.map((v) => [v.nodeId, v])),
+    [nodeRouting],
+  );
+
+  // Map: tag -> nodeId -> OutboundProbe
   const probeMap = useMemo(() => {
     const map = new Map<string, Record<string, OutboundProbe>>();
     for (const view of nodeRouting) {
@@ -375,6 +441,10 @@ export function RoutingPage({
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [quickAttachingTag, setQuickAttachingTag] = useState<string | null>(
+    null,
+  );
+  const [syncingNodeId, setSyncingNodeId] = useState<string | null>(null);
 
   const [editObName, setEditObName] = useState("");
   const [editObTag, setEditObTag] = useState("");
@@ -403,24 +473,93 @@ export function RoutingPage({
   const [ruleIps, setRuleIps] = useState("");
   const [rulePorts, setRulePorts] = useState("");
   const [ruleProtocols, setRuleProtocols] = useState("");
+  const [ruleNodeIds, setRuleNodeIds] = useState<string[]>([]);
   const [ruleMemberIds, setRuleMemberIds] = useState<string[]>([]);
+  const [splitForNodeId, setSplitForNodeId] = useState<string | null>(null);
+  const [autoAttachOutbound, setAutoAttachOutbound] = useState(true);
 
   const memberMap = useMemo(
     () => new Map(members.map((m) => [m.id, m])),
     [members],
   );
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
-  const edgeNodes = useMemo(
-    () =>
-      nodes.filter((n) => n.status !== "waiting").sort((a, b) =>
-        Number(a.role === "exit") - Number(b.role === "exit"),
-      ),
-    [nodes],
+
+  const tabNodes = useMemo(() => {
+    const savedOrder = loadEdgeNodeOrder();
+    const active = nodes.filter((n) => n.status !== "waiting");
+    const edges = sortNodesByOrder(
+      active.filter((n) => (n.role || "edge") !== "exit"),
+      savedOrder,
+    );
+    const exits = active.filter((n) => n.role === "exit");
+    return [...edges, ...exits];
+  }, [nodes]);
+
+  const edgeOnlyIds = useMemo(
+    () => tabNodes.filter((n) => (n.role || "edge") !== "exit").map((n) => n.id),
+    [tabNodes],
   );
+
+  useEffect(() => {
+    if (
+      activeScope !== "all" &&
+      !tabNodes.some((node) => node.id === activeScope)
+    ) {
+      setActiveScope("all");
+    }
+  }, [activeScope, tabNodes]);
+
+  const selectedNodeId = activeScope === "all" ? null : activeScope;
+  const selectedRoutingView = selectedNodeId
+    ? nodeRoutingMap.get(selectedNodeId) ?? null
+    : null;
+
+  const desiredRuleById = useMemo(() => {
+    const map = new Map<string, DesiredRuleView>();
+    if (!selectedRoutingView) return map;
+    for (const dr of selectedRoutingView.desiredRules || []) {
+      map.set(dr.id, dr);
+    }
+    return map;
+  }, [selectedRoutingView]);
+
   const dirtyCount = nodeRouting.filter((n) => n.syncState === "dirty").length;
-  const sortedRules = useMemo(
-    () => [...rules].sort((a, b) => a.priority - b.priority),
-    [rules],
+
+  const visibleRules = useMemo(
+    () => filterRulesForScope(rules, activeScope),
+    [rules, activeScope],
+  );
+  const visibleRuleIds = useMemo(
+    () => visibleRules.map((r) => r.id),
+    [visibleRules],
+  );
+
+  const { deployedOutbounds, undeployedOutbounds } = useMemo(() => {
+    if (!selectedNodeId) {
+      return {
+        deployedOutbounds: outbounds,
+        undeployedOutbounds: [] as Outbound[],
+      };
+    }
+    const deployed: Outbound[] = [];
+    const undeployed: Outbound[] = [];
+    for (const ob of outbounds) {
+      if (ob.source === "builtin" || ob.nodeIds.includes(selectedNodeId)) {
+        deployed.push(ob);
+      } else {
+        undeployed.push(ob);
+      }
+    }
+    return { deployedOutbounds: deployed, undeployedOutbounds: undeployed };
+  }, [outbounds, selectedNodeId]);
+
+  const customOutboundByTag = useMemo(
+    () => new Map(customOutbounds.map((o) => [o.tag, o])),
+    [customOutbounds],
+  );
+  const outboundNameByTag = useMemo(
+    () => new Map(outbounds.map((o) => [o.tag, o.name])),
+    [outbounds],
   );
 
   const draggingOutbound = draggingOutboundId
@@ -430,6 +569,24 @@ export function RoutingPage({
   const activeOutbound = activeOutboundId
     ? outbounds.find((o) => o.id === activeOutboundId) ?? null
     : null;
+
+  const editingRule = editingRuleId
+    ? rules.find((r) => r.id === editingRuleId) ?? null
+    : null;
+
+  const canSplitEditingRule = Boolean(
+    selectedNodeId &&
+      editingRule &&
+      isSharedRuleOnNode(editingRule, selectedNodeId),
+  );
+
+  const effectiveModalNodeIds = splitForNodeId ? [splitForNodeId] : ruleNodeIds;
+
+  const missingOutboundNodes = useMemo(() => {
+    const ob = customOutboundByTag.get(ruleOutboundTag);
+    if (!ob) return [];
+    return effectiveModalNodeIds.filter((nid) => !ob.nodeIds.includes(nid));
+  }, [customOutboundByTag, ruleOutboundTag, effectiveModalNodeIds]);
 
   const openOutboundModal = (
     ob: Outbound,
@@ -471,6 +628,19 @@ export function RoutingPage({
       await onUpdateOutboundNodes(activeOutbound, selectedNodeIds);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleQuickAttachOutboundToNode = async (
+    ob: Outbound,
+    nodeId: string,
+  ) => {
+    if (ob.nodeIds.includes(nodeId) || quickAttachingTag) return;
+    setQuickAttachingTag(ob.tag);
+    try {
+      await onUpdateOutboundNodes(ob, [...ob.nodeIds, nodeId]);
+    } finally {
+      setQuickAttachingTag(null);
     }
   };
 
@@ -522,12 +692,16 @@ export function RoutingPage({
   };
 
   const handleOpenAddOutbound = () => {
-    setObNodeIds(
-      edgeNodes
-        .filter((n) => n.status === "online" && n.role !== "exit")
-        .slice(0, 2)
-        .map((n) => n.id),
-    );
+    if (selectedNodeId) {
+      setObNodeIds([selectedNodeId]);
+    } else {
+      setObNodeIds(
+        tabNodes
+          .filter((n) => n.status === "online" && n.role !== "exit")
+          .slice(0, 2)
+          .map((n) => n.id),
+      );
+    }
     setAddOutboundOpen(true);
   };
 
@@ -550,19 +724,34 @@ export function RoutingPage({
     setRuleIps("");
     setRulePorts("");
     setRuleProtocols("");
+    setRuleNodeIds(selectedNodeId ? [selectedNodeId] : [...edgeOnlyIds]);
     setRuleMemberIds([]);
+    setSplitForNodeId(null);
+    setAutoAttachOutbound(true);
     setRuleModalOpen(true);
   };
 
-  const openEditRule = (rule: RoutingRule) => {
+  const openEditRule = (
+    rule: RoutingRule,
+    options?: { overrideOutboundTag?: string; preselectSplit?: boolean },
+  ) => {
     setEditingRuleId(rule.id);
     setRuleName(rule.name);
-    setRuleOutboundTag(rule.outboundTag);
+    setRuleOutboundTag(options?.overrideOutboundTag ?? rule.outboundTag);
     setRuleDomains(rule.domains.join(", "));
     setRuleIps(rule.ips.join(", "));
     setRulePorts(rule.ports);
     setRuleProtocols(rule.protocols.join(", "));
+    setRuleNodeIds([...rule.nodeIds]);
     setRuleMemberIds([...rule.memberIds]);
+    setSplitForNodeId(
+      options?.preselectSplit &&
+        selectedNodeId &&
+        isSharedRuleOnNode(rule, selectedNodeId)
+        ? selectedNodeId
+        : null,
+    );
+    setAutoAttachOutbound(true);
     setRuleModalOpen(true);
   };
 
@@ -583,6 +772,11 @@ export function RoutingPage({
       onToast("至少填一项条件（域名、IP、端口或协议）", "warning");
       return;
     }
+    const targetNodeIds = splitForNodeId ? [splitForNodeId] : ruleNodeIds;
+    if (targetNodeIds.length === 0) {
+      onToast("请至少选择一台生效服务器", "warning");
+      return;
+    }
     const payload: RuleDraft = {
       name: ruleName.trim(),
       outboundTag: ruleOutboundTag,
@@ -590,58 +784,483 @@ export function RoutingPage({
       ips,
       ports: rulePorts.trim(),
       protocols,
+      nodeIds: targetNodeIds,
       memberIds: ruleMemberIds,
+      autoAttachOutbound:
+        missingOutboundNodes.length > 0 && autoAttachOutbound,
     };
     setSaving(true);
     try {
-      const editingRule = editingRuleId
-        ? rules.find((r) => r.id === editingRuleId) ?? null
-        : null;
-      const ok = editingRule
-        ? await onUpdateRule(editingRule, payload)
-        : await onAddRule(payload);
-      if (ok) setRuleModalOpen(false);
+      let ok = false;
+      if (editingRuleId && !editingRule) {
+        onToast("原规则已不存在，请关闭后重试", "warning");
+        return;
+      }
+      if (
+        editingRule &&
+        splitForNodeId &&
+        isSharedRuleOnNode(editingRule, splitForNodeId)
+      ) {
+        ok = await onSplitRuleForNode(editingRule, splitForNodeId, payload);
+      } else if (editingRule) {
+        ok = await onUpdateRule(editingRule, payload);
+      } else {
+        ok = await onAddRule(payload);
+      }
+      if (ok) {
+        setRuleModalOpen(false);
+        setSplitForNodeId(null);
+      }
     } finally {
       setSaving(false);
     }
   };
 
-  const outboundNameByTag = useMemo(
-    () => new Map(outbounds.map((o) => [o.tag, o.name])),
-    [outbounds],
-  );
+  const handleDropOutboundOnRule = (rule: RoutingRule, ob: Outbound) => {
+    const needAutoAttach = Boolean(
+      selectedNodeId &&
+        ob.source !== "builtin" &&
+        !ob.nodeIds.includes(selectedNodeId),
+    );
+    if (selectedNodeId && isSharedRuleOnNode(rule, selectedNodeId)) {
+      if (rule.outboundTag === ob.tag) {
+        if (needAutoAttach) {
+          void handleQuickAttachOutboundToNode(ob, selectedNodeId);
+          return;
+        }
+        onToast(`「${rule.name}」当前已是 ${ob.tag}`, "info");
+        return;
+      }
+      openEditRule(rule, {
+        overrideOutboundTag: ob.tag,
+        preselectSplit: true,
+      });
+      return;
+    }
+    void onAssignRuleOutbound(rule, ob.tag, {
+      autoAttachOutbound: needAutoAttach,
+    });
+  };
+
+  const handleSyncSingleNode = async (nodeId: string) => {
+    if (syncingNodeId) return;
+    setSyncingNodeId(nodeId);
+    try {
+      await onSyncNodeRouting(nodeId);
+    } finally {
+      setSyncingNodeId(null);
+    }
+  };
+
+  const renderOutboundCard = (
+    ob: Outbound,
+    idx: number,
+    undeployed = false,
+  ) => {
+    const source = ob.source || "external";
+    const isDragging = draggingOutboundId === ob.id;
+    const isDragOver =
+      dragOverOutboundId === ob.id && draggingOutboundId !== ob.id;
+    const allowReorder = !selectedNodeId && source !== "builtin";
+    const scopedRuleCount = visibleRules.filter(
+      (r) => r.outboundTag === ob.tag,
+    ).length;
+    const obProbes = probeMap.get(ob.tag) || {};
+    const nodeProbe = selectedNodeId ? obProbes[selectedNodeId] : undefined;
+
+    return (
+      <div
+        key={ob.id}
+        draggable
+        onDragStart={(e) => {
+          setDraggingOutboundId(ob.id);
+          e.dataTransfer.effectAllowed = "copyMove";
+          e.dataTransfer.setData("text/plain", ob.id);
+        }}
+        onDragEnd={endDrag}
+        onDragOver={(e) => {
+          if (
+            !allowReorder ||
+            !draggingOutboundId ||
+            draggingOutboundId === ob.id ||
+            draggingOutbound?.source === "builtin"
+          ) {
+            return;
+          }
+          e.preventDefault();
+          setDragOverOutboundId(ob.id);
+        }}
+        onDragLeave={(e) => {
+          if (
+            isPointerStillInside(
+              e.currentTarget,
+              e.relatedTarget,
+              e.clientX,
+              e.clientY,
+            )
+          ) {
+            return;
+          }
+          setDragOverOutboundId((prev) => (prev === ob.id ? null : prev));
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (
+            allowReorder &&
+            draggingOutboundId &&
+            draggingOutboundId !== ob.id &&
+            draggingOutbound?.source !== "builtin"
+          ) {
+            const ids = customOutbounds.map((o) => o.id);
+            const from = ids.indexOf(draggingOutboundId);
+            const to = ids.indexOf(ob.id);
+            if (from >= 0 && to >= 0 && from !== to) {
+              const next = [...ids];
+              const [moved] = next.splice(from, 1);
+              next.splice(to, 0, moved);
+              void onReorderOutbounds(next);
+            }
+          }
+          endDrag();
+        }}
+        onClick={() => openOutboundModal(ob, "deploy")}
+        style={{ "--stagger": idx } as CSSProperties}
+        className={`outbound-unit hw-stagger-row${source === "builtin" ? " is-builtin" : ""}${undeployed ? " is-undeployed" : ""}${isDragging ? " is-dragging" : ""}${isDragOver ? " is-drag-over" : ""}`}
+      >
+        <div className="outbound-unit-head">
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 7,
+              minWidth: 0,
+            }}
+          >
+            <span className="drag-grip" aria-hidden="true">
+              <GripVertical size={14} />
+            </span>
+            <span
+              className={`spec-tag mono${
+                ob.tag === "block"
+                  ? " spec-tag-fault"
+                  : source === "builtin"
+                    ? ""
+                    : " spec-tag-signal"
+              }`}
+            >
+              {ob.tag}
+            </span>
+            <strong
+              style={{
+                fontSize: 13.5,
+                fontWeight: 600,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {ob.name}
+            </strong>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 5,
+              flexShrink: 0,
+            }}
+          >
+            {source === "builtin" && <span className="spec-tag">内置</span>}
+            {source === "managed" && (
+              <>
+                <span className="spec-tag spec-tag-signal">落地</span>
+                <span className="spec-tag mono">
+                  {ob.protocol.toUpperCase()}
+                </span>
+              </>
+            )}
+            {source === "external" && (
+              <>
+                <span className="spec-tag mono">
+                  {ob.protocol.toUpperCase()}
+                </span>
+                <button
+                  type="button"
+                  className="key key-icon"
+                  style={{ width: 25, height: 25 }}
+                  title="修改"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openOutboundModal(ob, "edit");
+                  }}
+                >
+                  <Pencil size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="key key-icon key-danger"
+                  style={{ width: 25, height: 25 }}
+                  title="删除"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const refs = rules.filter((r) => r.outboundTag === ob.tag);
+                    if (
+                      refs.length &&
+                      !confirm(
+                        `删除出口「${ob.name}」？关联的 ${refs.length} 条规则将改为 BLOCK，重新发布分流后生效。`,
+                      )
+                    ) {
+                      return;
+                    }
+                    void onDeleteOutbound(ob.id);
+                  }}
+                >
+                  <Trash2 size={12} />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {source !== "builtin" && (
+          <div
+            className="mono"
+            style={{
+              fontSize: 12,
+              color: "var(--ink-2)",
+              paddingLeft: 21,
+              wordBreak: "break-all",
+            }}
+          >
+            {formatHostPort(ob.address, ob.port)}
+          </div>
+        )}
+
+        <div className="outbound-unit-foot" style={{ paddingLeft: 21 }}>
+          {source === "builtin" ? (
+            <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
+              {selectedNodeId ? "本机已关联" : "已关联"} {scopedRuleCount} 条规则
+            </span>
+          ) : selectedNodeId ? (
+            undeployed ? (
+              <div className="outbound-scoped-foot">
+                <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                  {ob.nodeIds.length > 0
+                    ? `已部署到其他 ${ob.nodeIds.length} 台`
+                    : "尚未部署到任何服务器"}
+                </span>
+                <button
+                  type="button"
+                  className="key key-sm"
+                  style={{ height: 24, padding: "0 8px", fontSize: 12 }}
+                  disabled={quickAttachingTag === ob.tag}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleQuickAttachOutboundToNode(ob, selectedNodeId);
+                  }}
+                >
+                  <Plus size={11} />{" "}
+                  {quickAttachingTag === ob.tag ? "部署中…" : "部署到本机"}
+                </button>
+              </div>
+            ) : (
+              <div className="outbound-scoped-foot">
+                <span className="outbound-node-pill mono num">
+                  <span
+                    className={`led led-${!nodeProbe ? "off" : nodeProbe.reachable ? "on" : "fault"}`}
+                    style={{ width: 6, height: 6 }}
+                  />
+                  {!nodeProbe
+                    ? "未测速"
+                    : nodeProbe.reachable
+                      ? nodeProbe.latencyMs > 0
+                        ? `${nodeProbe.latencyMs} ms`
+                        : "可达"
+                      : "不可达"}
+                </span>
+                <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                  本机 {scopedRuleCount} 条规则
+                </span>
+              </div>
+            )
+          ) : ob.nodeIds.length > 0 ? (
+            <div
+              style={{
+                display: "flex",
+                gap: 5,
+                flexWrap: "wrap",
+                alignItems: "center",
+              }}
+            >
+              {ob.nodeIds.map((nid) => {
+                const p = obProbes[nid];
+                return (
+                  <span key={nid} className="outbound-node-pill mono num">
+                    <span
+                      className={`led led-${!p ? "off" : p.reachable ? "on" : "fault"}`}
+                      style={{ width: 6, height: 6 }}
+                    />
+                    {nid}
+                    {p?.reachable && p.latencyMs > 0 ? ` ${p.latencyMs}ms` : ""}
+                  </span>
+                );
+              })}
+            </div>
+          ) : (
+            <span style={{ fontSize: 12, color: "var(--signal)" }}>
+              未部署 · 点击选择线路机
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="hw-scroll">
       <div className="hw-container">
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: 10,
-          }}
-        >
+        <div className="routing-header-bar">
           <div className="hw-plate-title">
             <GitBranch size={16} /> 出口与分流
           </div>
 
-          <button
-            className="key key-sm key-signal"
-            disabled={dirtyCount === 0}
-            onClick={() => void onSyncAllDirty()}
-          >
-            <RefreshCw size={14} /> 同步到节点 ({dirtyCount})
-          </button>
+          <div className="routing-header-actions">
+            {selectedNodeId && selectedRoutingView && (
+              <>
+                <span
+                  className={`spec-tag${
+                    selectedRoutingView.syncState === "failed"
+                      ? " spec-tag-fault"
+                      : selectedRoutingView.syncState === "dirty" ||
+                          selectedRoutingView.syncState === "pending"
+                        ? " spec-tag-signal"
+                        : ""
+                  }`}
+                >
+                  {SYNC_STATE_LABELS[selectedRoutingView.syncState] ||
+                    selectedRoutingView.syncState}
+                  {selectedRoutingView.releaseVersion > 0
+                    ? ` · v${selectedRoutingView.releaseVersion}`
+                    : ""}
+                </span>
+
+                <button
+                  className={`key key-sm${
+                    selectedRoutingView.syncState === "dirty" ||
+                    selectedRoutingView.syncState === "failed"
+                      ? " key-signal"
+                      : ""
+                  }`}
+                  disabled={
+                    !selectedRoutingView.routingCapable ||
+                    selectedRoutingView.syncState === "pending" ||
+                    syncingNodeId === selectedNodeId
+                  }
+                  title={
+                    !selectedRoutingView.routingCapable
+                      ? "该服务器 Agent 暂不支持路由同步"
+                      : selectedRoutingView.syncState === "pending"
+                        ? "当前同步任务执行中"
+                        : `立即将分流配置同步到 ${selectedNodeId}`
+                  }
+                  onClick={() => void handleSyncSingleNode(selectedNodeId)}
+                >
+                  <RefreshCw size={14} />{" "}
+                  {syncingNodeId === selectedNodeId
+                    ? "同步中…"
+                    : `同步 ${selectedNodeId}`}
+                </button>
+              </>
+            )}
+
+            <button
+              className={`key key-sm${!selectedNodeId ? " key-signal" : ""}`}
+              disabled={dirtyCount === 0}
+              onClick={() => void onSyncAllDirty()}
+            >
+              <RefreshCw size={14} />{" "}
+              {selectedNodeId ? `同步全部 (${dirtyCount})` : `同步到节点 (${dirtyCount})`}
+            </button>
+          </div>
         </div>
+
+        {/* Server scope switcher tabs */}
+        {tabNodes.length > 0 && (
+          <div className="routing-scope-strip">
+            <NavStrip activeKey={activeScope} className="routing-node-tabs">
+              <button
+                type="button"
+                className={`hw-nav-key${activeScope === "all" ? " active" : ""}`}
+                onClick={() => setActiveScope("all")}
+              >
+                {activeScope === "all" && <span className="nav-dot" />}
+                <span>全部</span>
+                <span className="routing-tab-count mono">{rules.length}</span>
+              </button>
+
+              {tabNodes.map((node) => {
+                const isActive = activeScope === node.id;
+                const view = nodeRoutingMap.get(node.id);
+                const state = view?.syncState;
+                const nodeRuleCount = rules.filter((r) =>
+                  r.nodeIds.includes(node.id),
+                ).length;
+
+                return (
+                  <button
+                    type="button"
+                    key={node.id}
+                    className={`hw-nav-key${isActive ? " active" : ""}`}
+                    onClick={() => setActiveScope(node.id)}
+                    title={
+                      view
+                        ? `${node.id} · ${SYNC_STATE_LABELS[view.syncState] || view.syncState}`
+                        : node.id
+                    }
+                  >
+                    <span
+                      className={`led led-${node.status === "online" ? "on" : "fault"}`}
+                      style={{ width: 6, height: 6 }}
+                    />
+                    <span className="mono">{node.id}</span>
+                    {node.role === "exit" && (
+                      <span className="routing-tab-role">落地</span>
+                    )}
+                    <span className="routing-tab-count mono">
+                      {nodeRuleCount}
+                    </span>
+                    {(state === "dirty" || state === "failed") && (
+                      <span
+                        className={`routing-tab-state${state === "failed" ? " is-fault" : " is-dirty"}`}
+                        aria-label={
+                          state === "failed" ? "发布失败" : "有待同步变更"
+                        }
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </NavStrip>
+          </div>
+        )}
+
+        {selectedNodeId && selectedRoutingView?.lastError && (
+          <div className="hw-alert-box" style={{ marginTop: -2 }}>
+            <strong>{selectedNodeId} 发布失败：</strong>
+            {selectedRoutingView.lastError}
+          </div>
+        )}
 
         <div className="routing-split">
           {/* LEFT: Outbounds */}
           <section className="hw-plate routing-column">
             <div className="hw-plate-head">
               <div className="hw-plate-title">
-                <Globe size={15} /> 出口 ({outbounds.length})
+                <Globe size={15} />{" "}
+                {selectedNodeId
+                  ? `本机可用出口 (${deployedOutbounds.length})`
+                  : `出口 (${outbounds.length})`}
               </div>
               <button
                 className="key key-sm key-dark"
@@ -651,228 +1270,36 @@ export function RoutingPage({
               </button>
             </div>
 
-            <div className={`outbound-list${draggingOutbound && draggingOutbound.source !== "builtin" ? " is-reordering" : ""}`}>
-              {outbounds.map((ob, idx) => {
-                const source = ob.source || "external";
-                const isDragging = draggingOutboundId === ob.id;
-                const isDragOver =
-                  dragOverOutboundId === ob.id && draggingOutboundId !== ob.id;
-                const usedRuleCount = rules.filter(
-                  (r) => r.outboundTag === ob.tag,
-                ).length;
-                const obProbes = probeMap.get(ob.tag) || {};
+            <div
+              className={`outbound-list${
+                !selectedNodeId &&
+                draggingOutbound &&
+                draggingOutbound.source !== "builtin"
+                  ? " is-reordering"
+                  : ""
+              }`}
+            >
+              {deployedOutbounds.map((ob, idx) =>
+                renderOutboundCard(ob, idx, false),
+              )}
 
-                return (
-                  <div
-                    key={ob.id}
-                    draggable
-                    onDragStart={(e) => {
-                      setDraggingOutboundId(ob.id);
-                      e.dataTransfer.effectAllowed = "copyMove";
-                      e.dataTransfer.setData("text/plain", ob.id);
-                    }}
-                    onDragEnd={endDrag}
-                    onDragOver={(e) => {
-                      if (
-                        !draggingOutboundId ||
-                        draggingOutboundId === ob.id ||
-                        source === "builtin" ||
-                        draggingOutbound?.source === "builtin"
-                      )
-                        return;
-                      e.preventDefault();
-                      setDragOverOutboundId(ob.id);
-                    }}
-                    onDragLeave={(e) => {
-                      if (
-                        isPointerStillInside(
-                          e.currentTarget,
-                          e.relatedTarget,
-                          e.clientX,
-                          e.clientY,
-                        )
-                      ) {
-                        return;
-                      }
-                      setDragOverOutboundId((prev) =>
-                        prev === ob.id ? null : prev,
-                      );
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (
-                        draggingOutboundId &&
-                        draggingOutboundId !== ob.id &&
-                        source !== "builtin" &&
-                        draggingOutbound?.source !== "builtin"
-                      ) {
-                        const ids = customOutbounds.map((o) => o.id);
-                        const from = ids.indexOf(draggingOutboundId);
-                        const to = ids.indexOf(ob.id);
-                        if (from >= 0 && to >= 0 && from !== to) {
-                          const next = [...ids];
-                          const [moved] = next.splice(from, 1);
-                          next.splice(to, 0, moved);
-                          void onReorderOutbounds(next);
-                        }
-                      }
-                      endDrag();
-                    }}
-                    onClick={() => openOutboundModal(ob, "deploy")}
-                    style={{ "--stagger": idx } as CSSProperties}
-                    className={`outbound-unit hw-stagger-row${source === "builtin" ? " is-builtin" : ""}${isDragging ? " is-dragging" : ""}${isDragOver ? " is-drag-over" : ""}`}
-                  >
-                    <div className="outbound-unit-head">
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 7,
-                          minWidth: 0,
-                        }}
-                      >
-                        <span className="drag-grip" aria-hidden="true">
-                          <GripVertical size={14} />
-                        </span>
-                        <span
-                          className={`spec-tag mono${
-                            ob.tag === "block"
-                              ? " spec-tag-fault"
-                              : source === "builtin"
-                                ? ""
-                                : " spec-tag-signal"
-                          }`}
-                        >
-                          {ob.tag}
-                        </span>
-                        <strong
-                          style={{
-                            fontSize: 13.5,
-                            fontWeight: 600,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {ob.name}
-                        </strong>
-                      </div>
-
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 5,
-                          flexShrink: 0,
-                        }}
-                      >
-                        {source === "builtin" && (
-                          <span className="spec-tag">内置</span>
-                        )}
-                        {source === "managed" && (
-                          <>
-                            <span className="spec-tag spec-tag-signal">落地</span>
-                            <span className="spec-tag mono">
-                              {ob.protocol.toUpperCase()}
-                            </span>
-                          </>
-                        )}
-                        {source === "external" && (
-                          <>
-                            <span className="spec-tag mono">
-                              {ob.protocol.toUpperCase()}
-                            </span>
-                            <button
-                              type="button"
-                              className="key key-icon"
-                              style={{ width: 25, height: 25 }}
-                              title="修改"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openOutboundModal(ob, "edit");
-                              }}
-                            >
-                              <Pencil size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="key key-icon key-danger"
-                              style={{ width: 25, height: 25 }}
-                              title="删除"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const refs = rules.filter(
-                                  (r) => r.outboundTag === ob.tag,
-                                );
-                                if (refs.length && !confirm(`删除出口「${ob.name}」？关联的 ${refs.length} 条规则将改为 BLOCK，重新发布分流后生效。`)) return;
-                                void onDeleteOutbound(ob.id);
-                              }}
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {source !== "builtin" && (
-                      <div
-                        className="mono"
-                        style={{
-                          fontSize: 12,
-                          color: "var(--ink-2)",
-                          paddingLeft: 21,
-                        }}
-                      >
-                        {ob.address}:{ob.port}
-                      </div>
-                    )}
-
-                    <div
-                      className="outbound-unit-foot"
-                      style={{ paddingLeft: 21 }}
-                    >
-                      {source === "builtin" ? (
-                        <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
-                          已关联 {usedRuleCount} 条规则
-                        </span>
-                      ) : ob.nodeIds.length > 0 ? (
-                        <div
-                          style={{
-                            display: "flex",
-                            gap: 5,
-                            flexWrap: "wrap",
-                            alignItems: "center",
-                          }}
-                        >
-                          {ob.nodeIds.map((nid) => {
-                            const p = obProbes[nid];
-                            return (
-                              <span
-                                key={nid}
-                                className="outbound-node-pill mono num"
-                              >
-                                <span
-                                  className={`led led-${!p ? "off" : p.reachable ? "on" : "fault"}`}
-                                  style={{ width: 6, height: 6 }}
-                                />
-                                {nid}
-                                {p?.reachable && p.latencyMs > 0
-                                  ? ` ${p.latencyMs}ms`
-                                  : ""}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <span style={{ fontSize: 12, color: "var(--signal)" }}>
-                          未部署 · 点击选择线路机
-                        </span>
-                      )}
-                    </div>
+              {selectedNodeId && undeployedOutbounds.length > 0 && (
+                <>
+                  <div className="outbound-group-divider">
+                    <span>
+                      未部署到 <span className="mono">{selectedNodeId}</span> (
+                      {undeployedOutbounds.length})
+                    </span>
                   </div>
-                );
-              })}
+                  {undeployedOutbounds.map((ob, idx) =>
+                    renderOutboundCard(
+                      ob,
+                      deployedOutbounds.length + idx,
+                      true,
+                    ),
+                  )}
+                </>
+              )}
             </div>
           </section>
 
@@ -880,7 +1307,15 @@ export function RoutingPage({
           <section className="hw-plate routing-column">
             <div className="hw-plate-head">
               <div className="hw-plate-title">
-                <GitBranch size={15} /> 分流规则 ({sortedRules.length})
+                <GitBranch size={15} />{" "}
+                {selectedNodeId ? (
+                  <>
+                    <span className="mono">{selectedNodeId}</span> 分流规则 (
+                    {visibleRules.length})
+                  </>
+                ) : (
+                  `分流规则 (${visibleRules.length})`
+                )}
               </div>
               <button className="key key-sm key-dark" onClick={openAddRule}>
                 <Plus size={13} /> 添加规则
@@ -892,127 +1327,234 @@ export function RoutingPage({
                 拖到下方规则上松手，绑定为{" "}
                 <span className="mono">{draggingOutbound.tag}</span>（
                 {draggingOutbound.name}）
+                {selectedNodeId
+                  ? " · 拖到多机共享规则时会自动弹出拆分确认"
+                  : ""}
               </div>
             )}
 
             <div className="rule-drop-list">
-              {sortedRules.map((rule, idx) => {
-                const isDropTarget =
-                  dragOverRuleId === rule.id && Boolean(draggingOutbound);
-                const obName = outboundNameByTag.get(rule.outboundTag);
-                const slotTone =
-                  rule.outboundTag === "block"
-                    ? "slot-fault"
-                    : rule.outboundTag === "direct"
-                      ? "slot-neutral"
-                      : "slot-signal";
+              {visibleRules.length === 0 ? (
+                <div className="routing-empty-state">
+                  <div style={{ fontWeight: 600, color: "var(--ink)" }}>
+                    {selectedNodeId
+                      ? `${selectedNodeId} 暂未绑定任何分流规则`
+                      : "暂未配置分流规则"}
+                  </div>
+                  <div style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
+                    {selectedNodeId
+                      ? "当前服务器所有流量将直接走默认直连 (direct)。可点击上方「添加规则」为本机单独配置，或切到「全部」复用现有共享规则。"
+                      : "点击上方「添加规则」开始配置域名、IP、端口或协议分流。"}
+                  </div>
+                </div>
+              ) : (
+                visibleRules.map((rule, idx) => {
+                  const isDropTarget =
+                    dragOverRuleId === rule.id && Boolean(draggingOutbound);
+                  const obName = outboundNameByTag.get(rule.outboundTag);
+                  const slotTone =
+                    rule.outboundTag === "block"
+                      ? "slot-fault"
+                      : rule.outboundTag === "direct"
+                        ? "slot-neutral"
+                        : "slot-signal";
 
-                return (
-                  <div
-                    key={rule.id}
-                    onDragEnter={(e) => {
-                      if (!draggingOutbound) return;
-                      e.preventDefault();
-                      setDragOverRuleId(rule.id);
-                    }}
-                    onDragOver={(e) => {
-                      if (!draggingOutbound) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = "copy";
-                      setDragOverRuleId(rule.id);
-                    }}
-                    onDragLeave={(e) => {
-                      if (
-                        isPointerStillInside(
-                          e.currentTarget,
-                          e.relatedTarget,
-                          e.clientX,
-                          e.clientY,
-                        )
-                      ) {
-                        return;
-                      }
-                      setDragOverRuleId((prev) =>
-                        prev === rule.id ? null : prev,
-                      );
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (draggingOutbound) {
-                        void onAssignRuleOutbound(rule, draggingOutbound.tag);
-                      }
-                      endDrag();
-                    }}
-                    className={`rule-drop-row hw-stagger-row${draggingOutbound ? " drop-ready" : ""}${isDropTarget ? " drop-active" : ""}`}
-                    style={{ "--stagger": idx, opacity: rule.enabled ? 1 : 0.52 } as CSSProperties}
-                  >
+                  const isShared = selectedNodeId
+                    ? isSharedRuleOnNode(rule, selectedNodeId)
+                    : false;
+                  const scopeSummary = summarizeRuleNodes(
+                    rule.nodeIds,
+                    edgeOnlyIds,
+                  );
+                  const desired = selectedNodeId
+                    ? desiredRuleById.get(rule.id)
+                    : undefined;
+                  const skippedReason =
+                    selectedNodeId &&
+                    rule.enabled &&
+                    desired &&
+                    !desired.activeOnNode
+                      ? desired.skipReason
+                      : "";
+                  const missingOutboundForNode =
+                    skippedReason === "本机未分配该出口"
+                      ? customOutboundByTag.get(rule.outboundTag) ?? null
+                      : null;
+
+                  return (
                     <div
-                      style={{
-                        display: "flex",
-                        alignItems: "flex-start",
-                        gap: 10,
-                        flex: "1 1 220px",
-                        minWidth: 0,
-                        cursor: "pointer",
+                      key={rule.id}
+                      onDragEnter={(e) => {
+                        if (!draggingOutbound) return;
+                        e.preventDefault();
+                        setDragOverRuleId(rule.id);
                       }}
-                      onClick={() => openEditRule(rule)}
-                      title="点击修改规则"
+                      onDragOver={(e) => {
+                        if (!draggingOutbound) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "copy";
+                        setDragOverRuleId(rule.id);
+                      }}
+                      onDragLeave={(e) => {
+                        if (
+                          isPointerStillInside(
+                            e.currentTarget,
+                            e.relatedTarget,
+                            e.clientX,
+                            e.clientY,
+                          )
+                        ) {
+                          return;
+                        }
+                        setDragOverRuleId((prev) =>
+                          prev === rule.id ? null : prev,
+                        );
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (draggingOutbound) {
+                          handleDropOutboundOnRule(rule, draggingOutbound);
+                        }
+                        endDrag();
+                      }}
+                      className={`rule-drop-row hw-stagger-row${draggingOutbound ? " drop-ready" : ""}${isDropTarget ? " drop-active" : ""}`}
+                      style={
+                        {
+                          "--stagger": idx,
+                          opacity: rule.enabled ? 1 : 0.52,
+                        } as CSSProperties
+                      }
                     >
-                      <span
-                        className="mono"
-                        style={{
-                          fontSize: 13,
-                          fontWeight: 700,
-                          color: "var(--ink-2)",
-                          width: 22,
-                          flexShrink: 0,
-                          paddingTop: 2,
-                        }}
-                      >
-                        #{rule.priority}
-                      </span>
-
                       <div
                         style={{
                           display: "flex",
-                          flexDirection: "column",
-                          gap: 5,
-                          flex: 1,
+                          alignItems: "flex-start",
+                          gap: 10,
+                          flex: "1 1 220px",
                           minWidth: 0,
+                          cursor: "pointer",
                         }}
-                      >
-                        <strong style={{ fontSize: 13.5, fontWeight: 600 }}>
-                          {rule.name}
-                        </strong>
-                        <RuleConditionStrip rule={rule} memberMap={memberMap} />
-                      </div>
-                    </div>
-
-                    <div className="rule-right-controls">
-                      <div
-                        className={`rule-outbound-slot ${isDropTarget ? "slot-hover" : slotTone}`}
                         onClick={() => openEditRule(rule)}
-                        style={{ cursor: "pointer" }}
-                        title="拖入左侧出口覆盖，或点击修改"
+                        title="点击修改规则"
                       >
-                        {isDropTarget && draggingOutbound ? (
-                          <span
-                            className="mono"
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: 5,
-                            }}
-                          >
-                            {draggingOutbound.tag === "block" ? (
-                              <Ban size={12} />
+                        <span
+                          className="mono"
+                          style={{
+                            fontSize: 13,
+                            fontWeight: 700,
+                            color: "var(--ink-2)",
+                            width: 24,
+                            flexShrink: 0,
+                            paddingTop: 2,
+                          }}
+                          title={
+                            selectedNodeId
+                              ? `本机顺序 #${idx + 1}（全局优先级 #${rule.priority}）`
+                              : `优先级 #${rule.priority}`
+                          }
+                        >
+                          #{selectedNodeId ? idx + 1 : rule.priority}
+                        </span>
+
+                        <div
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 5,
+                            flex: 1,
+                            minWidth: 0,
+                          }}
+                        >
+                          <div className="rule-title-line">
+                            <strong
+                              style={{ fontSize: 13.5, fontWeight: 600 }}
+                            >
+                              {rule.name}
+                            </strong>
+
+                            {selectedNodeId ? (
+                              isShared ? (
+                                <span
+                                  className="spec-tag rule-scope-tag"
+                                  title={`与 ${rule.nodeIds.join("、")} 共享；点编辑可拆分本机独立副本`}
+                                >
+                                  共享 · {rule.nodeIds.length} 台
+                                </span>
+                              ) : (
+                                <span className="spec-tag spec-tag-signal rule-scope-tag">
+                                  仅本机
+                                </span>
+                              )
                             ) : (
-                              "→"
-                            )}{" "}
-                            {draggingOutbound.tag}
-                          </span>
-                        ) : (
-                          <>
+                              <span
+                                className={`spec-tag rule-scope-tag${
+                                  scopeSummary.kind === "empty"
+                                    ? " spec-tag-fault"
+                                    : scopeSummary.kind === "single"
+                                      ? " spec-tag-signal mono"
+                                      : ""
+                                }`}
+                                title={
+                                  rule.nodeIds.length > 0
+                                    ? `生效服务器：${rule.nodeIds.join("、")}`
+                                    : "当前未绑定任何服务器"
+                                }
+                              >
+                                {scopeSummary.label}
+                              </span>
+                            )}
+
+                            {skippedReason && (
+                              <span
+                                className="spec-tag spec-tag-fault rule-skip-tag"
+                                title={`本机编译已跳过：${skippedReason}`}
+                              >
+                                <AlertTriangle size={11} /> 已跳过 ·{" "}
+                                {skippedReason}
+                              </span>
+                            )}
+
+                            {missingOutboundForNode && selectedNodeId && (
+                              <button
+                                type="button"
+                                className="key key-sm"
+                                style={{
+                                  height: 21,
+                                  padding: "0 7px",
+                                  fontSize: 11.5,
+                                }}
+                                disabled={
+                                  quickAttachingTag ===
+                                  missingOutboundForNode.tag
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleQuickAttachOutboundToNode(
+                                    missingOutboundForNode,
+                                    selectedNodeId,
+                                  );
+                                }}
+                              >
+                                部署该出口
+                              </button>
+                            )}
+                          </div>
+
+                          <RuleConditionStrip
+                            rule={rule}
+                            memberMap={memberMap}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="rule-right-controls">
+                        <div
+                          className={`rule-outbound-slot ${isDropTarget ? "slot-hover" : slotTone}`}
+                          onClick={() => openEditRule(rule)}
+                          style={{ cursor: "pointer" }}
+                          title="拖入左侧出口覆盖，或点击修改"
+                        >
+                          {isDropTarget && draggingOutbound ? (
                             <span
                               className="mono"
                               style={{
@@ -1021,73 +1563,153 @@ export function RoutingPage({
                                 gap: 5,
                               }}
                             >
-                              {rule.outboundTag === "block" ? (
+                              {draggingOutbound.tag === "block" ? (
                                 <Ban size={12} />
                               ) : (
                                 "→"
                               )}{" "}
-                              {rule.outboundTag}
+                              {draggingOutbound.tag}
                             </span>
-                            {obName && (
-                              <span className="slot-sub">{obName}</span>
-                            )}
-                          </>
-                        )}
-                      </div>
+                          ) : (
+                            <>
+                              <span
+                                className="mono"
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 5,
+                                }}
+                              >
+                                {rule.outboundTag === "block" ? (
+                                  <Ban size={12} />
+                                ) : (
+                                  "→"
+                                )}{" "}
+                                {rule.outboundTag}
+                              </span>
+                              {obName && (
+                                <span className="slot-sub">{obName}</span>
+                              )}
+                            </>
+                          )}
+                        </div>
 
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 4,
-                        }}
-                      >
-                        <button
-                          className="key key-icon"
-                          style={{ width: 27, height: 27 }}
-                          onClick={() => openEditRule(rule)}
-                          title="编辑"
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 4,
+                          }}
                         >
-                          <Pencil size={12} />
-                        </button>
-                        <button
-                          className="key key-icon"
-                          style={{ width: 27, height: 27 }}
-                          disabled={idx === 0}
-                          onClick={() => void onMoveRule(rule.id, -1)}
-                          title="上移"
-                        >
-                          <ArrowUp size={13} />
-                        </button>
-                        <button
-                          className="key key-icon"
-                          style={{ width: 27, height: 27 }}
-                          disabled={idx === sortedRules.length - 1}
-                          onClick={() => void onMoveRule(rule.id, 1)}
-                          title="下移"
-                        >
-                          <ArrowDown size={13} />
-                        </button>
-                        <button
-                          className={`key key-sm${rule.enabled ? " key-dark" : ""}`}
-                          style={{ height: 27, padding: "0 8px" }}
-                          onClick={() => void onToggleRule(rule)}
-                        >
-                          {rule.enabled ? "启用" : "停用"}
-                        </button>
-                        <button
-                          className="key key-icon key-danger"
-                          style={{ width: 27, height: 27 }}
-                          onClick={() => void onDeleteRule(rule.id)}
-                          title="删除"
-                        >
-                          <Trash2 size={12} />
-                        </button>
+                          <button
+                            className="key key-icon"
+                            style={{ width: 27, height: 27 }}
+                            onClick={() => openEditRule(rule)}
+                            title={
+                              isShared
+                                ? "编辑或拆分为本机独立副本"
+                                : "编辑"
+                            }
+                            aria-label={
+                              isShared
+                                ? `编辑或拆分 ${rule.name}`
+                                : `编辑 ${rule.name}`
+                            }
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <button
+                            className="key key-icon"
+                            style={{ width: 27, height: 27 }}
+                            disabled={idx === 0}
+                            onClick={() =>
+                              void onMoveRule(rule.id, -1, visibleRuleIds)
+                            }
+                            title="上移"
+                            aria-label={`上移 ${rule.name}`}
+                          >
+                            <ArrowUp size={13} />
+                          </button>
+                          <button
+                            className="key key-icon"
+                            style={{ width: 27, height: 27 }}
+                            disabled={idx === visibleRules.length - 1}
+                            onClick={() =>
+                              void onMoveRule(rule.id, 1, visibleRuleIds)
+                            }
+                            title="下移"
+                            aria-label={`下移 ${rule.name}`}
+                          >
+                            <ArrowDown size={13} />
+                          </button>
+                          <button
+                            className={`key key-sm${rule.enabled ? " key-dark" : ""}`}
+                            style={{ height: 27, padding: "0 8px" }}
+                            title={
+                              isShared
+                                ? `多机共享规则（${rule.nodeIds.length} 台），切换会同步影响其他服务器`
+                                : rule.enabled
+                                  ? "停用规则"
+                                  : "启用规则"
+                            }
+                            onClick={() => {
+                              if (
+                                isShared &&
+                                !confirm(
+                                  `「${rule.name}」当前由 ${rule.nodeIds.length} 台服务器共享，确定全部${rule.enabled ? "停用" : "启用"}吗？\n\n${
+                                    rule.enabled
+                                      ? `如果只想取消 ${selectedNodeId} 上的这条规则，可点右侧「移出本机」按钮。`
+                                      : `如果只想在 ${selectedNodeId} 单独启用，可先点编辑拆分独立副本后再启用。`
+                                  }`,
+                                )
+                              ) {
+                                return;
+                              }
+                              void onToggleRule(rule);
+                            }}
+                          >
+                            {rule.enabled ? "启用" : "停用"}
+                          </button>
+
+                          {selectedNodeId && isShared ? (
+                            <button
+                              className="key key-icon"
+                              style={{ width: 27, height: 27 }}
+                              onClick={() =>
+                                void onDetachRuleFromNode(rule, selectedNodeId)
+                              }
+                              title={`仅从 ${selectedNodeId} 移出（不影响其他服务器）`}
+                              aria-label={`从 ${selectedNodeId} 移出 ${rule.name}`}
+                            >
+                              <Unlink size={12} />
+                            </button>
+                          ) : (
+                            <button
+                              className="key key-icon key-danger"
+                              style={{ width: 27, height: 27 }}
+                              onClick={() => {
+                                if (
+                                  rule.nodeIds.length > 1 &&
+                                  !confirm(
+                                    `「${rule.name}」当前由 ${rule.nodeIds.length} 台服务器共享，确定彻底删除整条规则吗？`,
+                                  )
+                                ) {
+                                  return;
+                                }
+                                void onDeleteRule(rule.id);
+                              }}
+                              title="删除规则"
+                              aria-label={`删除 ${rule.name}`}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
 
               <div className="fallback-bar">
                 <span className="spec-tag mono">默认</span>
@@ -1109,7 +1731,7 @@ export function RoutingPage({
         }
         subtitle={
           activeOutbound
-            ? `${activeOutbound.protocol.toUpperCase()} · ${activeOutbound.address}:${activeOutbound.port}`
+            ? `${activeOutbound.protocol.toUpperCase()} · ${formatHostPort(activeOutbound.address, activeOutbound.port)}`
             : ""
         }
         footer={
@@ -1168,7 +1790,10 @@ export function RoutingPage({
         {activeOutbound && (
           <>
             {activeOutbound.source !== "managed" && (
-              <NavStrip activeKey={outboundModalTab} style={{ width: "fit-content" }}>
+              <NavStrip
+                activeKey={outboundModalTab}
+                style={{ width: "fit-content" }}
+              >
                 <button
                   type="button"
                   className={`hw-nav-key${outboundModalTab === "deploy" ? " active" : ""}`}
@@ -1199,15 +1824,13 @@ export function RoutingPage({
                     }}
                   >
                     <label>
-                      部署到线路机 ({selectedNodeIds.length}/{edgeNodes.length})
+                      部署到线路机 ({selectedNodeIds.length}/{tabNodes.length})
                     </label>
                     <div style={{ display: "flex", gap: 6 }}>
                       <button
                         type="button"
                         className="key key-sm"
-                        onClick={() =>
-                          setSelectedNodeIds(edgeNodes.filter((n) => n.role !== "exit").map((n) => n.id))
-                        }
+                        onClick={() => setSelectedNodeIds([...edgeOnlyIds])}
                       >
                         全选线路机
                       </button>
@@ -1222,7 +1845,7 @@ export function RoutingPage({
                   </div>
 
                   <div className="deploy-node-grid">
-                    {edgeNodes.map((node) => {
+                    {tabNodes.map((node) => {
                       const checked = selectedNodeIds.includes(node.id);
                       return (
                         <button
@@ -1246,7 +1869,9 @@ export function RoutingPage({
                             </strong>
                           </div>
                           <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
-                            {node.role === "exit" ? "落地机" : node.region || "线路机"}
+                            {node.role === "exit"
+                              ? "落地机"
+                              : node.region || "线路机"}
                           </span>
                         </button>
                       );
@@ -1260,8 +1885,8 @@ export function RoutingPage({
                     style={{ padding: "9px 13px" }}
                   >
                     <div className="hw-plate-title" style={{ fontSize: 13 }}>
-                      <Server size={14} /> 已部署 ({activeOutbound.nodeIds.length}
-                      )
+                      <Server size={14} /> 已部署 (
+                      {activeOutbound.nodeIds.length})
                     </div>
                     <button
                       type="button"
@@ -1269,7 +1894,8 @@ export function RoutingPage({
                       disabled={probing || activeOutbound.nodeIds.length === 0}
                       onClick={() => void handleTriggerProbe()}
                     >
-                      <Activity size={13} /> {probing ? "测速中..." : "一键测速"}
+                      <Activity size={13} />{" "}
+                      {probing ? "测速中..." : "一键测速"}
                     </button>
                   </div>
 
@@ -1475,18 +2101,25 @@ export function RoutingPage({
             <>
               <strong>{imported.name}</strong>
               <div className="mono">
-                {imported.protocol} · {imported.address.includes(":") ? `[${imported.address}]` : imported.address}:{imported.port}
+                {imported.protocol} ·{" "}
+                {imported.address.includes(":")
+                  ? `[${imported.address}]`
+                  : imported.address}
+                :{imported.port}
               </div>
               <div>标签 · {imported.tag}</div>
             </>
-          ) : link ? "链接无效或参数暂不支持，请检查节点分享链接。" :
-            "支持 Shadowsocks、VLESS、Trojan、SOCKS5 和 HTTP。"}
+          ) : link ? (
+            "链接无效或参数暂不支持，请检查节点分享链接。"
+          ) : (
+            "支持 Shadowsocks、VLESS、Trojan、SOCKS5 和 HTTP。"
+          )}
         </div>
 
         <div className="field">
           <label>部署到线路机</label>
           <div className="deploy-node-grid">
-            {edgeNodes.map((node) => {
+            {tabNodes.map((node) => {
               const checked = obNodeIds.includes(node.id);
               return (
                 <button
@@ -1522,28 +2155,58 @@ export function RoutingPage({
       {/* Modal 3: Add / Edit Rule */}
       <Modal
         open={ruleModalOpen}
-        onClose={() => !saving && setRuleModalOpen(false)}
+        onClose={() => {
+          if (saving) return;
+          setRuleModalOpen(false);
+          setSplitForNodeId(null);
+        }}
         wide
-        title={editingRuleId ? "修改规则" : "添加规则"}
+        title={
+          editingRuleId
+            ? splitForNodeId
+              ? `拆分规则 · 仅对 ${splitForNodeId} 生效`
+              : "修改规则"
+            : selectedNodeId
+              ? `为 ${selectedNodeId} 添加规则`
+              : "添加规则"
+        }
         footer={
           <>
-            {editingRuleId && (
+            {editingRuleId && !splitForNodeId && (
               <button
                 className="key key-sm key-danger"
                 style={{ marginRight: "auto" }}
                 disabled={saving}
                 onClick={async () => {
+                  if (
+                    editingRule &&
+                    editingRule.nodeIds.length > 1 &&
+                    !confirm(
+                      `「${editingRule.name}」当前由 ${editingRule.nodeIds.length} 台服务器共享，确定彻底删除整条规则吗？`,
+                    )
+                  ) {
+                    return;
+                  }
                   const ok = await onDeleteRule(editingRuleId);
-                  if (ok) setRuleModalOpen(false);
+                  if (ok) {
+                    setRuleModalOpen(false);
+                    setSplitForNodeId(null);
+                  }
                 }}
               >
-                <Trash2 size={13} /> 删除
+                <Trash2 size={13} />{" "}
+                {editingRule && editingRule.nodeIds.length > 1
+                  ? "删除整条规则"
+                  : "删除"}
               </button>
             )}
             <button
               className="key key-sm"
               disabled={saving}
-              onClick={() => setRuleModalOpen(false)}
+              onClick={() => {
+                setRuleModalOpen(false);
+                setSplitForNodeId(null);
+              }}
             >
               取消
             </button>
@@ -1552,11 +2215,60 @@ export function RoutingPage({
               disabled={saving}
               onClick={() => void handleSubmitRule()}
             >
-              {editingRuleId ? "保存" : "添加"}
+              {splitForNodeId
+                ? "拆分并保存"
+                : editingRuleId
+                  ? "保存"
+                  : "添加"}
             </button>
           </>
         }
       >
+        {canSplitEditingRule && selectedNodeId && editingRule && (
+          <div
+            className={`routing-scope-banner${splitForNodeId ? " is-splitting" : ""}`}
+          >
+            <div className="routing-scope-banner-text">
+              {splitForNodeId ? (
+                <>
+                  <strong>已启用拆分副本模式</strong>
+                  <span>
+                    保存后会把 <code className="mono">{selectedNodeId}</code>{" "}
+                    从原共享规则移出，并在原优先级位置新建仅对本机生效的独立规则，其余{" "}
+                    {editingRule.nodeIds.length - 1} 台服务器不受影响。
+                  </span>
+                </>
+              ) : (
+                <>
+                  <strong>
+                    多机共享规则（{editingRule.nodeIds.length} 台）
+                  </strong>
+                  <span>
+                    当前共享给{" "}
+                    <code className="mono">
+                      {editingRule.nodeIds.join("、")}
+                    </code>
+                    ，直接保存会同步影响全部已勾选服务器。
+                  </span>
+                </>
+              )}
+            </div>
+            <button
+              type="button"
+              className={`key key-sm${splitForNodeId ? "" : " key-dark"}`}
+              style={{ flexShrink: 0 }}
+              onClick={() =>
+                setSplitForNodeId((prev) => (prev ? null : selectedNodeId))
+              }
+            >
+              <Copy size={12} />{" "}
+              {splitForNodeId
+                ? "改回编辑原共享规则"
+                : `仅对 ${selectedNodeId} 生效（拆分副本）`}
+            </button>
+          </div>
+        )}
+
         {!editingRuleId && (
           <div className="field">
             <label>预设</label>
@@ -1603,14 +2315,37 @@ export function RoutingPage({
               value={ruleOutboundTag}
               onChange={(e) => setRuleOutboundTag(e.target.value)}
             >
-              {outbounds.map((o) => (
-                <option key={o.id} value={o.tag}>
-                  {o.name} ({o.tag})
-                </option>
-              ))}
+              {outbounds.map((o) => {
+                const missingOnScopedNode = Boolean(
+                  selectedNodeId &&
+                    o.source !== "builtin" &&
+                    !o.nodeIds.includes(selectedNodeId),
+                );
+                return (
+                  <option key={o.id} value={o.tag}>
+                    {o.name} ({o.tag})
+                    {missingOnScopedNode ? " · 未部署到本机" : ""}
+                  </option>
+                );
+              })}
             </select>
           </div>
         </div>
+
+        {missingOutboundNodes.length > 0 && (
+          <label className="routing-auto-attach-box">
+            <input
+              type="checkbox"
+              checked={autoAttachOutbound}
+              onChange={(e) => setAutoAttachOutbound(e.target.checked)}
+            />
+            <span>
+              出口 <code className="mono">{ruleOutboundTag}</code> 尚未部署到{" "}
+              <code className="mono">{missingOutboundNodes.join("、")}</code>
+              ，保存时自动部署（不勾选则这些机器将跳过本规则）
+            </span>
+          </label>
+        )}
 
         <div className="field">
           <label>域名（逗号或换行分隔）</label>
@@ -1651,6 +2386,82 @@ export function RoutingPage({
             value={rulePorts}
             onChange={(e) => setRulePorts(e.target.value)}
           />
+        </div>
+
+        <div className="field">
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <label>
+              生效服务器 ({effectiveModalNodeIds.length}/{tabNodes.length})
+            </label>
+            {!splitForNodeId && (
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  className="key key-sm"
+                  onClick={() => setRuleNodeIds([...edgeOnlyIds])}
+                >
+                  全选线路机
+                </button>
+                <button
+                  type="button"
+                  className="key key-sm"
+                  onClick={() => setRuleNodeIds([])}
+                >
+                  清空
+                </button>
+              </div>
+            )}
+          </div>
+
+          {splitForNodeId ? (
+            <div className="hw-info-box" style={{ padding: "8px 11px" }}>
+              拆分副本仅绑定至 <strong className="mono">{splitForNodeId}</strong>
+              ；如需同时勾选多台服务器，可点上方「改回编辑原共享规则」。
+            </div>
+          ) : (
+            <div className="deploy-node-grid">
+              {tabNodes.map((node) => {
+                const checked = ruleNodeIds.includes(node.id);
+                return (
+                  <button
+                    type="button"
+                    key={node.id}
+                    className={`deploy-node-chip${checked ? " checked" : ""}`}
+                    onClick={() =>
+                      setRuleNodeIds((prev) =>
+                        prev.includes(node.id)
+                          ? prev.filter((x) => x !== node.id)
+                          : [...prev, node.id],
+                      )
+                    }
+                  >
+                    <div
+                      style={{ display: "flex", alignItems: "center", gap: 6 }}
+                    >
+                      <span
+                        className={`led led-${node.status === "online" ? "on" : "fault"}`}
+                      />
+                      <strong className="mono" style={{ fontSize: 13 }}>
+                        {node.id}
+                      </strong>
+                    </div>
+                    <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                      {node.role === "exit"
+                        ? "落地机"
+                        : node.region || "线路机"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="field">
