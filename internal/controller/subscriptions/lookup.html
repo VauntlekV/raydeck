@@ -570,7 +570,7 @@ body {
 }
 .subActionPair {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
   gap: 7px;
 }
 .subHint {
@@ -1856,7 +1856,7 @@ body {
   }
   .subActionPair {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
     gap: 7px;
   }
   .qrBay {
@@ -2000,6 +2000,11 @@ body {
               <button type="button" class="key key-sm" data-copy="{{if .RawURL}}{{.RawURL}}{{else}}{{.VlessURL}}{{end}}" data-label="复制通用节点">
                 <span>复制通用节点</span>
               </button>
+              {{if .Base64URL}}
+              <button type="button" class="key key-sm" data-copy="{{.Base64URL}}" data-label="复制 Base64">
+                <span>复制 Base64</span>
+              </button>
+              {{end}}
             </div>
           </div>
 
@@ -2012,12 +2017,15 @@ body {
                 <button type="button" class="key key-sm key-active" data-qr-url="{{.SubscriptionURL}}" data-qr-title="万能订阅二维码">万能订阅</button>
                 <button type="button" class="key key-sm" data-qr-url="{{.MihomoURL}}" data-qr-title="Mihomo YAML 二维码">Mihomo</button>
                 <button type="button" class="key key-sm" data-qr-url="{{if .RawURL}}{{.RawURL}}{{else}}{{.VlessURL}}{{end}}" data-qr-title="通用节点订阅二维码">通用节点</button>
+                {{if .Base64URL}}
+                <button type="button" class="key key-sm" data-qr-url="{{.Base64URL}}" data-qr-title="Base64 兼容订阅二维码">Base64</button>
+                {{end}}
               </div>
             </div>
           </div>
 
           <p class="subHint">
-            浏览器打开可实时查量与看探针；粘贴至 Clash / Mihomo / FlClash / Shadowrocket / v2rayN 自动识别格式并同步流量到期。请勿外泄。
+            浏览器打开可实时查量与看探针；粘贴至 Clash / Mihomo / FlClash / Shadowrocket / v2rayN 自动识别格式并同步流量到期。切换线路后订阅地址不变，直接在客户端刷新原订阅即可；暂停或耗尽期间请勿覆盖刷新订阅，以免客户端清空节点。请勿外泄。
           </p>
         </div>
       </section>
@@ -2027,7 +2035,7 @@ body {
     <div class="deckMain">
       <section id="seat-list" class="seatList">
       {{range .Statements}}
-      <article class="plate seatCard" data-group="{{.Group}}" data-exportable="{{if .NodeExportable}}1{{end}}" data-proto="{{.NodeProtocol}}" data-rem="{{.Remaining}}" data-quota="{{.Quota}}" data-upload="{{.Upload}}" data-download="{{.Download}}" data-carried="{{.Carried}}" data-expires="{{.Expires}}" data-reset="{{.Reset}}" data-sampled="{{.Sampled}}">
+      <article class="plate seatCard" data-group="{{.Group}}" data-exportable="{{if .NodeExportable}}1{{end}}" data-proto="{{.NodeProtocol}}" data-transport="{{.NodeTransport}}" data-rem="{{.Remaining}}" data-quota="{{.Quota}}" data-upload="{{.Upload}}" data-download="{{.Download}}" data-carried="{{.Carried}}" data-expires="{{.Expires}}" data-reset="{{.Reset}}" data-sampled="{{.Sampled}}">
         <div class="plateBar">
           <div class="seatHeadLeft">
             <span class="chIndex">CH</span>
@@ -2112,6 +2120,14 @@ body {
                 <div class="warnStrip lowQuotaWarn" {{if not (low .Remaining .Quota)}}hidden{{end}}>
                   <span>剩余额度不超过 10%，请合理安排用量或联系车主加额</span>
                 </div>
+
+                <div class="warnStrip reasonNotice" hidden>
+                  <span class="reasonNoticeText"></span>
+                </div>
+
+                <div class="warnStrip transportCompatNote" style="background:var(--plate-alt);border-color:var(--seam);color:var(--ink-2)" {{if ne .NodeTransport "xhttp"}}hidden{{end}}>
+                  <span>当前节点使用 XHTTP 传输，建议使用 Xray（v2rayN / Shadowrocket）或 Mihomo 系客户端，部分 sing-box 版本暂不支持。</span>
+                </div>
               </div>
 
               <dl class="specGrid num">
@@ -2146,7 +2162,7 @@ body {
         </div>
 
         <footer class="seatFoot">
-          <span>用量统计：<span class="valSampled">{{date .Sampled}}</span> <span class="relSample"></span></span>
+          <span>用量统计：<span class="valSampled">{{date .Sampled}}</span> <span class="relSample"></span> · 节点每 5 秒本地核对，页面约 15 分钟同步（耗尽/切线即时刷新）</span>
           <span class="mono">UTC+8</span>
         </footer>
       </article>
@@ -2172,6 +2188,13 @@ body {
     exhausted: "额度耗尽",
     ip_blocked: "IP 受限",
     unassigned: "待分配"
+  };
+  var REASON_GUIDANCE = {
+    exhausted: "当期流量已耗尽，连接已暂停，将于下次重置日自动恢复（或联系机主加额）；期间请勿盲目覆盖刷新订阅。",
+    paused: "当前车位已被机主暂停，暂不可连接；恢复前请勿覆盖刷新订阅，以免客户端清空节点。",
+    expired: "当前车位已到期，请联系机主续期后恢复使用。",
+    ip_blocked: "来源 IP 数超出上限，已触发约 5 分钟临时拦截，到期后自动恢复。",
+    unassigned: "当前车位暂未分配线路，请联系机主分配。"
   };
 
   /* === Theme Switcher === */
@@ -3637,6 +3660,29 @@ body {
 
       var lowWarn = card.querySelector(".lowQuotaWarn");
       if (lowWarn) lowWarn.hidden = !isLow;
+
+      var reasonNotice = card.querySelector(".reasonNotice");
+      var reasonNoticeText = card.querySelector(".reasonNoticeText");
+      if (reasonNotice && reasonNoticeText) {
+        var rList = reasons || [];
+        var firstGuide = "";
+        for (var ri = 0; ri < rList.length; ri++) {
+          if (REASON_GUIDANCE[rList[ri]]) {
+            firstGuide = REASON_GUIDANCE[rList[ri]];
+            break;
+          }
+        }
+        reasonNotice.hidden = !firstGuide;
+        if (firstGuide) reasonNoticeText.textContent = firstGuide;
+      }
+
+      var compatNote = card.querySelector(".transportCompatNote");
+      if (compatNote) {
+        var tr = seat && typeof seat.nodeTransport === "string"
+          ? seat.nodeTransport
+          : (card.getAttribute("data-transport") || "");
+        compatNote.hidden = tr !== "xhttp";
+      }
 
       var regionTag = card.querySelector(".seatRegionTag");
       if (regionTag) {

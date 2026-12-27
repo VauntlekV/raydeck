@@ -68,6 +68,7 @@ type PortalTelemetry struct {
 type Statement struct {
 	NodeExportable bool             `json:"nodeExportable,omitempty"`
 	NodeProtocol   string           `json:"nodeProtocol,omitempty"`
+	NodeTransport  string           `json:"nodeTransport,omitempty"`
 	Node           *PortalNodeProbe `json:"node,omitempty"`
 	Exits          []PortalExitLink `json:"exits,omitempty"`
 	Group          string           `json:"group"`
@@ -115,6 +116,7 @@ type LookupData struct {
 	SubscriptionURL string
 	MihomoURL       string
 	RawURL          string
+	Base64URL       string
 	VlessURL        string
 	NodeCount       int
 	GeneratedAt     int64

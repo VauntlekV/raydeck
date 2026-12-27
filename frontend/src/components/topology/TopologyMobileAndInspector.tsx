@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpCircle, Trash2 } from "lucide-react";
+import { ArrowRight, ArrowUpCircle, RefreshCw, Trash2 } from "lucide-react";
 import type { ManagedExit, NodeInfo, NodeRole, ProbeNode } from "../../types";
 import { formatRate, formatRelative } from "../../api";
 import { getAgentVersionView } from "../../agentVersion";
@@ -143,7 +143,7 @@ export function TopologyMobileStack({
                     <div className="topo-mobile-link-row mono num" key={l.id}>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0 }}>
                         <span
-                          className={`led led-${active ? "on" : "fault"}`}
+                          className={`led led-${active ? "on" : l.needsSync && l.routingSyncState !== "failed" ? "warn" : "fault"}`}
                           style={{ width: 6, height: 6, flexShrink: 0 }}
                         />
                         <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
@@ -158,6 +158,7 @@ export function TopologyMobileStack({
                         {active && (l.txBps !== undefined || l.rxBps !== undefined) && (
                           <span style={{ fontSize: 10.5, color: "var(--ink-2)" }}>
                             ↑{formatRate(l.txBps, true)} ↓{formatRate(l.rxBps, true)}
+                            {l.rateSource === "probe" ? " (整机)" : ""}
                           </span>
                         )}
                         <span
@@ -165,12 +166,24 @@ export function TopologyMobileStack({
                             fontWeight: 700,
                             color: active
                               ? latencyTone(l.latencyMs)
-                              : l.probed
-                                ? "var(--fault)"
-                                : "var(--ink-2)",
+                              : l.needsSync && l.routingSyncState !== "failed"
+                                ? "var(--signal)"
+                                : l.probed || l.routingSyncState === "failed"
+                                  ? "var(--fault)"
+                                  : "var(--ink-2)",
                           }}
                         >
-                          {active ? `${l.latencyMs}ms` : l.probed ? "不可达" : "未测"}
+                          {active
+                            ? `${l.latencyMs}ms`
+                            : l.needsSync
+                              ? l.routingSyncState === "pending"
+                                ? "同步中"
+                                : l.routingSyncState === "failed"
+                                  ? "同步失败"
+                                  : "待同步"
+                              : l.probed
+                                ? "不可达"
+                                : "未测"}
                           {l.loss !== undefined ? ` · ${formatLoss(l.loss)}` : ""}
                         </span>
                       </span>
@@ -201,6 +214,8 @@ export function TopologyMobileStack({
 export function TopologyInspectorBar({
   selectedLink,
   focusInfo,
+  syncingNodeId,
+  onSyncRoutingNode,
   onClear,
 }: {
   selectedLink: TopologyLink | null;
@@ -210,6 +225,8 @@ export function TopologyInspectorBar({
     relatedLinkCount: number;
     hiddenCount: number;
   };
+  syncingNodeId?: string | null;
+  onSyncRoutingNode?: (nodeId: string) => void;
   onClear: () => void;
 }) {
   if (!focusInfo.active && !selectedLink) return null;
@@ -226,28 +243,76 @@ export function TopologyInspectorBar({
           <span
             style={{
               fontWeight: 700,
-              color: selectedLink.reachable
-                ? latencyTone(selectedLink.latencyMs)
-                : "var(--fault)",
+              color: selectedLink.probed
+                ? selectedLink.reachable
+                  ? latencyTone(selectedLink.latencyMs)
+                  : "var(--fault)"
+                : selectedLink.needsSync && selectedLink.routingSyncState !== "failed"
+                  ? "var(--signal)"
+                  : "var(--fault)",
             }}
           >
             {selectedLink.probed
               ? selectedLink.reachable
                 ? `延迟 ${selectedLink.latencyMs} ms`
                 : `不可达${selectedLink.error ? ` · ${selectedLink.error}` : ""}`
-              : "尚未探测"}
+              : selectedLink.needsSync
+                ? selectedLink.routingSyncState === "pending"
+                  ? "路由同步中…"
+                  : selectedLink.routingSyncState === "failed"
+                    ? "路由同步失败（出口未安装）"
+                    : "路由待同步（尚未下发至前置节点）"
+                : "尚未探测"}
           </span>
+          {selectedLink.needsSync &&
+            selectedLink.routingSyncState !== "pending" &&
+            onSyncRoutingNode && (
+              <button
+                type="button"
+                className="key key-sm key-signal"
+                style={{ height: 22, padding: "0 8px", fontSize: 11 }}
+                disabled={Boolean(syncingNodeId)}
+                onClick={() => onSyncRoutingNode(selectedLink.edgeId)}
+              >
+                <RefreshCw
+                  size={11}
+                  className={
+                    syncingNodeId === selectedLink.edgeId || syncingNodeId === "__all__"
+                      ? "hw-spin"
+                      : ""
+                  }
+                />{" "}
+                同步 {selectedLink.edgeId}
+              </button>
+            )}
           {selectedLink.loss !== undefined && (
             <span style={{ fontWeight: 700, color: lossTone(selectedLink.loss) }}>
               丢包 {formatLoss(selectedLink.loss)}
               {selectedLink.samples ? ` (${selectedLink.samples}次)` : ""}
             </span>
           )}
-          {(selectedLink.txBps !== undefined || selectedLink.rxBps !== undefined) && (
-            <span className="mono" style={{ display: "inline-flex", gap: 6 }}>
+          {selectedLink.txBps !== undefined || selectedLink.rxBps !== undefined ? (
+            <span
+              className="mono"
+              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+              title={
+                selectedLink.rateSource === "probe"
+                  ? "当前无 Xray 出站统计，借用落地机探针整机网卡速率推算（含其他服务流量）"
+                  : "来自前置节点 Xray 出站统计计数器"
+              }
+            >
               <span className="topo-up-val">↑ {formatRate(selectedLink.txBps)}</span>
               <span className="topo-down-val">↓ {formatRate(selectedLink.rxBps)}</span>
+              {selectedLink.rateSource === "probe" && (
+                <span className="spec-tag" style={{ fontSize: 10, height: 18 }}>
+                  探针整机推算
+                </span>
+              )}
             </span>
+          ) : (
+            selectedLink.probed && (
+              <span style={{ fontSize: 11.5, color: "var(--ink-3)" }}>暂无出站统计</span>
+            )
           )}
           {selectedLink.monitorCross && (
             <span className="spec-tag mono">

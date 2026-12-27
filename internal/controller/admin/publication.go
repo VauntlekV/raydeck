@@ -96,8 +96,8 @@ func publicKind(r *http.Request, path string) string {
 		return slices.ContainsFunc(clients, func(c string) bool { return strings.Contains(ua, c) })
 	}
 	switch {
-	case q.Get("format") == "vless":
-		return "vless"
+	case q.Get("format") == "vless", q.Get("format") == "base64":
+		return q.Get("format")
 	case q.Get("format") == "mihomo" || match("clash", "mihomo", "stash", "flclash", "meta"):
 		return "mihomo"
 	case q.Get("raw") == "1" || !html || match("v2ray", "shadowrocket", "sing-box", "surge", "quantumult", "nekobox", "hiddify", "loon", "karing", "curl", "wget"):
@@ -187,7 +187,7 @@ func (s Service) Public() http.Handler {
 			if kind == "sub_node" || kind == "sub_telemetry" || kind == "lookup_telemetry" {
 				kind = "lookup"
 			}
-			media := map[string]string{"sub": "text/plain; charset=utf-8", "vless": "text/plain; charset=utf-8", "mihomo": "application/yaml", "lookup": "application/json", "html": "text/html; charset=utf-8"}[kind]
+			media := map[string]string{"sub": "text/plain; charset=utf-8", "base64": "text/plain; charset=utf-8", "vless": "text/plain; charset=utf-8", "mihomo": "application/yaml", "lookup": "application/json", "html": "text/html; charset=utf-8"}[kind]
 			w.Header().Set("Content-Type", media)
 			w.Write(data)
 		})
@@ -309,6 +309,7 @@ func (s Service) publicData(ctx context.Context, kind, token, group string, trac
 				if c != nil {
 					out[i].NodeExportable = true
 					out[i].NodeProtocol = c.Protocol
+					out[i].NodeTransport = c.Transport
 				}
 			}
 		}
@@ -321,6 +322,7 @@ func (s Service) publicData(ctx context.Context, kind, token, group string, trac
 			page.SubscriptionURL = subURL
 			page.MihomoURL = origin + "/mihomo/" + token
 			page.RawURL = subURL + "?raw=1"
+			page.Base64URL = subURL + "?format=base64"
 			page.VlessURL = subURL + "?format=vless"
 		}
 		return subscriptions.LookupPage(page)
@@ -360,6 +362,9 @@ func (s Service) publicData(ctx context.Context, kind, token, group string, trac
 	}
 	if template != "" {
 		return subscriptions.RenderTemplate(list, template), nil
+	}
+	if kind == "base64" {
+		return subscriptions.RenderBase64(list), nil
 	}
 	return subscriptions.Render(list, kind == "mihomo"), nil
 }

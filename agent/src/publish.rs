@@ -494,7 +494,7 @@ impl Agent {
                 m.cfg.inbounds[index] = next;
             }
         }
-        m.runtime.tick(db, &m.cfg).await?;
+        self.tick(m).await?;
         if absent && let Some(tag) = &v.remove_inbound {
             if !xray::Runtime::inbound_present(&m.cfg, tag).await? {
                 if m.cfg.inbounds.iter().any(|i| i.tag == *tag) {
@@ -528,7 +528,7 @@ impl Agent {
         );
         if !applied {
             if !self.dir.join("rollback.json").try_exists()? {
-                let _ = m.runtime.tick(db, &m.cfg).await;
+                let _ = self.tick(m).await;
             }
             return outcome;
         }
@@ -566,7 +566,7 @@ impl Agent {
         if staged {
             fs::remove_file(pending)?;
         }
-        m.runtime.tick(db, &m.cfg).await?;
+        self.tick(m).await?;
         Ok(Outcome::Applied)
     }
     pub async fn sync_config(&self, lock: &Mutex<Managed>) -> Result<()> {

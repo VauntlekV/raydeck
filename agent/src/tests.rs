@@ -229,6 +229,30 @@ fn cumulative_and_restart() -> Result<()> {
     Ok(())
 }
 #[test]
+fn zero_after_generation_change_still_requires_review() -> Result<()> {
+    let (_dir, db, c, p) = fixture()?;
+    p.install(&db, &c)?;
+    let mut idle = HashMap::new();
+    for (at, epoch) in [(1100, "a"), (1200, "b")] {
+        p.record(
+            &db,
+            &Sample {
+                at,
+                generation: epoch.into(),
+                counts: Some((0, 0)),
+                ips: vec![],
+            },
+            &mut idle,
+        )?;
+    }
+    assert!(db.query_row(
+        "SELECT review AND upload=0 AND download=0 FROM totals",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
+    Ok(())
+}
+#[test]
 fn leap_month_anchor() -> Result<()> {
     let (_dir, db, c, mut p) = fixture()?;
     let ms = |s: &str| {
@@ -333,13 +357,13 @@ fn restore_protocol_after_upgrade() -> Result<()> {
     Ok(())
 }
 #[tokio::test]
-async fn interrupted_reload_recovers_before_tick() -> Result<()> {
+async fn interrupted_reload_recovers_and_exhaustion_signals_once() -> Result<()> {
     use http_body_util::{BodyExt, Full};
     use hyper::{Response, body::Bytes, server::conn::http2, service::service_fn};
     use hyper_util::rt::{TokioExecutor, TokioIo};
     use prost::Message;
     use std::sync::{Arc, Mutex as StdMutex};
-    use wire::{Add, Alter, TrojanAccount, Users};
+    use wire::{Add, Alter, Counter, Counters, Remove, TrojanAccount, Users};
     let (dir, db, mut cfg, mut p) = fixture()?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     cfg.port = listener.local_addr()?.port();
@@ -367,10 +391,13 @@ async fn interrupted_reload_recovers_before_tick() -> Result<()> {
     assert!(b.inbound.flow.is_empty());
     let users = Arc::new(StdMutex::new(Users::default()));
     let server_users = users.clone();
+    let traffic = Arc::new(StdMutex::new(0));
+    let server_traffic = traffic.clone();
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let service = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
             let users = server_users.clone();
+            let traffic = server_traffic.clone();
             async move {
                 let (head, body) = req.into_parts();
                 let data = body.collect().await.unwrap().to_bytes();
@@ -379,13 +406,29 @@ async fn interrupted_reload_recovers_before_tick() -> Result<()> {
                     "GetInboundUsers" => users.encode_to_vec(),
                     "AlterInbound" => {
                         let op = Alter::decode(&data[5..]).unwrap().operation.unwrap();
-                        assert!(op.r#type.ends_with("AddUserOperation"));
-                        users
-                            .users
-                            .push(Add::decode(&op.value[..]).unwrap().user.unwrap());
+                        if op.r#type.ends_with("RemoveUserOperation") {
+                            let remove = Remove::decode(&op.value[..]).unwrap();
+                            users.users.retain(|u| u.email != remove.email);
+                        } else {
+                            assert!(op.r#type.ends_with("AddUserOperation"));
+                            users
+                                .users
+                                .push(Add::decode(&op.value[..]).unwrap().user.unwrap());
+                        }
                         vec![]
                     }
-                    "QueryStats" | "GetUsersStats" => vec![],
+                    "QueryStats" => Counters {
+                        stat: [("uplink", 0), ("downlink", *traffic.lock().unwrap())]
+                            .map(|(direction, value)| Counter {
+                                name: format!(
+                                    "user>>>raydeck-demo@local.invalid>>>traffic>>>{direction}"
+                                ),
+                                value,
+                            })
+                            .into(),
+                    }
+                    .encode_to_vec(),
+                    "GetUsersStats" => vec![],
                     _ => panic!("unexpected RPC"),
                 };
                 let mut data = vec![0];
@@ -403,14 +446,21 @@ async fn interrupted_reload_recovers_before_tick() -> Result<()> {
             .unwrap();
     });
     let mut runtime = xray::Runtime::default();
-    runtime.tick(&db, &cfg).await?;
-    runtime.tick(&db, &cfg).await?;
+    assert!(!runtime.tick(&db, &cfg).await?);
+    assert!(!runtime.tick(&db, &cfg).await?);
+    {
+        let users = users.lock().unwrap();
+        assert_eq!(users.users.len(), 1);
+        let account = users.users[0].account.as_ref().unwrap();
+        assert_eq!(account.r#type, "xray.proxy.trojan.Account");
+        assert_eq!(TrojanAccount::decode(&account.value[..])?.password, uuid);
+    }
+    *traffic.lock().unwrap() = p.quota;
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert!(runtime.tick(&db, &cfg).await?);
+    assert!(users.lock().unwrap().users.is_empty());
+    assert!(!runtime.tick(&db, &cfg).await?);
     server.abort();
-    let users = users.lock().unwrap();
-    assert_eq!(users.users.len(), 1);
-    let account = users.users[0].account.as_ref().unwrap();
-    assert_eq!(account.r#type, "xray.proxy.trojan.Account");
-    assert_eq!(TrojanAccount::decode(&account.value[..])?.password, uuid);
     Ok(())
 }
 

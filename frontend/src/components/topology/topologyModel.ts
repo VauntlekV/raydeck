@@ -27,6 +27,8 @@ export type TopologyLink = {
   rxBps?: number;
   telemetrySource: "agent" | "probe" | "none";
   rateSource: "outbound" | "probe" | "none";
+  routingSyncState?: "applied" | "pending" | "failed" | "dirty" | "unsupported";
+  needsSync: boolean;
   monitorCross?: MonitorCrossMatch;
   checkedAt: number;
   error?: string;

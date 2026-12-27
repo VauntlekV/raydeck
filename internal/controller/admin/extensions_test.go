@@ -293,6 +293,69 @@ func TestOwnerManagement(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+func TestMihomoDefaultProfiles(t *testing.T) {
+	const uuid = "00000000-0000-4000-8000-000000000001"
+	const key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	reality := subscriptions.Endpoint{Protocol: "vless", Transport: "tcp", SNI: "example.org", PublicKey: strings.TrimSuffix(key, "="), ShortID: "01ab"}
+	xhttp := reality
+	xhttp.Transport, xhttp.XPath, xhttp.XMode = "xhttp", "/x", "auto"
+	list := []subscriptions.Client{
+		{Name: "X: #1", Endpoint: xhttp},
+		{Name: "Vision", Endpoint: reality, Flow: "xtls-rprx-vision"},
+		{Name: "SS", Endpoint: subscriptions.Endpoint{Protocol: "shadowsocks", SSMethod: "2022-blake3-aes-256-gcm", SSServerKey: key}},
+		{Name: "HY", Endpoint: subscriptions.Endpoint{Protocol: "hysteria", Transport: "hysteria", SNI: "example.org", HyObfsPassword: "a: #b"}},
+	}
+	for i := range list {
+		list[i].UUID, list[i].Host, list[i].Port = uuid, "node.invalid", 443
+	}
+	body := string(subscriptions.RenderTemplate(list, defaultTemplate))
+	first, rest, _ := strings.Cut(body, "\n")
+	raw, ok := strings.CutPrefix(first, "proxies: ")
+	var proxies []map[string]any
+	if !ok || json.Unmarshal([]byte(raw), &proxies) != nil || len(proxies) != len(list) {
+		t.Fatal("invalid YAML flow sequence")
+	}
+	for i, p := range proxies {
+		if p["name"] != list[i].Name || p["server"] != list[i].Host || p["port"] != float64(443) || p["udp"] != true {
+			t.Fatalf("invalid proxy %d: %v", i, p)
+		}
+	}
+	for _, p := range proxies[:2] {
+		opts, _ := p["reality-opts"].(map[string]any)
+		if p["type"] != "vless" || p["uuid"] != uuid || p["tls"] != true || p["servername"] != reality.SNI ||
+			p["client-fingerprint"] != "chrome" || opts["public-key"] != reality.PublicKey || opts["short-id"] != reality.ShortID {
+			t.Fatal(p)
+		}
+	}
+	x, tcp, ss, hy := proxies[0], proxies[1], proxies[2], proxies[3]
+	opts, _ := x["xhttp-opts"].(map[string]any)
+	if x["network"] != "xhttp" || opts["path"] != "/x" || opts["mode"] != "auto" || x["flow"] != nil ||
+		tcp["network"] != "tcp" || tcp["flow"] != list[1].Flow || tcp["xhttp-opts"] != nil {
+		t.Fatal(x, tcp)
+	}
+	if ss["type"] != "ss" || ss["cipher"] != list[2].SSMethod || ss["password"] != key+":fOTSjlGUhR8ZPdGf+cngx7epXZDHiJ+jgxSMjUYJIDY=" ||
+		hy["type"] != "hysteria2" || hy["password"] != uuid || hy["sni"] != "example.org" || hy["obfs"] != "salamander" || hy["obfs-password"] != "a: #b" {
+		t.Fatal(ss, hy)
+	}
+	const group = `proxy-groups:
+  - name: 线路选择
+    type: select
+    proxies:
+      - "X: #1"
+      - "Vision"
+      - "SS"
+      - "HY"
+      - REJECT
+
+rules:
+`
+	if strings.Contains(rest, "\t") || strings.Contains(rest, "{{") || strings.Contains(rest, "\nproxies:") ||
+		!strings.Contains(rest, "\ndns:\n  enable: true\n") || !strings.Contains(rest, "\n  nameserver:\n    - ") ||
+		strings.Count(rest, "\n"+group) != 1 || !strings.HasSuffix(strings.TrimSpace(rest), "\n  - MATCH,线路选择") {
+		t.Fatal("invalid DNS, proxy group or rule structure")
+	}
+}
+
 func TestSubscriptionTemplate(t *testing.T) {
 	now := time.Now()
 	s, h := extensionService(t, &now)

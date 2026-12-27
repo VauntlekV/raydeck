@@ -407,6 +407,14 @@ export function syncAllRouting() {
   );
 }
 
+export function syncNodeRouting(nodeId: string) {
+  return request<{ version: number; hash: string }>(
+    "admin/nodes/" + encodeURIComponent(nodeId) + "/routing/sync",
+    "POST",
+    {},
+  );
+}
+
 export function syncNodeExits(nodeId: string) {
   return request<{ version: number; hash: string }>(
     "admin/nodes/" + encodeURIComponent(nodeId) + "/exits/sync",

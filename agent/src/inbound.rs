@@ -457,7 +457,7 @@ impl Edit {
             );
             list.push(json!({
                 "tag": self.tag,
-                "listen": "127.0.0.1",
+                "listen": "0.0.0.0",
                 "port": 0,
                 "protocol": "vless",
                 "settings": {"clients": [], "decryption": "none"},
@@ -916,11 +916,10 @@ mod tests {
         let (mut root, _, mut allowed) = fixture();
         assert!(remove(&mut root, "test", std::slice::from_ref(&allowed))?);
         let secret = [7u8; 32];
-        let edit = Edit {
+        let mut edit = Edit {
             tag: "test".into(),
             host: "demo.invalid".into(),
             port: 443,
-            listen: "0.0.0.0".into(),
             transport: "tcp".into(),
             sni: "demo.invalid".into(),
             short_id: "01ab".into(),
@@ -944,6 +943,13 @@ mod tests {
         assert_eq!(created["port"], 443);
         assert_eq!(created["protocol"], "vless");
         assert_eq!(created["streamSettings"]["security"], "reality");
+        assert!(remove(&mut root, "test", std::slice::from_ref(&allowed))?);
+        edit.listen = "127.0.0.1".into();
+        edit.patch(&mut root, &allowed, 19085, Path::new(""))?;
+        assert_eq!(root["inbounds"][1]["listen"], "127.0.0.1");
+        edit.listen.clear();
+        edit.patch(&mut root, &allowed, 19085, Path::new(""))?;
+        assert_eq!(root["inbounds"][1]["listen"], "127.0.0.1");
         // Locked pre-auth listener cannot be recreated from scratch.
         assert!(remove(&mut root, "test", std::slice::from_ref(&allowed))?);
         allowed.listen = "127.0.0.1:8181".into();

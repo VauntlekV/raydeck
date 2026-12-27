@@ -229,13 +229,13 @@ impl Rpc {
         b: &Binding,
         on: bool,
         users: &mut HashMap<String, Vec<User>>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let tag = &b.inbound.tag;
         if !users.contains_key(tag) {
             users.insert(tag.clone(), self.list(tag).await?);
         }
         if present(&users[tag], b)? == on {
-            return Ok(());
+            return Ok(false);
         }
         let email = email(b);
         let op = if on {
@@ -269,7 +269,7 @@ impl Rpc {
         let list = self.list(tag).await?;
         ensure!(present(&list, b)? == on, "Xray verification failed");
         users.insert(tag.clone(), list);
-        Ok(())
+        Ok(true)
     }
 }
 fn typed(name: &str, m: impl Message) -> Option<Typed> {
@@ -676,9 +676,9 @@ impl Runtime {
         c: &Config,
         bindings: Vec<Binding>,
         done: &mut HashMap<String, Binding>,
-    ) -> Result<usize> {
+    ) -> Result<(usize, bool)> {
         if bindings.is_empty() {
-            return Ok(0);
+            return Ok((0, false));
         }
         let live = live_config(c)?;
         let cached = self.rpc.take();
@@ -689,6 +689,7 @@ impl Runtime {
         };
         let snapshot = rpc.snapshot(c, g.clone()).await;
         let mut skipped = 0;
+        let mut disabled = false;
         let stable = snapshot.is_ok();
         let mut users = HashMap::new();
         let mut missing = HashSet::new();
@@ -725,7 +726,11 @@ impl Runtime {
                 }
                 continue;
             }
-            if (!on || valid) && rpc.set(&b, on, &mut users).await.is_ok() && valid {
+            if (!on || valid)
+                && let Ok(changed) = rpc.set(&b, on, &mut users).await
+                && valid
+            {
+                disabled |= changed && !on && !p.paused && !p.revoked;
                 done.insert(p.assignment.clone(), b);
             } else {
                 eprintln!("Xray 样本或授权核对失败");
@@ -734,7 +739,7 @@ impl Runtime {
         if stable && !rpc.failed {
             self.rpc = Some((g, rpc));
         }
-        Ok(skipped)
+        Ok((skipped, disabled))
     }
     pub async fn inbound_present(c: &Config, tag: &str) -> Result<bool> {
         let g = generation(c.port)?;
@@ -743,13 +748,13 @@ impl Runtime {
         ensure!(generation(c.port)? == g, "listener changed");
         Ok(live)
     }
-    pub async fn tick(&mut self, db: &Connection, c: &Config) -> Result<()> {
+    pub async fn tick(&mut self, db: &Connection, c: &Config) -> Result<bool> {
         let bindings = ledger::bindings(db, c)?;
         let count = bindings.len();
         let mut done = HashMap::new();
-        let skipped = self.reconcile(db, c, bindings, &mut done).await?;
+        let (skipped, disabled) = self.reconcile(db, c, bindings, &mut done).await?;
         ensure!(count == done.len() + skipped, "incomplete reconciliation");
-        Ok(())
+        Ok(disabled)
     }
     pub async fn stop_old(db: &Connection, c: &Config, tag: &str) -> Result<()> {
         let mut rpc = Rpc::open(c.port).await?;

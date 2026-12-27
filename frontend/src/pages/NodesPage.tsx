@@ -95,6 +95,7 @@ export function NodesPage({
   onRemoveNode,
   onProbeOutboundNodes,
   onProbeCarrierRoutes,
+  onSyncRoutingNode,
   onToggleAgentAutoUpdate,
   onUpgradeAgent,
   onUpgradeAllAgents,
@@ -123,6 +124,7 @@ export function NodesPage({
   onRemoveNode: (id: string, links?: NodeRemoval) => Promise<boolean>;
   onProbeOutboundNodes: (nodeIds: string[]) => Promise<void>;
   onProbeCarrierRoutes: (nodeIds: string[]) => Promise<void>;
+  onSyncRoutingNode?: (nodeId: string) => Promise<boolean>;
   onToggleAgentAutoUpdate: (enabled: boolean) => Promise<void>;
   onUpgradeAgent: (nodeId: string) => Promise<void>;
   onUpgradeAllAgents: () => Promise<void>;
@@ -803,6 +805,7 @@ export function NodesPage({
                 onRemoveNode={(n) => openRemoval(n.id)}
                 onOpenInstall={(id) => setInviteNodeId(id)}
                 onProbeEdges={onProbeOutboundNodes}
+                onSyncRoutingNode={onSyncRoutingNode}
                 onUpgradeAgent={onUpgradeAgent}
               />
             </Suspense>

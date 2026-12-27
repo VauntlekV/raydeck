@@ -2010,7 +2010,7 @@ export function MembersPage(props: MembersPageProps) {
             </div>
           </div>
           <div className="field">
-            <label>出口策略</label>
+            <label>出口策略（入站授权默认出口）</label>
             <select
               className="hw-select"
               value={csExit}
@@ -2022,6 +2022,9 @@ export function MembersPage(props: MembersPageProps) {
                 </option>
               ))}
             </select>
+            <div className="field-hint">
+              对应节点入站托管授权策略；如需按域名/端口将该车友定向转发到落地出口，请在「出口与分流」添加成员规则。
+            </div>
           </div>
         </Modal>
 

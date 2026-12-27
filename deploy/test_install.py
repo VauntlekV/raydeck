@@ -34,6 +34,10 @@ class InstallTest(unittest.TestCase):
                           "Cookie", "Authorization", "no-store", "X-Real-IP"):
                 self.assertIn(value, output)
             self.assertNotIn("/api", output)
+            if kind == "nginx":
+                self.assertEqual(output.count(
+                    'proxy_hide_header Cache-Control;\n        add_header Cache-Control "no-store" always;'
+                ), 4)
 
     def test_pinned_download(self):
         ns = self.ns

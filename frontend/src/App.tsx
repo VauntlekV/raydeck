@@ -62,6 +62,7 @@ import {
   setAgentAutoUpdate,
   syncAllRouting,
   syncNodeExits,
+  syncNodeRouting,
   takeoverNodeFirewall,
   triggerBatchAgentUpdate,
   triggerNodeAgentUpdate,
@@ -724,7 +725,7 @@ export function App() {
         toast("切换未受理：请确认源节点与目标节点均在线且支持托管切换", "warning");
         return false;
       }
-      toast("已提交线路切换任务，订阅地址保持不变", "success");
+      toast("线路已切换，旧节点授权将自动撤权；请提醒车友在客户端刷新原订阅（地址不变）", "success");
       return true;
     } catch (err) {
       handleApiError(err);
@@ -1008,8 +1009,8 @@ export function App() {
       await refreshAll();
       toast(
         nodeIds.length > 0
-          ? `已将「${ob.name}」部署至 ${nodeIds.length} 台线路机`
-          : `已清空「${ob.name}」的部署线路机`,
+          ? `已将「${ob.name}」绑定至 ${nodeIds.length} 台线路机，请同步路由使其生效`
+          : `已清空「${ob.name}」的部署线路机，请同步路由使其生效`,
         "success",
       );
       return true;
@@ -1044,6 +1045,24 @@ export function App() {
     if (!nodeIds.length) return;
     const revision = probeRevision.current;
     const carrier = kind === "carrier";
+    const dirtyRoutingIds = !carrier
+      ? nodeIds.filter((id) => {
+          const rv = nodeRouting.find((item) => item.nodeId === id);
+          if (!rv) return false;
+          if (rv.syncState !== "dirty" && rv.syncState !== "failed") return false;
+          const liveTags = new Set(rv.liveOutbounds.map((o) => o.tag));
+          return rv.desiredOutbounds.some(
+            (o) => o.tag !== "direct" && o.tag !== "block" && !liveTags.has(o.tag),
+          );
+        })
+      : [];
+    if (!carrier && dirtyRoutingIds.length === nodeIds.length) {
+      toast(
+        `${dirtyRoutingIds.join("、")} 尚未同步最新路由，新出口尚未写入节点配置，请先执行「同步路由」再探测`,
+        "warning",
+      );
+      return;
+    }
     const send = carrier ? probeNodeCarrierRoutes : probeNodeRouting;
     const results = await Promise.allSettled(nodeIds.map((id) => send(id)));
     if (revision !== probeRevision.current) return;
@@ -1061,9 +1080,15 @@ export function App() {
       return;
     }
     const failed = nodeIds.length - sent.size;
+    const dirtyNote =
+      dirtyRoutingIds.length > 0
+        ? `（${dirtyRoutingIds.join("、")} 有未同步新出口，需先同步路由）`
+        : "";
     toast(
-      `已向 ${sent.size} 台服务器下发${label}探测` + (failed ? `，${failed} 台失败` : ""),
-      failed ? "warning" : "info",
+      `已向 ${sent.size} 台服务器下发${label}探测` +
+        (failed ? `，${failed} 台失败` : "") +
+        dirtyNote,
+      failed || dirtyRoutingIds.length > 0 ? "warning" : "info",
     );
     revision[kind]++;
     if (carrier) {
@@ -1347,6 +1372,32 @@ export function App() {
       await refreshAll();
     } catch (err) {
       handleApiError(err);
+    }
+  };
+
+  const handleSyncRoutingNode = async (nodeId: string) => {
+    try {
+      const res = await syncNodeRouting(nodeId);
+      await refreshAll();
+      toast(`已向 ${nodeId} 下发路由同步（v${res.version}），生效后将自动探测`, "success");
+      const revision = probeRevision.current;
+      const timer = window.setTimeout(async () => {
+        probeTimers.current.delete(timer);
+        if (revision !== probeRevision.current) return;
+        try {
+          const next = await loadRoutingNodes();
+          if (revision === probeRevision.current) setNodeRouting(next);
+        } catch (err) {
+          if (revision === probeRevision.current && err instanceof Unauthorized) {
+            handleApiError(err);
+          }
+        }
+      }, 2200);
+      probeTimers.current.add(timer);
+      return true;
+    } catch (err) {
+      handleApiError(err);
+      return false;
     }
   };
 
@@ -1687,6 +1738,7 @@ export function App() {
               onRemoveNode={handleRemoveNode}
               onProbeOutboundNodes={handleProbeOutboundNodes}
               onProbeCarrierRoutes={handleProbeCarrierRoutes}
+              onSyncRoutingNode={handleSyncRoutingNode}
               onToggleAgentAutoUpdate={handleToggleAgentAutoUpdate}
               onUpgradeAgent={handleUpgradeAgent}
               onUpgradeAllAgents={handleUpgradeAllAgents}

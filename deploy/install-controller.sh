@@ -278,6 +278,7 @@ def render_proxy(caddy, public, agent, upstream, certs=None, include_acme=False,
         proxy_pass http://{upstream};
         proxy_http_version 1.1;
         proxy_cache off;
+        proxy_hide_header Cache-Control;
         add_header Cache-Control "no-store" always;
         proxy_set_header Cookie "";
         proxy_set_header Authorization "";

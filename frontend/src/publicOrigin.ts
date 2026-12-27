@@ -231,6 +231,7 @@ export function buildReverseProxySnippet(
         `        proxy_http_version 1.1;`,
         `        proxy_buffering off;`,
         `        proxy_cache off;`,
+        `        proxy_hide_header Cache-Control;`,
         `        add_header Cache-Control "no-store" always;`,
         `        proxy_set_header Host $host;`,
         `        proxy_set_header Cookie "";`,

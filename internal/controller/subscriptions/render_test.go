@@ -34,6 +34,17 @@ func profile(t *testing.T, e Endpoint) (string, map[string]any) {
 	return string(Render(list, false)), p
 }
 
+func TestBase64MixedProtocols(t *testing.T) {
+	list := []Client{
+		{Endpoint: Endpoint{Protocol: "vless", Host: "example.org", Port: 443}, UUID: testUUID},
+		{Endpoint: Endpoint{Protocol: "hysteria", Host: "example.org", Port: 8443}, UUID: testUUID},
+	}
+	got, err := base64.StdEncoding.Strict().DecodeString(string(RenderBase64(list)))
+	if err != nil || string(got) != list[0].Link()+"\n"+list[1].Link() {
+		t.Fatal("Base64 must preserve the complete URI list", err)
+	}
+}
+
 func TestTransportProfiles(t *testing.T) {
 	for _, proto := range []string{"vless", "trojan", "vmess"} {
 		for _, transport := range []string{"tcp", "xhttp", "ws", "grpc", "httpupgrade"} {

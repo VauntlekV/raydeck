@@ -194,6 +194,7 @@ struct Agent {
     sni: sni::Trigger,
     updater: self_update::Trigger,
     sending: Mutex<()>,
+    usage_due: tokio::sync::Notify,
 }
 fn negotiate(reply: &Value, major: i64, managed: bool) -> Result<i64> {
     ensure!(reply["major"] == major, "协议主版本不兼容");
@@ -337,6 +338,13 @@ impl Agent {
             (&self.client.id, minor, now()),
         )?;
         Ok((minor, core))
+    }
+    async fn tick(&self, managed: &mut Managed) -> Result<()> {
+        if managed.runtime.tick(&self.db, &managed.cfg).await? {
+            // Never wait for the network while holding the Xray lock.
+            self.usage_due.notify_one();
+        }
+        Ok(())
     }
     async fn flush(&self) -> Result<()> {
         let _lock = self.sending.lock().await;
@@ -526,8 +534,7 @@ impl Agent {
                 if let Some(lock) = &self.runtime {
                     loop {
                         local.tick().await;
-                        let Managed { runtime, cfg } = &mut *lock.lock().await;
-                        if runtime.tick(&self.db, cfg).await.is_err() {
+                        if self.tick(&mut *lock.lock().await).await.is_err() {
                             eprintln!("本机核对失败");
                         }
                     }
@@ -544,7 +551,10 @@ impl Agent {
             },
             async {
                 loop {
-                    reports.tick().await;
+                    tokio::select! {
+                        _ = reports.tick() => {}
+                        _ = self.usage_due.notified() => {}
+                    }
                     if tx.borrow().is_some() && self.flush().await.is_err() {
                         eprintln!("用量上报失败");
                     }
@@ -633,6 +643,7 @@ async fn main() -> Result<()> {
         sni: Default::default(),
         updater: self_update::Trigger::new(),
         sending: Default::default(),
+        usage_due: Default::default(),
     }
     .run()
     .await;

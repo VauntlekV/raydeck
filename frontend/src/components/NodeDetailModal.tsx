@@ -675,9 +675,18 @@ export function NodeDetailModal({
                       <span>
                         端点 {inb.host ? `${inb.host}:${inb.port}` : "未配置端点"}
                       </span>
-                      {inb.serverPort > 0 && (
-                        <span>
-                          监听 {inb.listen || "0.0.0.0"}:{inb.serverPort}
+                      {(inb.serverPort > 0 || inb.port > 0 || inb.listen) && (
+                        <span
+                          style={
+                            !inb.listen || inb.listen === "127.0.0.1"
+                              ? { color: "var(--signal)" }
+                              : undefined
+                          }
+                        >
+                          监听{" "}
+                          {inb.listen
+                            ? `${inb.listen}:${inb.serverPort || inb.port}${inb.listen === "127.0.0.1" ? "（仅本机）" : ""}`
+                            : `未指定:${inb.serverPort || inb.port}`}
                         </span>
                       )}
                       {inb.sni && <span>SNI {inb.sni}</span>}

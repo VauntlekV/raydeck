@@ -309,7 +309,11 @@ export function RoutesPage({
           ? ep.vlessEncryption.trim()
           : "";
       setInitialProtocol(proto);
-      setEpDraft({ ...ep, protocol: proto });
+      setEpDraft({
+        ...ep,
+        protocol: proto,
+        listen: ep.listen || (!ep.host ? "0.0.0.0" : ""),
+      });
       setSecurity(deriveSecurity(proto, ep));
       setVlessEncEnabled(Boolean(initVlessEnc));
       setInitialVlessEncryption(initVlessEnc);
@@ -1239,16 +1243,48 @@ export function RoutesPage({
 
             <div className="field-row">
               <div className="field">
-                <label>服务端监听 IP（留空保持原值）</label>
-                <input
-                  className="hw-input mono"
-                  name="listen"
-                  placeholder="例如：0.0.0.0"
-                  value={epDraft.listen}
-                  onChange={(e) =>
-                    setEpDraft({ ...epDraft, listen: e.target.value })
-                  }
-                />
+                <label>服务端监听 IP</label>
+                <div className="hw-input-wrap">
+                  <input
+                    className="hw-input mono"
+                    name="listen"
+                    placeholder="0.0.0.0"
+                    value={epDraft.listen}
+                    onChange={(e) =>
+                      setEpDraft({ ...epDraft, listen: e.target.value })
+                    }
+                  />
+                  <div className="hw-input-addons" role="group" aria-label="快捷切换监听地址">
+                    <button
+                      type="button"
+                      className={`hw-input-chip${epDraft.listen.trim() === "127.0.0.1" ? " is-active" : ""}`}
+                      disabled={editorLocked}
+                      title={
+                        epDraft.listen.trim() === "127.0.0.1"
+                          ? "当前为本机回环（127.0.0.1），点击切回公网直连 0.0.0.0"
+                          : "设为 127.0.0.1（本机反代模式），并将监听端口默认设为 443（可自行修改）"
+                      }
+                      onClick={() => {
+                        if (epDraft.listen.trim() === "127.0.0.1") {
+                          setEpDraft({ ...epDraft, listen: "0.0.0.0" });
+                        } else {
+                          setEpDraft({
+                            ...epDraft,
+                            listen: "127.0.0.1",
+                            serverPort: 443,
+                          });
+                        }
+                      }}
+                    >
+                      Localhost
+                    </button>
+                  </div>
+                </div>
+                {epDraft.host && !epDraft.listen.trim() && (
+                  <div className="field-hint" style={{ color: "var(--warn, var(--signal))" }}>
+                    历史未指定监听 IP（旧版可能回落 127.0.0.1），直连请填 0.0.0.0，本机反代请选 Localhost。
+                  </div>
+                )}
               </div>
               <div className="field">
                 <label>服务端监听端口（留空同对外端口）</label>
@@ -1258,6 +1294,7 @@ export function RoutesPage({
                   type="number"
                   min={1}
                   max={65535}
+                  placeholder={epDraft.listen.trim() === "127.0.0.1" ? "443" : String(epDraft.port || "")}
                   value={epDraft.serverPort || ""}
                   onChange={(e) =>
                     setEpDraft({
@@ -1724,6 +1761,7 @@ export function RoutesPage({
                 )}
 
                 {xhttp && (
+                  <>
                   <div className="field-row">
                     <div className="field">
                       <label>XHTTP 路径</label>
@@ -1768,6 +1806,10 @@ export function RoutesPage({
                       </div>
                     </div>
                   </div>
+                  <div className="field-hint">
+                    客户端兼容提示：XHTTP 适用于 Xray-core（v2rayN / v2rayNG / Shadowrocket 等）与 Mihomo 系客户端，部分 sing-box 版本暂不支持 xhttp。
+                  </div>
+                  </>
                 )}
 
                 {wsOrHttpUpgrade && (

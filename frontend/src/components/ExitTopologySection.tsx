@@ -10,6 +10,7 @@ import {
   Move,
   Network,
   Plus,
+  RefreshCw,
   RotateCcw,
   Server,
   Terminal,
@@ -85,6 +86,7 @@ export function ExitTopologySection({
   onRemoveNode,
   onOpenInstall,
   onProbeEdges,
+  onSyncRoutingNode,
   onUpgradeAgent,
 }: {
   nodes: NodeInfo[];
@@ -101,11 +103,13 @@ export function ExitTopologySection({
   onRemoveNode: (node: NodeInfo) => void;
   onOpenInstall: (nodeId: string) => void;
   onProbeEdges: (edgeNodeIds: string[]) => Promise<void>;
+  onSyncRoutingNode?: (nodeId: string) => Promise<boolean>;
   onUpgradeAgent?: (nodeId: string) => Promise<void>;
 }) {
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [selectedLinkId, setSelectedLinkId] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
+  const [syncingNodeId, setSyncingNodeId] = useState<string | null>(null);
 
   // Canvas viewport transform (pan & zoom)
   const [view, setView] = useState({ x: 0, y: 0, zoom: 1 });
@@ -256,8 +260,15 @@ export function ExitTopologySection({
         );
 
         const hasAgentProbe = Boolean(agentProbe && agentProbe.checkedAt > 0);
+        const routingSyncState = rv?.syncState;
+        const needsSync =
+          !agentProbe &&
+          (routingSyncState === "dirty" ||
+            routingSyncState === "pending" ||
+            routingSyncState === "failed");
         const hasMonitorProbe = Boolean(
-          monitorCross &&
+          !needsSync &&
+            monitorCross &&
             (monitorCross.latencyMs !== null || monitorCross.loss > 0),
         );
 
@@ -298,6 +309,7 @@ export function ExitTopologySection({
           txBps !== undefined || rxBps !== undefined ? "outbound" : "none";
 
         if (
+          !needsSync &&
           rateSource === "none" &&
           exitProbe?.online &&
           exitProbe.metrics &&
@@ -338,6 +350,8 @@ export function ExitTopologySection({
           rxBps,
           telemetrySource,
           rateSource,
+          routingSyncState,
+          needsSync,
           monitorCross,
           checkedAt,
           error: agentProbe?.error,
@@ -1052,6 +1066,38 @@ export function ExitTopologySection({
     return [...ids];
   }, [links, nodeMap]);
 
+  const unsyncedEdgeIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const l of links) {
+      if (!l.needsSync || l.routingSyncState === "pending") continue;
+      const n = nodeMap.get(l.edgeId);
+      if (n && n.status === "online" && n.routingCapable) ids.add(n.id);
+    }
+    return [...ids];
+  }, [links, nodeMap]);
+
+  const handleSyncEdge = async (nodeId: string) => {
+    if (!onSyncRoutingNode || syncingNodeId) return;
+    setSyncingNodeId(nodeId);
+    try {
+      await onSyncRoutingNode(nodeId);
+    } finally {
+      setSyncingNodeId(null);
+    }
+  };
+
+  const handleSyncAllUnsynced = async () => {
+    if (!onSyncRoutingNode || syncingNodeId || unsyncedEdgeIds.length === 0) return;
+    setSyncingNodeId("__all__");
+    try {
+      for (const id of unsyncedEdgeIds) {
+        await onSyncRoutingNode(id);
+      }
+    } finally {
+      setSyncingNodeId(null);
+    }
+  };
+
   const reachableLinks = links.filter((l) => l.probed && l.reachable && l.latencyMs > 0);
   const avgLatency =
     reachableLinks.length > 0
@@ -1276,6 +1322,17 @@ export function ExitTopologySection({
               <Eye size={13} /> 显示全部服务器
             </button>
           )}
+          {unsyncedEdgeIds.length > 0 && onSyncRoutingNode && (
+            <button
+              type="button"
+              className="key key-sm key-signal"
+              disabled={Boolean(syncingNodeId)}
+              onClick={() => void handleSyncAllUnsynced()}
+              title={`以下前置节点有待同步的新出口：${unsyncedEdgeIds.join("、")}`}
+            >
+              <RefreshCw size={13} className={syncingNodeId ? "hw-spin" : ""} /> 同步路由 ({unsyncedEdgeIds.length})
+            </button>
+          )}
           <button
             type="button"
             className="key key-sm"
@@ -1284,7 +1341,9 @@ export function ExitTopologySection({
             title={
               probeableEdgeIds.length === 0
                 ? "暂无可探测的前置线路机"
-                : "立即触发一次全链路出站探测（后台已持续每 30 秒自动探测）"
+                : unsyncedEdgeIds.length > 0
+                  ? `${unsyncedEdgeIds.join("、")} 尚未同步路由，请先同步后再探测`
+                  : "立即触发一次全链路出站探测（后台已持续每 30 秒自动探测）"
             }
           >
             <Activity size={13} className={probing ? "hw-spin" : ""} /> 立即探测
@@ -1578,8 +1637,21 @@ export function ExitTopologySection({
                   exitNode?.status === "online" &&
                   link.enabled;
                 const active = bothOnline && link.probed && link.reachable;
-                const fault = !bothOnline || (link.probed && !link.reachable);
+                const syncPending = link.needsSync;
+                const syncFailed = syncPending && link.routingSyncState === "failed";
+                const fault = !bothOnline || syncFailed || (link.probed && !link.reachable);
                 const visible = !focusInfo.active || focusInfo.relatedLinkIds.has(link.id);
+                const pillLabel = active
+                  ? `${link.latencyMs}ms`
+                  : syncPending
+                    ? link.routingSyncState === "pending"
+                      ? "同步中"
+                      : syncFailed
+                        ? "同步失败"
+                        : "待同步"
+                    : fault
+                      ? "断连"
+                      : "未测";
 
                 return (
                   <button
@@ -1595,10 +1667,10 @@ export function ExitTopologySection({
                       setFocusedNodeId(null);
                       setSelectedLinkId((prev) => (prev === link.id ? null : link.id));
                     }}
-                    title={`${link.edgeId} → ${link.exitNodeId} (${link.exitTag})${link.loss !== undefined ? ` · 丢包 ${formatLoss(link.loss)}` : ""}`}
+                    title={`${link.edgeId} → ${link.exitNodeId} (${link.exitTag})${syncPending ? " · 路由尚未同步至前置节点" : ""}${link.loss !== undefined ? ` · 丢包 ${formatLoss(link.loss)}` : ""}`}
                   >
                     <span
-                      className={`led led-${active ? ((link.loss ?? 0) >= 10 ? "warn" : "on") : fault ? "fault" : "off"}`}
+                      className={`led led-${active ? ((link.loss ?? 0) >= 10 ? "warn" : "on") : syncPending && !syncFailed ? "warn" : fault ? "fault" : "off"}`}
                       style={{ width: 6, height: 6 }}
                     />
                     <span
@@ -1606,12 +1678,14 @@ export function ExitTopologySection({
                       style={{
                         color: active
                           ? latencyTone(link.latencyMs)
-                          : fault
-                            ? "var(--fault)"
-                            : "var(--ink-2)",
+                          : syncPending && !syncFailed
+                            ? "var(--signal)"
+                            : fault
+                              ? "var(--fault)"
+                              : "var(--ink-2)",
                       }}
                     >
-                      {active ? `${link.latencyMs}ms` : fault ? "断连" : "未测"}
+                      {pillLabel}
                     </span>
                     {link.loss !== undefined && (
                       <span
@@ -1937,6 +2011,8 @@ export function ExitTopologySection({
         <TopologyInspectorBar
           selectedLink={selectedLink}
           focusInfo={focusInfo}
+          syncingNodeId={syncingNodeId}
+          onSyncRoutingNode={onSyncRoutingNode ? handleSyncEdge : undefined}
           onClear={() => {
             setFocusedNodeId(null);
             setSelectedLinkId(null);

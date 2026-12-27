@@ -193,9 +193,6 @@ async fn test_config(bin: &Path, config: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn tick(a: &Agent, m: &mut Managed) -> Result<()> {
-    m.runtime.tick(&a.db, &m.cfg).await
-}
 impl Core {
     async fn reload(&self, a: &Agent, m: &mut Managed) -> Result<()> {
         let result = timeout(Duration::from_secs(30), async {
@@ -210,7 +207,7 @@ impl Core {
         .await
         .context("重载超时")
         .and_then(|r| r);
-        let after = timeout(Duration::from_secs(15), tick(a, m))
+        let after = timeout(Duration::from_secs(15), a.tick(m))
             .await
             .context("核对超时")
             .and_then(|r| r);
@@ -259,7 +256,7 @@ impl Core {
             &mut files,
             j.action == "upgrade_xray",
             async |step| match step {
-                Step::Tick => tick(a, &mut m).await,
+                Step::Tick => a.tick(&mut m).await,
                 Step::Reload => self.reload(a, &mut m).await,
             },
         )

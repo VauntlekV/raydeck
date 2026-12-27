@@ -318,7 +318,13 @@ function buildNormalStatements(now, includeNodeExport) {
   const attachExport = (group) => {
     if (!includeNodeExport) return {};
     const exp = DEMO_NODE_EXPORTS[group];
-    return exp ? { nodeExportable: true, nodeProtocol: exp.protocol } : {};
+    return exp
+      ? {
+          nodeExportable: true,
+          nodeProtocol: exp.protocol,
+          nodeTransport: exp.transport || "",
+        }
+      : {};
   };
   return [
     {
@@ -575,6 +581,7 @@ function toTemplateStatements(stmts) {
     Group: s.group ?? "",
     NodeExportable: Boolean(s.nodeExportable),
     NodeProtocol: s.nodeProtocol ?? "",
+    NodeTransport: s.nodeTransport ?? "",
     Quota: Number(s.quotaBytes ?? 0),
     Upload: Number(s.uploadBytes ?? 0),
     Download: Number(s.downloadBytes ?? 0),
@@ -597,6 +604,7 @@ export function buildPresetData(presetId, origin) {
     SubscriptionURL: baseSub,
     MihomoURL: `${origin}/mihomo/demo-preview-token`,
     RawURL: `${baseSub}?raw=1`,
+    Base64URL: `${baseSub}?format=base64`,
     VlessURL: `${baseSub}?format=vless`,
     TelemetryURL: `/?preset=${presetId}&format=telemetry`,
     TelemetryJSON: JSON.stringify(telemetry),
@@ -744,6 +752,19 @@ export function startSubDevServer({
         "Cache-Control": "no-store",
       });
       res.end("proxies:\n  - {name: HK-PRO, type: vless, server: hk.demo.invalid, port: 443}\n");
+      return;
+    }
+
+    if (reqUrl.searchParams.get("format") === "base64") {
+      res.writeHead(200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      const raw = [
+        DEMO_NODE_EXPORTS["HK-PRO"].uri,
+        DEMO_NODE_EXPORTS["JP-CN2"].uri,
+      ].join("\n");
+      res.end(Buffer.from(raw, "utf8").toString("base64"));
       return;
     }
 
@@ -1057,6 +1078,7 @@ export function createDevDemoSubPlugin({
               SubscriptionURL: subUrl,
               MihomoURL: isUnified ? `${localOrigin}/mihomo/${token}` : "",
               RawURL: isUnified ? `${subUrl}?raw=1` : "",
+              Base64URL: isUnified ? `${subUrl}?format=base64` : "",
               VlessURL: isUnified ? `${subUrl}?format=vless` : "",
               TelemetryURL: `?format=telemetry`,
               TelemetryJSON: JSON.stringify(telemetry),

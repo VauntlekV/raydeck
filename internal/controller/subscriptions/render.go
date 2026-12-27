@@ -27,6 +27,10 @@ func Render(list []Client, mihomo bool) []byte {
 	return render(list, mihomo, "")
 }
 
+func RenderBase64(list []Client) []byte {
+	return base64.StdEncoding.AppendEncode(nil, Render(list, false))
+}
+
 func RenderTemplate(list []Client, template string) []byte {
 	return render(list, true, template)
 }

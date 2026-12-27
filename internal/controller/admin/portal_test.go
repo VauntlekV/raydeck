@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -106,6 +107,9 @@ func checkPortalNode(t *testing.T, h http.Handler, path, protocol string) {
 		t.Fatalf("missing portal snapshot (HTTP %d)", w.Code)
 	}
 	v := data.Statements[0]
+	if (v.NodeTransport != "") != (protocol != "") || strings.Contains(body, `"nodeTransport"`) != (protocol != "") {
+		t.Fatal("unexpected transport metadata")
+	}
 	if v.NodeExportable != (protocol != "") || v.NodeProtocol != protocol ||
 		strings.Contains(body, `"nodeExportable"`) != (protocol != "") || strings.Contains(body, `"nodeProtocol"`) != (protocol != "") {
 		t.Fatal("unexpected export metadata")
@@ -134,6 +138,42 @@ func exportNode(t *testing.T, h http.Handler, sub, group, protocol string) strin
 	return node.URI
 }
 
+func TestBase64Subscription(t *testing.T) {
+	s := nodeFixture(t)
+	portalExec(t, s, "UPDATE endpoints SET transport='xhttp', x_mode='auto', x_path='/' WHERE route='private-route'")
+	h := s.Public()
+	raw := portalGet(h, portalSub+"?raw=1")
+	if raw.Code != 200 || !strings.HasPrefix(raw.Body.String(), "vless://") || !strings.Contains(raw.Body.String(), "type=xhttp") {
+		t.Fatal("missing raw XHTTP node")
+	}
+	portalExec(t, s, "UPDATE access_links SET fetched=0 WHERE member='m'")
+	r := httptest.NewRequest("GET", portalSub+"?format=base64", nil)
+	r.Header.Set("User-Agent", "Mihomo")
+	r.Header.Set("Accept", "text/html")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 || w.Body.String() != base64.StdEncoding.EncodeToString(raw.Body.Bytes()) ||
+		w.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatal("explicit Base64 format must override HTML and client detection")
+	}
+	for _, k := range []string{"Subscription-Userinfo", "Profile-Title", "Profile-Web-Page-Url"} {
+		if w.Header().Get(k) == "" || w.Header().Get(k) != raw.Header().Get(k) {
+			t.Errorf("unexpected %s", k)
+		}
+	}
+	var fetched int64
+	if err := s.DB.QueryRow("SELECT fetched FROM access_links WHERE member='m'").Scan(&fetched); err != nil || fetched != s.Now().UnixMilli() {
+		t.Fatal("Base64 fetch was not tracked", err)
+	}
+	if !strings.Contains(portalGet(h, portalSub+"?format=telemetry").Body.String(), `"nodeTransport":"xhttp"`) {
+		t.Fatal("missing XHTTP transport")
+	}
+	portalExec(t, s, "UPDATE policies SET revoked=1")
+	if empty := portalGet(h, portalSub+"?format=base64"); empty.Code != 200 || empty.Body.Len() != 0 {
+		t.Fatal("expected empty subscription")
+	}
+}
+
 func TestPortalNodeExport(t *testing.T) {
 	for _, tc := range []struct{ protocol, want, prefix string }{
 		{"", "vless", "vless://"}, {"vless", "vless", "vless://"}, {"trojan", "trojan", "trojan://"},
@@ -149,7 +189,7 @@ func TestPortalNodeExport(t *testing.T) {
 			}
 			bill := httptest.NewRecorder()
 			h.ServeHTTP(bill, httptest.NewRequest("GET", portalLookup, nil))
-			if bill.Code != 200 || !json.Valid(bill.Body.Bytes()) || strings.Contains(bill.Body.String(), "nodeExportable") || strings.Contains(bill.Body.String(), "nodeProtocol") {
+			if bill.Code != 200 || !json.Valid(bill.Body.Bytes()) || strings.Contains(bill.Body.String(), "nodeExportable") || strings.Contains(bill.Body.String(), "nodeProtocol") || strings.Contains(bill.Body.String(), "nodeTransport") {
 				t.Fatal("unexpected lookup billing JSON")
 			}
 			checkNodePrivacy(t, bill.Body.String())
