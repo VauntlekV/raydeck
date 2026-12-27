@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -155,6 +156,70 @@ func TestManagedExitLifecycle(t *testing.T) {
 		t.Fatal(all, err)
 	}
 }
+func TestManagedOutboundNodes(t *testing.T) {
+	now := time.Now()
+	s, h := extensionService(t, &now)
+	for _, id := range []string{"exit", "a", "b"} {
+		request(t, h, "POST", "/nodes", `{"id":"`+id+`"}`, 201)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO routing_publishers VALUES('a'),('b');
+ INSERT INTO node_ips(node_id,public_ips_json) VALUES('a','["1.1.1.1"]'),('b','["8.8.8.8"]')`); err != nil {
+		t.Fatal(err)
+	}
+	request(t, h, "POST", "/exits", `{"nodeId":"exit","name":"Test","tag":"exit-a","protocol":"ss2022","listenPort":8443,"address":"example.org","credential":"test","whitelistEnabled":true,"whitelistMode":"deployed_edges"}`, 201)
+	get := func(path string, dst any) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(request(t, h, "GET", path, "", 200)), dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var outs []outbound
+	get("/outbounds", &outs)
+	if len(outs) != 1 || outs[0].Source != "managed" {
+		t.Fatal(outs)
+	}
+	id := outs[0].ID
+	path := "/outbounds/" + id + "/nodes"
+	notify := 0
+	s.Notify = func() { notify++ }
+	h = s.Handler()
+	check := func(wantNodes, wantIPs []string, wantNotify int) {
+		t.Helper()
+		get("/outbounds", &outs)
+		if len(outs) != 1 || !slices.Equal(outs[0].NodeIDs, wantNodes) || notify != wantNotify {
+			t.Fatalf("outbounds=%v notify=%d", outs, notify)
+		}
+		for _, node := range []string{"a", "b"} {
+			var v routingView
+			get("/nodes/"+node+"/routing", &v)
+			deployed := slices.ContainsFunc(v.DesiredOutbounds, func(o desiredOutbound) bool { return o.ID == id && o.Tag == "exit-a" })
+			if v.SyncState != "dirty" || deployed != slices.Contains(wantNodes, node) {
+				t.Fatalf("%s: %s %+v", node, v.SyncState, v.DesiredOutbounds)
+			}
+		}
+		var exits []exitView
+		get("/exits", &exits)
+		if len(exits) != 1 || exits[0].WhitelistMode != "deployed_edges" || !slices.Equal(exits[0].EffectiveWhitelistIPs, wantIPs) {
+			t.Fatal(exits)
+		}
+	}
+	request(t, h, "PUT", path, `{"nodeIds":["a","a"]}`, 204)
+	check([]string{"a"}, []string{"1.1.1.1"}, 1)
+	request(t, h, "PUT", "/outbounds/"+id, `{"tag":"edited","name":"manual","protocol":"socks","configJson":"{}"}`, 409)
+	for _, body := range []string{`{}`, `{"nodeIds":null}`, `{"nodeIds":[""]}`, `{"nodeIds":["a"," b"]}`} {
+		request(t, h, "PUT", path, body, 400)
+	}
+	request(t, h, "PUT", "/outbounds/missing/nodes", `{"nodeIds":[]}`, 404)
+	if body := request(t, h, "PUT", path, `{"nodeIds":["b","missing"]}`, 409); !strings.Contains(body, `"constraint"`) {
+		t.Fatal(body)
+	}
+	check([]string{"a"}, []string{"1.1.1.1"}, 1)
+	request(t, h, "PUT", path, `{"nodeIds":["b"]}`, 204)
+	check([]string{"b"}, []string{"8.8.8.8"}, 2)
+	request(t, h, "PUT", path, `{"nodeIds":[]}`, 204)
+	check(nil, nil, 3)
+}
+
 func TestRemoveNodeWithLinks(t *testing.T) {
 	now := time.Now()
 	s, h := extensionService(t, &now)

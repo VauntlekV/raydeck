@@ -66,6 +66,7 @@ import {
   triggerBatchAgentUpdate,
   triggerNodeAgentUpdate,
   updateNodeMeta,
+  updateOutboundNodes,
 } from "./api";
 import { OverviewPage } from "./pages/OverviewPage";
 import type { ManagedExitDraft } from "./pages/ExitsPage";
@@ -1003,27 +1004,14 @@ export function App() {
 
   const handleUpdateOutboundNodes = async (ob: Outbound, nodeIds: string[]) => {
     try {
-      await request("admin/outbounds/" + encodeURIComponent(ob.id), "PUT", {
-        tag: ob.tag,
-        name: ob.name,
-        protocol: ob.protocol,
-        address: ob.address,
-        port: ob.port,
-        credential: ob.credential || "",
-        configJson:
-          ob.configJson ||
-          buildOutboundConfigJson({
-            tag: ob.tag,
-            protocol: ob.protocol,
-            address: ob.address,
-            port: ob.port,
-            credential: ob.credential,
-          }),
-        remark: ob.remark || "",
-        nodeIds,
-      });
+      await updateOutboundNodes(ob.id, nodeIds);
       await refreshAll();
-      toast(`已部署至 ${nodeIds.length} 台线路机`, "success");
+      toast(
+        nodeIds.length > 0
+          ? `已将「${ob.name}」部署至 ${nodeIds.length} 台线路机`
+          : `已清空「${ob.name}」的部署线路机`,
+        "success",
+      );
       return true;
     } catch (err) {
       handleApiError(err);

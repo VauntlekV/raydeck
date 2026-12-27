@@ -150,6 +150,12 @@ func TestRouting(t *testing.T) {
 		call("DELETE", "/outbounds/__builtin_"+tag, "", 404)
 	}
 	out := create("/outbounds", `{"tag":"x","name":"X","protocol":"socks","configJson":"{\"tag\":\"old\"}"}`)
+	call("PUT", "/outbounds/"+out+"/nodes", `{"nodeIds":["n"]}`, 204)
+	var outs []outbound
+	must(json.Unmarshal([]byte(call("GET", "/outbounds", "", 200)), &outs))
+	if len(outs) != 1 || outs[0].Source != "external" || len(outs[0].NodeIDs) != 1 || outs[0].NodeIDs[0] != "n" {
+		t.Fatal(outs)
+	}
 	a := create("/routing-rules", `{"name":"A","outboundTag":"x","autoAttachOutbound":true,"nodeIds":["n","b"],"memberIds":["m"]}`)
 	b := create("/routing-rules", `{"name":"B","outboundTag":"direct","nodeIds":["n"],"ports":"80"}`)
 	call("PUT", "/routing-rules/"+b, `{"name":"B2","outboundTag":"block","nodeIds":["n"],"ports":"443"}`, 204)
@@ -159,7 +165,6 @@ func TestRouting(t *testing.T) {
 	if len(rules) != 5 || rules[0].ID != b || rules[1].Priority != 2 {
 		t.Fatal(rules)
 	}
-	var outs []outbound
 	must(json.Unmarshal([]byte(call("GET", "/outbounds", "", 200)), &outs))
 	if len(outs) != 1 || outs[0].RuleCount != 1 || len(outs[0].NodeIDs) != 2 || !strings.Contains(outs[0].ConfigJSON, `"tag":"x"`) {
 		t.Fatal(outs)

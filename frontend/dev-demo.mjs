@@ -1470,22 +1470,15 @@ async function seedDemoData(token) {
   });
 
   const seededOutbounds = await adminApi(token, "admin/outbounds");
-  const attachExit = (tag, targetNodes) => {
+  const attachExit = async (tag, targetNodes) => {
     const ob = seededOutbounds.find((o) => o.tag === tag);
     if (!ob) return;
-    const dbOb = new DatabaseSync(demoDbPath);
-    try {
-      for (const nid of targetNodes) {
-        dbOb
-          .prepare("INSERT OR IGNORE INTO outbound_nodes(outbound_id, node_id) VALUES (?, ?)")
-          .run(ob.id, nid);
-      }
-    } finally {
-      dbOb.close();
-    }
+    await adminApi(token, `admin/outbounds/${encodeURIComponent(ob.id)}/nodes`, "PUT", {
+      nodeIds: targetNodes,
+    });
   };
-  attachExit("exit-us-att", ["hk-edge-01", "jp-edge-02", "sg-dual-01"]);
-  attachExit("exit-us-sj", ["hk-edge-01"]);
+  await attachExit("exit-us-att", ["hk-edge-01", "jp-edge-02", "sg-dual-01"]);
+  await attachExit("exit-us-sj", ["hk-edge-01"]);
 
   await adminApi(token, "admin/outbounds", "POST", {
     tag: "exit-us-stream",

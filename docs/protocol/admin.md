@@ -122,7 +122,8 @@ raydeck_admin /seats
 | --- | --- |
 | `GET`、`POST /exits` / `PUT`、`DELETE /exits/{id}` | 托管落地管理（支持多 IP 绑定 `listenIp`/`outboundIpv4`/`outboundIpv6` 与白名单配置 `whitelistEnabled`/`whitelistMode`/`whitelistExtraIps`，自动同步全局出口、向支持 `exit-v1` 的空闲落地机排队下发配置，并唤醒 UFW 白名单跟随；删除时关联规则退回 `block`） |
 | `POST /nodes/{id}/exits/sync` | 手动为指定落地机排队同步托管落地配置（`exit-v1`），未协商返回 `409 exit_unsupported`，繁忙返回 `409 node_busy` |
-| `GET`、`POST /outbounds` / `PUT`、`DELETE /outbounds/{id}` | 全局出口列表与增删改（`tag`、`name`、`protocol`、`address`、`port`、`configJson`、`remark`、`nodeIds`）；`configJson` 按 Xray 26.12 扁平出口格式保存，禁止记录正文 |
+| `GET`、`POST /outbounds` / `PUT`、`DELETE /outbounds/{id}` | 全局出口列表与增删改（`tag`、`name`、`protocol`、`address`、`port`、`configJson`、`remark`、`nodeIds`）；`configJson` 按 Xray 26.12 扁平出口格式保存，禁止记录正文；托管出口不支持通过 `PUT`/`DELETE /outbounds/{id}` 直接修改本体配置或删除 |
+| `PUT /outbounds/{id}/nodes` | 仅更新指定出口的部署线路机列表（`nodeIds` 数组，托管与外部出口通用），提交后自动唤醒关联节点的配置与白名单同步（返回 204） |
 | `POST /outbounds/reorder` | 提交 `outboundIds` 数组调整出口展示与生成顺序 |
 | `GET`、`POST /routing-rules` / `PUT`、`DELETE /routing-rules/{id}` | 按 `(priority, id)` 管理有序分流规则（支持 `domains`、`ips`、`ports`、`network`、`protocols`、`inboundTags`、`nodeIds`、`memberIds`、`autoAttachOutbound`） |
 | `POST /routing-rules/reorder` | 提交 `ruleIds` 数组重排优先级 1..N |

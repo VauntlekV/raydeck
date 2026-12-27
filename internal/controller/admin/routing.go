@@ -168,11 +168,20 @@ func saveOutbound(ctx context.Context, tx *sql.Tx, v outbound, create bool, now 
 		if v.ManagedExitID != "" {
 			return nil
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM outbound_nodes WHERE outbound_id=?", v.ID); err != nil {
+	}
+	return saveOutboundNodes(ctx, tx, v.ID, v.NodeIDs, create)
+}
+
+func saveOutboundNodes(ctx context.Context, tx *sql.Tx, id string, nodes []string, create bool) error {
+	if !create {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM outbound_nodes WHERE outbound_id=?", id); err != nil {
 			return err
 		}
 	}
-	_, err := tx.ExecContext(ctx, "INSERT INTO outbound_nodes SELECT ?,value FROM json_each(?)", v.ID, stringList(v.NodeIDs))
+	if len(nodes) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, "INSERT INTO outbound_nodes SELECT ?,value FROM json_each(?)", id, stringList(nodes))
 	return err
 }
 
@@ -301,6 +310,39 @@ func (s Service) routingRoutes(m *http.ServeMux) {
 			}
 		})
 	}
+	m.HandleFunc("PUT /outbounds/{id}/nodes", func(w http.ResponseWriter, r *http.Request) {
+		v, ok := read[struct {
+			NodeIDs []string `json:"nodeIds"`
+		}](w, r)
+		if !ok {
+			return
+		}
+		if v.NodeIDs == nil || !valid(v.NodeIDs...) {
+			done(w, ErrInput)
+			return
+		}
+		seen := make(map[string]bool, len(v.NodeIDs))
+		nodes := v.NodeIDs[:0]
+		for _, nid := range v.NodeIDs {
+			if !seen[nid] {
+				seen[nid] = true
+				nodes = append(nodes, nid)
+			}
+		}
+		ctx, id := r.Context(), r.PathValue("id")
+		err := s.write(ctx, func(tx *sql.Tx, t time.Time) error {
+			var exists int
+			if err := tx.QueryRowContext(ctx, "SELECT 1 FROM outbounds WHERE id=?", id).Scan(&exists); err != nil {
+				return err
+			}
+			if err := saveOutboundNodes(ctx, tx, id, nodes, false); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, "UPDATE outbounds SET updated_at=? WHERE id=?", t.UnixMilli(), id)
+			return err
+		})
+		done(w, err)
+	})
 	m.HandleFunc("DELETE /outbounds/{id}", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		err := s.write(ctx, func(tx *sql.Tx, t time.Time) error {

@@ -427,6 +427,14 @@ export function reorderOutbounds(outboundIds: string[]) {
   return request("admin/outbounds/reorder", "POST", { outboundIds });
 }
 
+export function updateOutboundNodes(outboundId: string, nodeIds: string[]) {
+  return request(
+    "admin/outbounds/" + encodeURIComponent(outboundId) + "/nodes",
+    "PUT",
+    { nodeIds },
+  );
+}
+
 export function reorderRoutingRules(ruleIds: string[]) {
   return request("admin/routing-rules/reorder", "POST", { ruleIds });
 }
