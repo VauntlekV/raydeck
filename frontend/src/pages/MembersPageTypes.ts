@@ -2,7 +2,6 @@ import type {
   Member,
   MemberLinkSummary,
   NodeInfo,
-  Outbound,
   Route,
   Seat,
   ToastItem,
@@ -14,7 +13,6 @@ export type MembersPageProps = {
   routes: Route[];
   nodes: NodeInfo[];
   links: MemberLinkSummary[];
-  outbounds: Outbound[];
   publicOrigin: string;
   initialFilter?: string;
   selectedMemberId: string;
@@ -32,7 +30,6 @@ export type MembersPageProps = {
     ipLimit: number | null;
     routeId: string;
     backupRouteId: string;
-    exitPolicy: string;
   }) => Promise<boolean>;
   onRenewSeat: (seat: Seat, addDays: number) => Promise<boolean>;
   onAdjustQuota: (
@@ -47,14 +44,12 @@ export type MembersPageProps = {
     seat: Seat,
     routeId: string,
     backupRouteId: string | null,
-    exitPolicy: string,
   ) => Promise<boolean>;
   onConfirmProposal: (proposalId: string) => Promise<boolean>;
   onCancelProposal: (proposalId: string) => Promise<boolean>;
   onSwitchRoute: (
     seat: Seat,
     targetRouteId: string,
-    exitPolicy: string,
   ) => Promise<boolean>;
   onRevokeAssignment: (assignmentId: string) => Promise<boolean>;
   onRefresh: () => Promise<void>;

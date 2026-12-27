@@ -185,7 +185,6 @@ export function MembersPage(props: MembersPageProps) {
     routes,
     nodes,
     links,
-    outbounds,
     publicOrigin,
     initialFilter,
     selectedMemberId,
@@ -245,7 +244,6 @@ export function MembersPage(props: MembersPageProps) {
   const [csIpPrev, setCsIpPrev] = useState("3");
   const [csRoute, setCsRoute] = useState("");
   const [csBackup, setCsBackup] = useState("");
-  const [csExit, setCsExit] = useState("direct");
 
   const [quickModal, setQuickModal] = useState<
     | { kind: "renew"; seatId: string; snapshot: Seat }
@@ -262,7 +260,6 @@ export function MembersPage(props: MembersPageProps) {
   const [qmResetDay, setQmResetDay] = useState("1");
   const [qmRoute, setQmRoute] = useState("");
   const [qmBackup, setQmBackup] = useState("");
-  const [qmExit, setQmExit] = useState("direct");
   const [customIpSeatId, setCustomIpSeatId] = useState<string | null>(null);
   const [customIpVal, setCustomIpVal] = useState("");
   const [busy, setBusy] = useState(false);
@@ -284,16 +281,6 @@ export function MembersPage(props: MembersPageProps) {
     () => Array.from(new Set(routes.map((r) => r.groupId))),
     [routes],
   );
-
-  const exitOptions = useMemo(() => {
-    const base = [{ tag: "direct", name: "直连" }];
-    for (const o of outbounds) {
-      if (o.tag !== "block" && o.tag !== "direct") {
-        base.push({ tag: o.tag, name: o.name });
-      }
-    }
-    return base;
-  }, [outbounds]);
 
   const seatsByMember = useMemo(() => {
     const map = new Map<string, Seat[]>();
@@ -493,7 +480,6 @@ export function MembersPage(props: MembersPageProps) {
     const pool = gRoutes.length > 0 ? gRoutes : routes;
     setQmRoute(seat.current?.routeId ?? pool[0]?.id ?? "");
     setQmBackup(seat.current?.backupRouteId ?? "");
-    setQmExit(seat.current?.exitPolicy ?? "direct");
     setQuickModal({ kind: "assign", seatId: seat.id, snapshot: seat });
   };
 
@@ -506,7 +492,6 @@ export function MembersPage(props: MembersPageProps) {
         (r) => r.groupId === seat.groupId && r.id !== seat.current?.routeId,
       );
     setQmRoute(alt?.id ?? "");
-    setQmExit(seat.current?.exitPolicy ?? "direct");
     setQuickModal({ kind: "switch", seatId: seat.id, snapshot: seat });
   };
 
@@ -836,7 +821,7 @@ export function MembersPage(props: MembersPageProps) {
                   : pendingRoute
                     ? `待生效 ${pendingRoute.nodeId} / ${pendingRoute.inboundTag}`
                     : "未分配线路"}
-                {seat.current?.exitPolicy
+                {seat.current?.exitPolicy && seat.current.exitPolicy !== "direct"
                   ? ` → ${seat.current.exitPolicy}`
                   : ""}
               </div>
@@ -1311,7 +1296,6 @@ export function MembersPage(props: MembersPageProps) {
                         setCsIpPrev("3");
                         setCsRoute(gRoutes[0]?.id ?? "");
                         setCsBackup(gRoutes[1]?.id ?? "");
-                        setCsExit("direct");
                         setCreateSeatOpen(true);
                       }}
                     >
@@ -1840,7 +1824,6 @@ export function MembersPage(props: MembersPageProps) {
                       ipLimit: csIp.trim() ? Math.max(1, Number(csIp)) : null,
                       routeId: csRoute,
                       backupRouteId: csBackup,
-                      exitPolicy: csExit,
                     });
                     if (ok) setCreateSeatOpen(false);
                   } finally {
@@ -2032,23 +2015,6 @@ export function MembersPage(props: MembersPageProps) {
               </select>
             </div>
           </div>
-          <div className="field">
-            <label>出口策略（入站授权默认出口）</label>
-            <select
-              className="hw-select"
-              value={csExit}
-              onChange={(e) => setCsExit(e.target.value)}
-            >
-              {exitOptions.map((o) => (
-                <option key={o.tag} value={o.tag}>
-                  {o.tag} · {o.name}
-                </option>
-              ))}
-            </select>
-            <div className="field-hint">
-              对应节点入站托管授权策略；如需按域名/端口将该车友定向转发到落地出口，请在「出口与分流」添加成员规则。
-            </div>
-          </div>
         </Modal>
 
         {/* Quick Actions Modal */}
@@ -2128,18 +2094,13 @@ export function MembersPage(props: MembersPageProps) {
                       ok = await props.onUpdateResetDay(quickSeat.id, day);
                     } else if (quickModal.kind === "switch") {
                       if (qmRoute) {
-                        ok = await props.onSwitchRoute(
-                          quickSeat,
-                          qmRoute,
-                          qmExit,
-                        );
+                        ok = await props.onSwitchRoute(quickSeat, qmRoute);
                       }
                     } else if (qmRoute) {
                       ok = await props.onAssignRoute(
                         quickSeat,
                         qmRoute,
                         qmBackup || null,
-                        qmExit,
                       );
                     }
                     if (ok) setQuickModal(null);
@@ -2362,22 +2323,6 @@ export function MembersPage(props: MembersPageProps) {
                     ))}
                 </select>
               </div>
-              {!quickSeat.current && (
-                <div className="field">
-                  <label>出口策略</label>
-                  <select
-                    className="hw-select"
-                    value={qmExit}
-                    onChange={(e) => setQmExit(e.target.value)}
-                  >
-                    {exitOptions.map((o) => (
-                      <option key={o.tag} value={o.tag}>
-                        {o.tag} · {o.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
             </>
           )}
           {quickModal?.kind === "switch" && quickSeat && (
@@ -2405,20 +2350,6 @@ export function MembersPage(props: MembersPageProps) {
                         [{r.groupId}] {r.nodeId} / {r.inboundTag}
                       </option>
                     ))}
-                </select>
-              </div>
-              <div className="field">
-                <label>出口策略</label>
-                <select
-                  className="hw-select"
-                  value={qmExit}
-                  onChange={(e) => setQmExit(e.target.value)}
-                >
-                  {exitOptions.map((o) => (
-                    <option key={o.tag} value={o.tag}>
-                      {o.tag} · {o.name}
-                    </option>
-                  ))}
                 </select>
               </div>
             </>

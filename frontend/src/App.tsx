@@ -485,7 +485,6 @@ export function App() {
     ipLimit: number | null;
     routeId: string;
     backupRouteId: string;
-    exitPolicy: string;
   }) => {
     try {
       const expiresAt = p.days <= 0 ? 0 : Date.now() + p.days * DAY;
@@ -504,7 +503,7 @@ export function App() {
           {
             routeId: p.routeId,
             backupRouteId: p.backupRouteId || null,
-            exitPolicy: p.exitPolicy || "direct",
+            exitPolicy: "direct",
           },
         );
       }
@@ -640,7 +639,6 @@ export function App() {
     seat: Seat,
     routeId: string,
     backupRouteId: string | null,
-    exitPolicy: string,
   ) => {
     try {
       if (seat.current) {
@@ -660,7 +658,7 @@ export function App() {
           {
             routeId,
             backupRouteId,
-            exitPolicy: exitPolicy || "direct",
+            exitPolicy: "direct",
           },
         );
         await refreshAll();
@@ -708,7 +706,6 @@ export function App() {
   const handleSwitchRoute = async (
     seat: Seat,
     targetRouteId: string,
-    exitPolicy: string,
   ) => {
     if (!seat.current) return false;
     try {
@@ -721,7 +718,7 @@ export function App() {
             request: reqId,
             source: seat.current.id,
             route: targetRouteId,
-            exit: exitPolicy || "direct",
+            exit: "direct",
           },
         ],
       );
@@ -1813,7 +1810,6 @@ export function App() {
               routes={routes}
               nodes={nodes}
               links={links}
-              outbounds={outbounds}
               publicOrigin={system?.publicOrigin || ""}
               initialFilter={memberInitialFilter}
               selectedMemberId={selectedMemberId}
