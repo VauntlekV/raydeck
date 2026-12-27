@@ -43,6 +43,7 @@ button {
 }
 
 button:focus-visible,
+a.key:focus-visible,
 input:focus-visible,
 select:focus-visible {
   outline: 2px solid var(--signal);
@@ -374,6 +375,8 @@ select:focus-visible {
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
   background: var(--plate);
   color: var(--ink);
   border: 1px solid var(--seam-strong);

@@ -588,9 +588,13 @@ function totp(key, offset = 0) {
     // Subscription drawer (initially unset public origin must block copying invalid link)
     await click("订阅与自助查询");
     await wait("尚未配置订阅公开域名");
-    await wait("重置查询");
+    await wait("重置订阅");
+    if (await page.getByRole("button", { name: "自助查询页预览" }).count())
+      throw Error("lookup preview tab should be removed");
+    if (await page.getByRole("button", { name: "重置查询" }).count())
+      throw Error("reset lookup button should be removed");
     await click("节点预览");
-    await page.locator(".code-box").waitFor();
+    await wait("当前无已发布生效节点");
     await page.getByRole("button", { name: "关闭抽屉" }).click();
 
     // Open VM seat & confirm local proposal
@@ -740,6 +744,41 @@ function totp(key, offset = 0) {
     await page.setViewportSize({ width: 1440, height: 900 });
     await clickNav("订阅");
     await wait("https://sub.example.invalid");
+    const subCard = page.locator(".plate-card").filter({ hasText: "测试车友" });
+    await subCard.getByRole("button", { name: "通用订阅" }).waitFor();
+    await subCard.getByRole("button", { name: "打开网页" }).waitFor();
+    if (
+      (await subCard.getByRole("button", { name: "Mihomo" }).count()) ||
+      (await subCard.getByRole("button", { name: "查询页" }).count())
+    )
+      throw Error("Mihomo/lookup buttons should be removed from subscription card");
+    await clickNav("车友与车位");
+    await click("订阅与自助查询");
+    const unifiedInput = page.getByLabel("通用订阅链接", { exact: true });
+    const unifiedUrl = await unifiedInput.inputValue();
+    if (!unifiedUrl.startsWith("https://sub.example.invalid/sub/"))
+      throw Error("unexpected unified subscription url");
+    const openLink = page.locator(".drawer-body a.key", { hasText: "打开" });
+    if ((await openLink.getAttribute("href")) !== unifiedUrl)
+      throw Error("subscription open link href mismatch");
+    if (
+      (await page.getByText("Mihomo 专用链接").count()) ||
+      (await page.getByText("免登录自助查询链接").count())
+    )
+      throw Error("Mihomo/lookup fields should be removed from drawer");
+    await click("节点预览");
+    await page.route("**/api/admin/members/*/preview", (route) =>
+      route.fulfill({ json: "vless://11111111-1111-1111-1111-111111111111@demo.invalid:8443?encryption=none#VM" }),
+    { times: 1 });
+    await page.getByRole("button", { name: "关闭抽屉" }).click();
+    await click("订阅与自助查询");
+    await click("节点预览");
+    const previewInput = page.locator(".drawer-body input.hw-input.mono").first();
+    if (!(await previewInput.inputValue()).startsWith("vless://"))
+      throw Error("node preview should render input field");
+    await page.locator(".drawer-body").getByRole("button", { name: "复制" }).first().click();
+    await wait("已复制 VM 节点链接");
+    await page.getByRole("button", { name: "关闭抽屉" }).click();
     await page.getByRole("button", { name: "退出登录" }).click();
     await wait("机主登录");
     await page.reload();

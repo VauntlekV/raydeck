@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Copy,
   Edit3,
+  ExternalLink,
   History,
   Link2,
   Minus,
@@ -26,7 +27,6 @@ import {
   daysUntil,
   formatBytes,
   formatDate,
-  formatExpiry,
   formatQuota,
   formatRelative,
   getResetDay,
@@ -44,6 +44,43 @@ import { UsageReviewModal } from "../components/UsageReviewModal";
 import { buildMemberSubscriptionUrls } from "../publicOrigin";
 
 const IP_LIMIT_PRESETS: (number | null)[] = [null, 2, 3, 4, 5];
+
+const PREVIEW_PROTO_LABELS: Record<string, string> = {
+  vless: "VLESS",
+  ss: "Shadowsocks",
+  hysteria2: "Hysteria 2",
+  hy2: "Hysteria 2",
+  hysteria: "Hysteria 2",
+  trojan: "Trojan",
+  vmess: "VMess",
+};
+
+function parsePreviewNodes(preview: string) {
+  return preview
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"))
+    .map((uri, idx) => {
+      const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(uri);
+      const scheme = schemeMatch ? schemeMatch[1].toLowerCase() : "";
+      const proto = scheme ? PREVIEW_PROTO_LABELS[scheme] ?? scheme.toUpperCase() : "";
+      const hashIdx = uri.lastIndexOf("#");
+      let name = "";
+      if (hashIdx !== -1) {
+        const raw = uri.slice(hashIdx + 1).trim();
+        if (raw) {
+          try {
+            name = decodeURIComponent(raw);
+          } catch {
+            name = raw;
+          }
+        }
+      }
+      const baseName = name || `节点 ${idx + 1}`;
+      const label = proto ? `${baseName}（${proto}）` : baseName;
+      return { uri, label, copyLabel: `${baseName} 节点链接` };
+    });
+}
 
 function seatLed(seat: Seat): "on" | "warn" | "fault" | "off" {
   if (
@@ -159,7 +196,7 @@ export function MembersPage(props: MembersPageProps) {
   const [subDrawerMemberId, setSubDrawerMemberId] = useState<string | null>(
     null,
   );
-  const [subTab, setSubTab] = useState<"links" | "vless" | "lookup">("links");
+  const [subTab, setSubTab] = useState<"links" | "vless">("links");
   const [subLink, setSubLink] = useState<LinkSet | null>(null);
   const [subPreview, setSubPreview] = useState<string>("");
   const [subLoading, setSubLoading] = useState(false);
@@ -335,7 +372,7 @@ export function MembersPage(props: MembersPageProps) {
   // Load subscription links & preview when drawer opens
   const fetchSubDrawer = async (
     memberId: string,
-    reset: "" | "subscription" | "lookup" = "",
+    reset: "" | "subscription" = "",
   ) => {
     setSubLoading(true);
     try {
@@ -343,12 +380,7 @@ export function MembersPage(props: MembersPageProps) {
       setSubLink(l);
       if (reset) {
         await props.onRefresh();
-        onToast(
-          reset === "subscription"
-            ? "旧订阅链接已作废并重新生成"
-            : "旧查询链接已作废并重新生成",
-          "success",
-        );
+        onToast("旧订阅链接已作废并重新生成", "success");
       }
       const preview = await loadMemberPreview(memberId).catch(() => "");
       setSubPreview(preview);
@@ -1437,10 +1469,9 @@ export function MembersPage(props: MembersPageProps) {
           tabs={[
             { id: "links", label: "订阅链接" },
             { id: "vless", label: "节点预览" },
-            { id: "lookup", label: "自助查询页预览" },
           ]}
           activeTab={subTab}
-          onTabChange={(id) => setSubTab(id as "links" | "vless" | "lookup")}
+          onTabChange={(id) => setSubTab(id as "links" | "vless")}
         >
           {subLoading && <div className="hw-info-box">正在加载订阅信息…</div>}
 
@@ -1483,40 +1514,38 @@ export function MembersPage(props: MembersPageProps) {
                     </div>
                   );
                 }
-                return [
-                  {
-                    label: "统一订阅链接（Mihomo / VLESS / 浏览器自适应）",
-                    url: urls.unified,
-                    short: "统一订阅",
-                  },
-                  {
-                    label: "Mihomo 专用链接",
-                    url: urls.mihomo,
-                    short: "Mihomo 订阅",
-                  },
-                  {
-                    label: "免登录自助查询链接",
-                    url: urls.lookup,
-                    short: "自助查询",
-                  },
-                ].map((item) => (
-                  <div className="field" key={item.label}>
-                    <label>{item.label}</label>
-                    <div style={{ display: "flex", gap: 8 }}>
+                return (
+                  <div className="field">
+                    <label>通用订阅链接（Mihomo / VLESS / 浏览器自适应）</label>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                       <input
                         className="hw-input mono"
+                        style={{ minWidth: 0, flex: 1 }}
                         readOnly
-                        value={item.url}
+                        aria-label="通用订阅链接"
+                        value={urls.unified}
                       />
                       <button
+                        type="button"
                         className="key"
-                        onClick={() => copyText(item.url, item.short)}
+                        style={{ flexShrink: 0 }}
+                        onClick={() => copyText(urls.unified, "通用订阅")}
                       >
                         <Copy size={14} /> 复制
                       </button>
+                      <a
+                        className="key"
+                        style={{ flexShrink: 0 }}
+                        href={urls.unified}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="在新标签页打开订阅网页"
+                      >
+                        <ExternalLink size={14} /> 打开
+                      </a>
                     </div>
                   </div>
-                ));
+                );
               })()}
               <div
                 className="plate-card"
@@ -1543,65 +1572,73 @@ export function MembersPage(props: MembersPageProps) {
                   >
                     <RefreshCw size={14} /> 重置订阅
                   </button>
-                  <button
-                    className="key key-sm"
-                    disabled={subLoading}
-                    onClick={() => void fetchSubDrawer(subMember.id, "lookup")}
-                  >
-                    重置查询
-                  </button>
                 </div>
               </div>
             </>
           )}
 
-          {subMember && subTab === "vless" && (
-            <div className="code-box">
-              {subPreview || "# 当前无已发布生效节点"}
-            </div>
-          )}
-
-          {subMember && subTab === "lookup" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {(seatsByMember.get(subMember.id) ?? []).map((s) => (
-                <div className="plate-card" key={s.id}>
+          {subMember && subTab === "vless" && !subLoading && (() => {
+            const previewNodes = parsePreviewNodes(subPreview);
+            if (previewNodes.length === 0) {
+              return (
+                <div className="plate-card" style={{ color: "var(--ink-2)" }}>
+                  当前无已发布生效节点
+                </div>
+              );
+            }
+            return (
+              <>
+                {previewNodes.length > 1 && (
                   <div
                     style={{
                       display: "flex",
-                      justifyContent: "space-between",
                       alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
                     }}
                   >
-                    <strong style={{ fontSize: 16 }}>{s.groupId}</strong>
-                    <strong className="num">
-                      {isUnlimitedQuota(s.quotaBytes)
-                        ? "不限流量"
-                        : `${formatBytes(s.remainingBytes)} / ${formatBytes(s.quotaBytes)}`}
-                    </strong>
+                    <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)" }}>
+                      共 {previewNodes.length} 个已发布生效节点
+                    </span>
+                    <button
+                      type="button"
+                      className="key key-sm"
+                      onClick={() =>
+                        copyText(
+                          previewNodes.map((n) => n.uri).join("\n"),
+                          "全部节点链接",
+                        )
+                      }
+                    >
+                      <Copy size={13} /> 复制全部
+                    </button>
                   </div>
-                  <SegmentedMeter
-                    remaining={s.remainingBytes}
-                    total={s.quotaBytes}
-                    led={seatLed(s)}
-                    unlimited={isUnlimitedQuota(s.quotaBytes)}
-                  />
-                  <div
-                    className="num"
-                    style={{
-                      fontSize: 13.5,
-                      fontWeight: 600,
-                      color: "var(--ink-2)",
-                    }}
-                  >
-                    {isUnlimitedExpiry(s.expiresAt)
-                      ? "长期有效"
-                      : `到期 ${formatExpiry(s.expiresAt)}`}{" "}
-                    · 下次重置 {formatDate(s.resetsAt)}
+                )}
+                {previewNodes.map((item, idx) => (
+                  <div className="field" key={`${idx}-${item.uri}`}>
+                    <label>{item.label}</label>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <input
+                        className="hw-input mono"
+                        style={{ minWidth: 0, flex: 1 }}
+                        readOnly
+                        aria-label={item.label}
+                        value={item.uri}
+                      />
+                      <button
+                        type="button"
+                        className="key"
+                        style={{ flexShrink: 0 }}
+                        onClick={() => copyText(item.uri, item.copyLabel)}
+                      >
+                        <Copy size={14} /> 复制
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
+                ))}
+              </>
+            );
+          })()}
         </Drawer>
 
         {/* Add Member Modal */}
