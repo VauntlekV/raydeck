@@ -71,6 +71,8 @@ func TestUpgradeSeatLedgerV28(t *testing.T) {
  INSERT INTO assignments VALUES('a','s','g','r',NULL,'direct',11,NULL);
  INSERT INTO pending_assignments VALUES('p','s','g','r',NULL,'direct',12);
  INSERT INTO policies(assignment,seat_id,route_id,exit_policy,payload) VALUES('a','s','r','direct','{}');
+ INSERT INTO usage_watermarks VALUES('a',10,1,5,6,11,1),('a',40,1,2,3,41,1);
+ INSERT INTO usage_anomalies VALUES('a',40,2,1,3,42);
  INSERT INTO legacy_clients VALUES('l','n','account','in','','',1,100,50,5,6,2,0,'','s','r',11,5,6);`)
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
@@ -87,7 +89,9 @@ func TestUpgradeSeatLedgerV28(t *testing.T) {
 			t.Fatal(q, err)
 		}
 	}
-	check(`SELECT user_version=29 AND foreign_keys=1 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check) FROM pragma_user_version,pragma_foreign_keys`)
+	check(`SELECT user_version=30 AND foreign_keys=1 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check) FROM pragma_user_version,pragma_foreign_keys`)
+	check(`SELECT review=0 FROM usage_watermarks WHERE assignment='a' AND period=10`)
+	check(`SELECT review=1 FROM usage_watermarks WHERE assignment='a' AND period=40`)
 	check(`SELECT s.ip_block_until=123 AND s.quota_bytes=100 AND s.ip_limit=2 AND t.expires_at=50 AND m.reset_day=11
  AND u.carried=7 AND u.upload_bytes=5 AND u.download_bytes=6 AND u.quota_bytes=90 AND q.previous_bytes=100
  FROM active_seats s JOIN terms t ON t.seat_id=s.id JOIN seat_meta m USING(seat_id)

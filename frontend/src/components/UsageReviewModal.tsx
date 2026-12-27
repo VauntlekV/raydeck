@@ -347,8 +347,8 @@ export function UsageReviewModal({
       wide
       title={
         seat
-          ? `流量核对与结算 · ${seat.groupId}${memberName ? ` (${memberName})` : ""}`
-          : "流量核对与结算"
+          ? `${seat.review ? "流量异常核对" : "流量结算记录"} · ${seat.groupId}${memberName ? ` (${memberName})` : ""}`
+          : "流量异常核对"
       }
       footer={
         <>
@@ -412,10 +412,10 @@ export function UsageReviewModal({
             >
               <CheckCircle2 size={22} color="var(--power-led)" />
               <div style={{ fontWeight: 700, fontSize: 14 }}>
-                当前无待核对异常
+                当前无计数异常
               </div>
               <div style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
-                该车位累计计量水位正常，无需人工结算。
+                日常重启、配置发布与跨月重置均自动续算，仅在节点上报计数倒退或同序号冲突时才需要人工核对。
               </div>
             </div>
           ) : (
@@ -555,7 +555,7 @@ export function UsageReviewModal({
                         </>
                       ) : (
                         <span style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
-                          节点上报基线重建（无拒收快照）
+                          历史遗留待核对标记（无拒收快照，可直接忽略清除）
                         </span>
                       )}
                     </div>

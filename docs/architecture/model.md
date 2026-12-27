@@ -1,6 +1,6 @@
 # 数据模型与迁移演进
 
-主控与 Agent 维护各自独立的 SQLite 数据库，启动时启用外键并按三位编号顺序执行迁移，使用 `PRAGMA user_version` 记录版本。当前基线为 **主控 `023`**（[migrations/controller](../../migrations/controller)）与 **Agent `006`**（[migrations/agent](../../migrations/agent)）。已发布迁移严格只追加，不改写或删除历史 SQL。
+主控与 Agent 维护各自独立的 SQLite 数据库，启动时启用外键并按三位编号顺序执行迁移，使用 `PRAGMA user_version` 记录版本。当前基线为 **主控 `030`**（[migrations/controller](../../migrations/controller)）与 **Agent `006`**（[migrations/agent](../../migrations/agent)）。已发布迁移严格只追加，不改写或删除历史 SQL。
 
 ## 1. 权益、周期与使用量
 

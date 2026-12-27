@@ -81,9 +81,9 @@ func Record(ctx context.Context, tx *sql.Tx, node string, u protocol.Usage, now 
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO usage_watermarks(assignment,period,seq,upload,download,sampled,review)
- VALUES(?,?,?,?,?,?,?) ON CONFLICT(assignment,period) DO UPDATE SET
- seq=excluded.seq,upload=excluded.upload,download=excluded.download,sampled=excluded.sampled,review=max(review,excluded.review)`,
-		u.Assignment, u.Period, u.Sequence, u.Upload, u.Download, u.Sampled, u.Review)
+ VALUES(?,?,?,?,?,?,0) ON CONFLICT(assignment,period) DO UPDATE SET
+ seq=excluded.seq,upload=excluded.upload,download=excluded.download,sampled=excluded.sampled`,
+		u.Assignment, u.Period, u.Sequence, u.Upload, u.Download, u.Sampled)
 	return err
 }
 

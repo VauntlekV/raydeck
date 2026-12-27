@@ -808,13 +808,15 @@ export function MembersPage(props: MembersPageProps) {
                 >
                   调整重置日期
                 </button>
-                <button
-                  className={`key key-sm${seat.review ? " key-signal" : ""}`}
-                  onClick={() => setReviewSeatId(seat.id)}
-                >
-                  <Scale size={13} />
-                  {seat.review ? "流量核对" : "核对与结算"}
-                </button>
+                {seat.review && (
+                  <button
+                    className="key key-sm key-signal"
+                    onClick={() => setReviewSeatId(seat.id)}
+                  >
+                    <Scale size={13} />
+                    流量异常核对
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1446,6 +1448,27 @@ export function MembersPage(props: MembersPageProps) {
           title={historySeat ? `历史账单 · ${historySeat.groupId}` : ""}
           subtitle="按计费周期倒序记录"
         >
+          {historySeat && (
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "flex-end",
+                marginBottom: 4,
+              }}
+            >
+              <button
+                className={`key key-sm${historySeat.review ? " key-signal" : ""}`}
+                onClick={() => {
+                  const id = historySeat.id;
+                  setHistorySeatId(null);
+                  setReviewSeatId(id);
+                }}
+              >
+                <Scale size={13} />
+                {historySeat.review ? "处理流量异常" : "查看异常结算记录"}
+              </button>
+            </div>
+          )}
           {historyLoading && <div className="hw-info-box">正在加载历史账本…</div>}
           {!historyLoading && historyItems.length === 0 && (
             <div
@@ -1471,12 +1494,12 @@ export function MembersPage(props: MembersPageProps) {
                   <span
                     className={`spec-tag${p.review ? " spec-tag-fault" : ""}`}
                   >
-                    {idx === 0
-                      ? isUnlimitedQuota(p.quotaBytes)
-                        ? "最新期 · 不限流量"
-                        : `最新期 · 余 ${formatBytes(p.remainingBytes)}`
-                      : p.review
-                        ? "含待核对"
+                    {p.review
+                      ? "计数异常待核对"
+                      : idx === 0
+                        ? isUnlimitedQuota(p.quotaBytes)
+                          ? "最新期 · 不限流量"
+                          : `最新期 · 余 ${formatBytes(p.remainingBytes)}`
                         : isUnlimitedQuota(p.quotaBytes)
                           ? "不限流量"
                           : `余 ${formatBytes(p.remainingBytes)}`}

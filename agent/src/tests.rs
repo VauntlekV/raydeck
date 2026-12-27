@@ -206,7 +206,14 @@ fn cumulative_and_restart() -> Result<()> {
     };
     record(1100, "a", Some((20, 50)))?;
     record(1200, "a", Some((20, 50)))?;
-    assert!(record(1150, "a", Some((30, 50))).is_err());
+    assert_eq!(
+        db.query_row("SELECT sampled FROM counters", [], |r| r.get::<_, i64>(0))?,
+        1100
+    );
+    assert_eq!(
+        record(1150, "a", Some((30, 50))).unwrap_err().to_string(),
+        "stale sample"
+    );
     assert!(record(1300, "a", None).is_err());
     record(1400, "a", Some((3, 55)))?;
     record(1500, "b", Some((21, 1)))?;
@@ -222,31 +229,67 @@ fn cumulative_and_restart() -> Result<()> {
                 r.get::<_, i64>(4)?
             ))
         )?,
-        (44, 56, true, 3, 0)
+        (44, 56, false, 3, 0)
     );
     assert!(!p.enabled(&db, 1600, &[])?);
     assert!(p.enabled(&db, 3_000_000_000, &[])?);
     Ok(())
 }
 #[test]
-fn zero_after_generation_change_still_requires_review() -> Result<()> {
+fn zero_delta_only_updates_counters() -> Result<()> {
     let (_dir, db, c, p) = fixture()?;
     p.install(&db, &c)?;
     let mut idle = HashMap::new();
-    for (at, epoch) in [(1100, "a"), (1200, "b")] {
+    let mut record = |at, epoch: &str, up| {
         p.record(
             &db,
             &Sample {
                 at,
                 generation: epoch.into(),
-                counts: Some((0, 0)),
+                counts: Some((up, 0)),
+                ips: vec![],
+            },
+            &mut idle,
+        )
+    };
+    record(1100, "a", 0)?;
+    record(1200, "b", 0)?;
+    record(1300, "b", 0)?;
+    assert!(db.query_row(
+        "SELECT sampled=1200 AND generation='b' AND NOT EXISTS(SELECT 1 FROM totals) FROM counters",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
+    record(1400, "b", 5)?;
+    record(1500, "c", 0)?;
+    record(1600, "c", 3)?;
+    assert!(db.query_row(
+        "SELECT upload=8 AND download=0 AND seq=2 AND review=0 FROM totals",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
+    Ok(())
+}
+
+#[test]
+fn period_and_expiry_boundaries_keep_counting() -> Result<()> {
+    let (_dir, db, c, p) = fixture()?;
+    p.install(&db, &c)?;
+    let mut idle = HashMap::new();
+    for (at, up) in [(1100, 2), (3_000_000_000, 5), (p.expires, 9)] {
+        p.record(
+            &db,
+            &Sample {
+                at,
+                generation: "a".into(),
+                counts: Some((up, 0)),
                 ips: vec![],
             },
             &mut idle,
         )?;
     }
     assert!(db.query_row(
-        "SELECT review AND upload=0 AND download=0 FROM totals",
+        "SELECT count(*)=2 AND sum(upload)=9 AND max(seq)=2 AND max(review)=0 FROM totals",
         [],
         |r| r.get::<_, bool>(0)
     )?);

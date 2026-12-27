@@ -652,11 +652,12 @@ function totp(key, offset = 0) {
     await vmSeat.getByText(/每月 15 号重置/).waitFor();
     await vmSeat.getByRole("button", { name: "3", exact: true }).click();
     await vmSeat.getByText("IP ≤3").waitFor();
+    if (await vmSeat.getByRole("button", { name: /核对|结算/ }).count())
+      throw Error("healthy seat should not expose manual reconciliation button");
     await vmSeat.getByRole("button", { name: "历史账单" }).click();
     await page.getByText(/最新期/).waitFor();
-    await page.getByRole("button", { name: "关闭抽屉" }).click();
-    await vmSeat.getByRole("button", { name: "核对与结算" }).click();
-    await wait("当前无待核对异常");
+    await click("查看异常结算记录");
+    await wait("当前无计数异常");
     await click("已结算记录 (0)");
     await wait("暂无人工结算记录");
     await click("关闭");

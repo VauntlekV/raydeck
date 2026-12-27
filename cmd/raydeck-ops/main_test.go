@@ -120,13 +120,13 @@ func TestStageValidation(t *testing.T) {
 	must(t, stage(target, "n", source))
 	var id string
 	must(t, db.QueryRow("SELECT id FROM legacy_clients WHERE issue=''").Scan(&id))
-	for _, version := range []string{"24", "25", "26", "27", "28", "29"} {
+	for _, version := range []string{"24", "25", "26", "27", "28", "29", "30"} {
 		exec(t, db, "PRAGMA user_version="+version)
 		must(t, validate(db, &manifest{Role: "controller"}))
 		must(t, stage(target, "n", source))
 	}
 	must(t, db.QueryRow("SELECT id FROM legacy_clients WHERE issue=''").Scan(&id))
-	for _, version := range []string{"11", "30"} {
+	for _, version := range []string{"11", "31"} {
 		exec(t, db, "PRAGMA user_version="+version)
 		if stage(target, "n", source) == nil {
 			t.Fatal("accepted unsupported version", version)

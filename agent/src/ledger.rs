@@ -336,25 +336,20 @@ params![id,p.version,p.opened,p.expires,p.quota,p.override_start,p.override_byte
             return Ok(());
         }
         ensure!(s.at > last, "stale sample");
-        let reset = changed || up < u || down < d;
-        if !reset && (up, down) == (u, d) && durable >= period {
+        if !first && !changed && (up, down) == (u, d) {
             idle.insert(id.clone(), s.at);
             return Ok(());
         }
-        if reset || (up, down) != (u, d) {
-            let review = reset
-                || if first {
-                    period > self.opened
-                } else {
-                    last < period
-                }
-                || (self.expires > 0 && s.at >= self.expires);
-            tx.execute("INSERT INTO totals(assignment,period,upload,download,sampled,review,seq)
-  VALUES(?,?,?,?,?,?,1)
-  ON CONFLICT(assignment,period) DO UPDATE
-  SET
-  upload=upload+excluded.upload,download=download+excluded.download,sampled=excluded.sampled,review=max(review,excluded.review),seq=seq+1",
-(id,period,if changed||up<u{up}else{up-u},if changed||down<d{down}else{down-d},s.at,review))?;
+        let delta_up = if changed || up < u { up } else { up - u };
+        let delta_down = if changed || down < d { down } else { down - d };
+        if delta_up > 0 || delta_down > 0 {
+            tx.execute(
+                "INSERT INTO totals(assignment,period,upload,download,sampled,review,seq)
+  VALUES(?,?,?,?,?,0,1)
+  ON CONFLICT(assignment,period) DO UPDATE SET
+  upload=upload+excluded.upload,download=download+excluded.download,sampled=excluded.sampled,review=0,seq=seq+1",
+                (id, period, delta_up, delta_down, s.at),
+            )?;
         }
         tx.execute(
             "INSERT OR REPLACE INTO counters VALUES(?,?,?,?,?)",
