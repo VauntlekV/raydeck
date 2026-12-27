@@ -20,7 +20,7 @@ fn hello_region_is_optional() {
     assert_eq!(json!(hello)["region"], "日本东京");
 }
 
-fn fixture() -> Result<(tempfile::TempDir, Connection, Config, Policy)> {
+pub(super) fn fixture() -> Result<(tempfile::TempDir, Connection, Config, Policy)> {
     let dir = tempfile::tempdir()?;
     let db = ledger::open(dir.path().join("test.db").to_str().unwrap())?;
     let c = serde_json::from_str(include_str!("../../configs/managed-xray.example.json"))?;
@@ -311,6 +311,27 @@ fn leap_month_anchor() -> Result<()> {
     assert!(!p.enabled(&db, p.override_start, &[])?);
     assert!(!p.enabled(&db, ms("2024-03-30T23:59:59+08:00"), &[])?);
     assert!(p.enabled(&db, ms("2024-03-31T00:00:00+08:00"), &[])?);
+    Ok(())
+}
+
+#[test]
+fn restore_client_only_tag_in_publisher_mode() -> Result<()> {
+    let (dir, db, mut cfg, p) = fixture()?;
+    p.install(&db, &cfg)?;
+    cfg.inbounds.clear();
+    publish::store_spec(
+        &db,
+        &ledger::Inbound {
+            tag: "other".into(),
+            ..Default::default()
+        },
+    )?;
+    publish::reconcile_specs(&db, &mut cfg)?;
+    assert!(cfg.inbounds.is_empty());
+    cfg.config_dir = dir.path().to_owned();
+    publish::reconcile_specs(&db, &mut cfg)?;
+    assert_eq!(cfg.inbounds.len(), 2);
+    assert_eq!(cfg.inbound(&p)?.protocol, "vless");
     Ok(())
 }
 

@@ -179,8 +179,20 @@ pub struct Edit {
     listen: String,
     server_port: i64,
 }
+pub fn valid_tag(tag: &str, root: &Value) -> bool {
+    !tag.trim().is_empty()
+        && tag == tag.trim()
+        && tag.len() <= 128
+        && !tag
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '>')
+        && tag != "api"
+        && root["api"]["tag"] != tag
+        && !tag.starts_with("raydeck-exit-in:")
+}
+
 pub fn remove(root: &mut Value, tag: &str, allowed: &[Inbound]) -> Result<bool> {
-    ensure!(!tag.trim().is_empty() && tag != "api" && root["api"]["tag"] != tag);
+    ensure!(valid_tag(tag, root), "invalid inbound tag");
     let list = root
         .get_mut("inbounds")
         .and_then(Value::as_array_mut)
@@ -911,6 +923,29 @@ mod tests {
         assert_eq!(root["inbounds"], json!([other]));
         Ok(())
     }
+    #[test]
+    fn reject_reserved_and_invalid_tags() {
+        let mut root = json!({"api":{"tag":"control"},"inbounds":[]});
+        assert!(valid_tag(&"a".repeat(128), &root));
+        for tag in [
+            "",
+            " ",
+            "api",
+            "control",
+            "raydeck-exit-in:foo",
+            " a",
+            "a ",
+            "a b",
+            "a\u{3000}b",
+            "a\u{80}b",
+            "a>b",
+            &"界".repeat(43),
+        ] {
+            assert!(!valid_tag(tag, &root));
+            assert!(remove(&mut root, tag, &[]).is_err());
+        }
+    }
+
     #[test]
     fn recreate_approved_after_remove() -> Result<()> {
         let (mut root, _, mut allowed) = fixture();

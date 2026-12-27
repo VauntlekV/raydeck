@@ -16,7 +16,7 @@ func changeRoute(ctx context.Context, tx *sql.Tx, id string, next *NewRoute, at 
 		return err
 	}
 	if next != nil {
-		if !valid(next.GroupID, next.NodeID, next.InboundTag) {
+		if !valid(next.GroupID, next.NodeID) || !validInboundTag(next.InboundTag) {
 			return ErrInput
 		}
 		if old == *next {

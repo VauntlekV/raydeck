@@ -81,6 +81,74 @@ fn retain_intent_until_definitive_rejection() -> Result<()> {
 }
 
 #[tokio::test]
+async fn dynamic_inbound_publication_and_recovery() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, db, mut cfg, mut policy) = crate::tests::fixture()?;
+    cfg.config_dir = dir.path().into();
+    let mut restarted = cfg.clone();
+    policy.tag = "ChunChuan".into();
+    let mut root = json!({"api":{"tag":"control"},"inbounds":[]});
+    assert!(approved_inbound(&cfg, &policy.tag, &root, false).is_err());
+    for tag in ["control", "api", "raydeck-exit-in:foo", "bad tag"] {
+        assert!(approved_inbound(&cfg, tag, &root, true).is_err());
+    }
+    let (index, allowed) = approved_inbound(&cfg, &policy.tag, &root, true)?;
+    assert_eq!(index, None);
+    let edit: inbound::Edit = serde_json::from_value(json!({
+        "tag":policy.tag,"host":"demo.invalid","port":443,"protocol":"vmess"
+    }))?;
+    let mut unmanaged = json!({"inbounds":[{"tag":policy.tag,"protocol":"vmess","settings":{"clients":[{"id":"static"}]}}]});
+    let original = unmanaged.clone();
+    assert!(
+        edit.patch(&mut unmanaged, &allowed, cfg.port, dir.path())
+            .is_err()
+    );
+    assert_eq!(unmanaged, original);
+    let (next, _) = edit.patch(&mut root, &allowed, cfg.port, dir.path())?;
+    let body = serde_json::to_vec(&root)?;
+    let script = dir.path().join("publish");
+    fs::write(&script, "#!/bin/sh\ncat > \"${0%/*}/config.json\"\n")?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
+    assert!(matches!(
+        hook(script.to_str().unwrap(), 1, &body).await?,
+        Outcome::Applied
+    ));
+    assert_eq!(fs::read(dir.path().join("config.json"))?, body);
+    assert_eq!(root["inbounds"][0]["tag"], policy.tag);
+    apply_spec(&db, &mut cfg, index, next.clone())?;
+    assert_eq!(cfg.inbound(&policy)?, &next);
+    let protocol: String = db.query_row(
+        "SELECT protocol FROM inbound_specs WHERE tag=?",
+        [&policy.tag],
+        |r| r.get(0),
+    )?;
+    assert_eq!(protocol, "vmess");
+    let mut recovered = restarted.clone();
+    db.execute("DELETE FROM inbound_specs WHERE tag=?", [&policy.tag])?;
+    let pending = dir.path().join("pending-specs.json");
+    fs::write(
+        &pending,
+        serde_json::to_vec(&PendingSpecs {
+            version: 1,
+            config_sha256: config_hash(&body),
+            changes: vec![next.clone()],
+        })?,
+    )?;
+    reconcile_specs(&db, &mut recovered)?;
+    assert!(!pending.exists());
+    assert_eq!(recovered.inbound(&policy)?, &next);
+    let mut root = reconcile_specs(&db, &mut restarted)?;
+    assert_eq!(restarted.inbound(&policy)?, &next);
+    assert!(inbound::remove(
+        &mut root,
+        &policy.tag,
+        &restarted.inbounds
+    )?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn certificates_follow_hook_outcome() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let dir = dir.path();
@@ -244,6 +312,38 @@ fn config_hash(body: &[u8]) -> String {
         .collect()
 }
 
+fn dynamic_inbound(tag: String) -> Inbound {
+    Inbound {
+        tag,
+        exit: "direct".into(),
+        ..Default::default()
+    }
+}
+
+fn approved_inbound(
+    c: &Config,
+    tag: &str,
+    root: &Value,
+    dynamic: bool,
+) -> Result<(Option<usize>, Inbound)> {
+    if let Some(index) = c.inbounds.iter().position(|i| i.tag == tag) {
+        return Ok((Some(index), c.inbounds[index].clone()));
+    }
+    ensure!(dynamic, "unapproved inbound");
+    ensure!(inbound::valid_tag(tag, root), "invalid inbound tag");
+    Ok((None, dynamic_inbound(tag.into())))
+}
+
+fn apply_spec(db: &Connection, c: &mut Config, index: Option<usize>, next: Inbound) -> Result<()> {
+    store_spec(db, &next)?;
+    if let Some(index) = index.or_else(|| c.inbounds.iter().position(|i| i.tag == next.tag)) {
+        c.inbounds[index] = next;
+    } else {
+        c.inbounds.push(next);
+    }
+    Ok(())
+}
+
 pub fn reconcile_specs(db: &Connection, c: &mut Config) -> Result<Value> {
     let dir = &c.config_dir;
     let mut root = Value::Null;
@@ -264,6 +364,19 @@ pub fn reconcile_specs(db: &Connection, c: &mut Config) -> Result<Value> {
                 }
             }
             fs::remove_file(pending)?;
+        }
+    }
+    if !dir.as_os_str().is_empty() {
+        let mut tags = db.prepare(
+            "SELECT tag FROM inbound_specs UNION
+             SELECT DISTINCT json_extract(inbound,'$.tag') FROM managed_clients
+             WHERE json_extract(inbound,'$.tag') IS NOT NULL ORDER BY 1",
+        )?;
+        for tag in tags.query_map([], |row| row.get::<_, String>(0))? {
+            let tag = tag?;
+            if inbound::valid_tag(&tag, &root) && !c.inbounds.iter().any(|i| i.tag == tag) {
+                c.inbounds.push(dynamic_inbound(tag));
+            }
         }
     }
     let mut specs = db.prepare(
@@ -425,7 +538,7 @@ impl Agent {
                     let mut next = allowed.clone();
                     from_config(&mut next, &config);
                     if &next != allowed {
-                        changes.push((index, next));
+                        changes.push((Some(index), next));
                     }
                 }
                 return Ok(v.body.as_bytes().to_vec());
@@ -451,16 +564,15 @@ impl Agent {
                 let tags: Option<Vec<String>> = serde_json::from_str(&previous)?;
                 spec.patch(&mut root, &tags.unwrap_or_default())?;
             } else if let Some(edit) = &v.inbound {
-                let (index, allowed) = m
-                    .cfg
-                    .inbounds
-                    .iter()
-                    .enumerate()
-                    .find(|(_, i)| i.tag == edit.tag)
-                    .context("unapproved inbound")?;
-                let (next, change) = edit.patch(&mut root, allowed, m.cfg.port, &self.dir)?;
+                let (index, allowed) = approved_inbound(
+                    &m.cfg,
+                    &edit.tag,
+                    &root,
+                    !self.dir.as_os_str().is_empty() && !self.publisher.is_empty(),
+                )?;
+                let (next, change) = edit.patch(&mut root, &allowed, m.cfg.port, &self.dir)?;
                 certificate = Some((edit.tag.as_str(), change));
-                if &next != allowed {
+                if index.is_none() || next != allowed {
                     changes.push((index, next));
                 }
             }
@@ -470,12 +582,19 @@ impl Agent {
             Ok(body) => body,
             Err(e) => {
                 // Arbitrary configuration errors may include values from the submitted body.
-                let reason = match e.to_string().as_str() {
+                let message = e.to_string();
+                let reason = match message.as_str() {
                     "invalid exit credential" | "invalid SOCKS credential" => {
                         "invalid exit credential"
                     }
-                    "invalid exit strategy" => "invalid exit strategy",
-                    "invalid exit protocol" => "invalid exit protocol",
+                    reason @ ("invalid exit strategy"
+                    | "invalid exit protocol"
+                    | "unapproved inbound"
+                    | "invalid inbound tag"
+                    | "missing private key"
+                    | "missing decryption"
+                    | "duplicate inbound"
+                    | "unknown inbound") => reason,
                     _ => "invalid configuration or local state",
                 };
                 eprintln!("configuration {} preparation failed: {reason}", v.version);
@@ -490,8 +609,7 @@ impl Agent {
             && fs::read(self.dir.join("config.json"))? == body
         {
             for (index, next) in changes.drain(..) {
-                store_spec(db, &next)?;
-                m.cfg.inbounds[index] = next;
+                apply_spec(db, &mut m.cfg, index, next)?;
             }
         }
         self.tick(m).await?;
@@ -560,8 +678,7 @@ impl Agent {
         }
         for (index, next) in changes {
             xray::Runtime::stop_old(db, &m.cfg, &next.tag).await?;
-            store_spec(db, &next)?;
-            m.cfg.inbounds[index] = next;
+            apply_spec(db, &mut m.cfg, index, next)?;
         }
         if staged {
             fs::remove_file(pending)?;

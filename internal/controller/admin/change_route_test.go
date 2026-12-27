@@ -1,10 +1,39 @@
 package admin
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestRouteInboundTag(t *testing.T) {
+	for _, method := range []string{"POST", "PATCH"} {
+		t.Run(method, func(t *testing.T) {
+			now := time.Now()
+			s, h := extensionService(t, &now)
+			if _, err := s.DB.Exec(`INSERT INTO nodes(id,major,minor,last_seen) VALUES('a',1,4,0);
+ INSERT INTO routes VALUES('r','g','a','in');`); err != nil {
+				t.Fatal(err)
+			}
+			path, success := "/routes", 201
+			if method == "PATCH" {
+				path, success = "/routes/r", 204
+			}
+			for _, tag := range []string{"api", "raydeck-exit-in:a", "bad tag", "bad>tag", "bad\u0080tag", "bad\u3000tag", strings.Repeat("界", 43), "ChunChuan"} {
+				body, err := json.Marshal(NewRoute{GroupID: "g", NodeID: "a", InboundTag: tag})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := 400
+				if tag == "ChunChuan" {
+					want = success
+				}
+				request(t, h, method, path, string(body), want)
+			}
+		})
+	}
+}
 
 func TestRemoveRouteInbound(t *testing.T) {
 	for _, tc := range []struct {

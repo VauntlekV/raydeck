@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 
 	"raydeck/internal/controller/seats"
 	"raydeck/internal/protocol"
@@ -52,6 +53,13 @@ func valid(values ...string) bool {
 		}
 	}
 	return true
+}
+
+func validInboundTag(tag string) bool {
+	return valid(tag) && len(tag) <= 128 && tag != "api" && !strings.HasPrefix(tag, "raydeck-exit-in:") &&
+		strings.IndexFunc(tag, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r) || r == '>'
+		}) < 0
 }
 
 func changed(r sql.Result, err error) error {
@@ -119,7 +127,7 @@ type NewRoute struct {
 }
 
 func (s Service) AddRoute(ctx context.Context, r NewRoute) (string, error) {
-	if !valid(r.GroupID, r.NodeID, r.InboundTag) {
+	if !valid(r.GroupID, r.NodeID) || !validInboundTag(r.InboundTag) {
 		return "", ErrInput
 	}
 	id := rand.Text()

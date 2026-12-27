@@ -550,6 +550,10 @@ select:focus-visible {
   padding-right: 54px;
 }
 
+.hw-input-addon-wrap.hw-input-addon-wide .hw-input {
+  padding-right: 88px;
+}
+
 .hw-input-addons {
   position: absolute;
   right: 5px;

@@ -70,9 +70,9 @@ Agent 主动连接主控，采用 TLS 1.3 双向认证。主控按验证通过�
   - **协议**：`vless`（支持原生后量子加密 `vlessEncryption` / `vlessDecryption`，格式 `mlkem768x25519plus.<native|xorpub|random>.*`）、`vmess`、`trojan`、`shadowsocks`（2022-blake3-aes-128/256-gcm 与传统 AEAD）及 `hysteria`（Hysteria 2，含 `hyObfsPassword`、`hyUpMbps`、`hyDownMbps`、`hyMasqUrl`）。
   - **传输**：`tcp`、`xhttp`（仅 VLESS）、`ws`、`httpupgrade`、`grpc`（`grpcServiceName`/`grpcAuthority`/`grpcMultiMode`）、`hysteria`（仅 Hysteria 2）。
   - **TLS 证书模式**：支持自签证书（`tlsCertMode: "self_signed"`，Agent 本机自动生成并管理证书）与指定路径（`tlsCertMode: "files"` + `tlsCertFile`/`tlsKeyFile`），可选 `tlsInsecure`。
-  - **默认监听**：新建入站未显式指定 `listen` 时默认监听 `0.0.0.0`（保留已有入站的显式监听地址，面板提供 `127.0.0.1` 快捷切换）。
+  - **默认监听与动态入站标识**：新建入站未显式指定 `listen` 时默认监听 `0.0.0.0`（保留已有入站的显式监听地址，面板提供 `127.0.0.1` 快捷切换）。独立发布模式（同时配置 `RAYDECK_CONFIG_DIR` 与 `-config-publisher`）下，Agent 支持动态创建、持久化（`inbound_specs`）并管理任意合法自定义 `inboundTag`（拒绝 `api`、`raydeck-exit-in:*`、空白/控制符/`>`、超 128 字节以及含静态客户端的非托管入站），不再受限于初始 `managed.json` 中的单个 `raydeck-in`。
   - 若请求包含任一 v2 字段而节点未声明 `inbound-v2`，主控拒绝并返回 `409 inbound_v2_unsupported`。
-- **删除托管入站（`inbound-remove-v1`）**：删除线路或换绑服务器/入站标签时，主控在归档事务内经 `inbound_removals` 排队并在待处理期间禁止复用该节点上的该标签。`GET /v1/config` 返回 `{"version":N,"body":"","removeInbound":"<tag>"}`。Agent 仅移除本机白名单中唯一匹配、无静态客户端的非 API 入站；执行前先采样并沿用端口预检、校验、重载与回滚，目标已不存在时幂等成功；有未完成回滚记录时须先通过发布脚本 `recover` 恢复。磁盘缺少标签时仍向运行中 Xray 核对以安全确认撤权，不确认新增授权。
+- **删除托管入站（`inbound-remove-v1`）**：删除线路或换绑服务器/入站标签时，主控在归档事务内经 `inbound_removals` 排队并在待处理期间禁止复用该节点上的该标签。`GET /v1/config` 返回 `{"version":N,"body":"","removeInbound":"<tag>"}`。Agent 仅移除已托管入站集合（初始 `managed.json` 与动态持久化的入站）中唯一匹配、无静态客户端的非 API / 非落地入站；执行前先采样并沿用端口预检、校验、重载与回滚，目标已不存在时幂等成功；有未完成回滚记录时须先通过发布脚本 `recover` 恢复。磁盘缺少标签时仍向运行中 Xray 核对以安全确认撤权，不确认新增授权。
 - **端口冲突预检**：当 `GET /v1/config` 响应带 `Raydeck-Port-Errors: 1` 时，失败回执可携带三段式 `portError`（`invalid`、`unavailable` 或 `<tcp|udp>/<port>/<xui|other|duplicate>`），主控不接收原始进程命令行。
 
 ## UFW 防火墙与落地白名单（`firewall-v1` / `firewall-whitelist-v1`）
