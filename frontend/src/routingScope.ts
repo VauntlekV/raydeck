@@ -5,7 +5,7 @@ export type ScopedRuleLike = {
 };
 
 export type RuleScopeSummary = {
-  kind: "empty" | "all-edges" | "single" | "subset";
+  kind: "empty" | "all-nodes" | "all-edges" | "single" | "subset";
   label: string;
   count: number;
 };
@@ -19,9 +19,15 @@ export function sortRulesByPriority<T extends { id: string; priority: number }>(
 export function filterRulesForScope<T extends ScopedRuleLike>(
   rules: readonly T[],
   scopeNodeId: string,
+  allNodeIds?: readonly string[],
 ): T[] {
   const sorted = sortRulesByPriority(rules);
-  if (scopeNodeId === "all") return sorted;
+  if (scopeNodeId === "all") {
+    if (!allNodeIds || allNodeIds.length === 0) return sorted;
+    return sorted.filter((rule) =>
+      allNodeIds.every((id) => rule.nodeIds.includes(id)),
+    );
+  }
   return sorted.filter((rule) => rule.nodeIds.includes(scopeNodeId));
 }
 
@@ -117,10 +123,22 @@ export function buildSplitRuleOrder(
 export function summarizeRuleNodes(
   ruleNodeIds: readonly string[],
   edgeNodeIds: readonly string[],
+  allNodeIds?: readonly string[],
 ): RuleScopeSummary {
   const unique = Array.from(new Set(ruleNodeIds.filter(Boolean)));
   if (unique.length === 0) {
     return { kind: "empty", label: "未绑定节点", count: 0 };
+  }
+  if (
+    allNodeIds &&
+    allNodeIds.length > 0 &&
+    allNodeIds.every((id) => unique.includes(id))
+  ) {
+    return {
+      kind: "all-nodes",
+      label: allNodeIds.length === 1 ? allNodeIds[0] : "全部服务器",
+      count: unique.length,
+    };
   }
   if (unique.length === 1) {
     return { kind: "single", label: unique[0], count: 1 };

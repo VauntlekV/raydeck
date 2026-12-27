@@ -37,6 +37,11 @@ import {
   isSharedRuleOnNode,
   summarizeRuleNodes,
 } from "../routingScope";
+import {
+  RULE_PRESETS,
+  formatDomainInput,
+  resolvePresetOutboundTag,
+} from "../routingPresets";
 import { Modal } from "../components/Overlays";
 import { NavStrip } from "../components/Motion";
 
@@ -101,62 +106,6 @@ const SYNC_STATE_LABELS: Record<NodeRoutingView["syncState"], string> = {
   failed: "发布失败",
   unsupported: "不支持路由同步",
 };
-
-const RULE_PRESETS: {
-  label: string;
-  name: string;
-  outboundTag: string;
-  domains: string[];
-  ips: string[];
-  ports: string;
-  protocols: string[];
-}[] = [
-  {
-    label: "BT",
-    name: "BT",
-    outboundTag: "block",
-    domains: [],
-    ips: [],
-    ports: "",
-    protocols: ["bittorrent"],
-  },
-  {
-    label: "AI",
-    name: "AI",
-    outboundTag: "direct",
-    domains: ["geosite:openai", "geosite:anthropic", "geosite:google-gemini"],
-    ips: [],
-    ports: "",
-    protocols: [],
-  },
-  {
-    label: "流媒体",
-    name: "流媒体",
-    outboundTag: "direct",
-    domains: ["geosite:netflix", "geosite:disney", "geosite:youtube"],
-    ips: [],
-    ports: "",
-    protocols: [],
-  },
-  {
-    label: "邮件端口",
-    name: "邮件端口",
-    outboundTag: "block",
-    domains: [],
-    ips: [],
-    ports: "25,465,587,2525",
-    protocols: [],
-  },
-  {
-    label: "国内直连",
-    name: "国内直连",
-    outboundTag: "direct",
-    domains: ["geosite:cn"],
-    ips: ["geoip:cn"],
-    ports: "",
-    protocols: [],
-  },
-];
 
 function parseTokens(raw: string): string[] {
   return raw
@@ -495,6 +444,8 @@ export function RoutingPage({
     return [...edges, ...exits];
   }, [nodes]);
 
+  const tabNodeIds = useMemo(() => tabNodes.map((n) => n.id), [tabNodes]);
+
   const edgeOnlyIds = useMemo(
     () => tabNodes.filter((n) => (n.role || "edge") !== "exit").map((n) => n.id),
     [tabNodes],
@@ -525,9 +476,17 @@ export function RoutingPage({
 
   const dirtyCount = nodeRouting.filter((n) => n.syncState === "dirty").length;
 
+  const globalRules = useMemo(
+    () => filterRulesForScope(rules, "all", tabNodeIds),
+    [rules, tabNodeIds],
+  );
+
   const visibleRules = useMemo(
-    () => filterRulesForScope(rules, activeScope),
-    [rules, activeScope],
+    () =>
+      activeScope === "all"
+        ? globalRules
+        : filterRulesForScope(rules, activeScope, tabNodeIds),
+    [rules, activeScope, globalRules, tabNodeIds],
   );
   const visibleRuleIds = useMemo(
     () => visibleRules.map((r) => r.id),
@@ -724,7 +683,7 @@ export function RoutingPage({
     setRuleIps("");
     setRulePorts("");
     setRuleProtocols("");
-    setRuleNodeIds(selectedNodeId ? [selectedNodeId] : [...edgeOnlyIds]);
+    setRuleNodeIds(selectedNodeId ? [selectedNodeId] : [...tabNodeIds]);
     setRuleMemberIds([]);
     setSplitForNodeId(null);
     setAutoAttachOutbound(true);
@@ -738,7 +697,7 @@ export function RoutingPage({
     setEditingRuleId(rule.id);
     setRuleName(rule.name);
     setRuleOutboundTag(options?.overrideOutboundTag ?? rule.outboundTag);
-    setRuleDomains(rule.domains.join(", "));
+    setRuleDomains(formatDomainInput(rule.domains));
     setRuleIps(rule.ips.join(", "));
     setRulePorts(rule.ports);
     setRuleProtocols(rule.protocols.join(", "));
@@ -1193,10 +1152,13 @@ export function RoutingPage({
                 type="button"
                 className={`hw-nav-key${activeScope === "all" ? " active" : ""}`}
                 onClick={() => setActiveScope("all")}
+                title="仅显示全部服务器共有的分流规则"
               >
                 {activeScope === "all" && <span className="nav-dot" />}
                 <span>全部</span>
-                <span className="routing-tab-count mono">{rules.length}</span>
+                <span className="routing-tab-count mono">
+                  {globalRules.length}
+                </span>
               </button>
 
               {tabNodes.map((node) => {
@@ -1339,12 +1301,16 @@ export function RoutingPage({
                   <div style={{ fontWeight: 600, color: "var(--ink)" }}>
                     {selectedNodeId
                       ? `${selectedNodeId} 暂未绑定任何分流规则`
-                      : "暂未配置分流规则"}
+                      : rules.length > 0
+                        ? "暂无全部服务器共有的分流规则"
+                        : "暂未配置分流规则"}
                   </div>
                   <div style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
                     {selectedNodeId
                       ? "当前服务器所有流量将直接走默认直连 (direct)。可点击上方「添加规则」为本机单独配置，或切到「全部」复用现有共享规则。"
-                      : "点击上方「添加规则」开始配置域名、IP、端口或协议分流。"}
+                      : rules.length > 0
+                        ? `当前有 ${rules.length} 条仅对部分服务器生效的规则，请切换上方对应服务器标签查看，或点击「添加规则」新增全局规则。`
+                        : "点击上方「添加规则」开始配置域名、IP、端口或协议分流。"}
                   </div>
                 </div>
               ) : (
@@ -1365,6 +1331,7 @@ export function RoutingPage({
                   const scopeSummary = summarizeRuleNodes(
                     rule.nodeIds,
                     edgeOnlyIds,
+                    tabNodeIds,
                   );
                   const desired = selectedNodeId
                     ? desiredRuleById.get(rule.id)
@@ -2276,16 +2243,19 @@ export function RoutingPage({
               {RULE_PRESETS.map((p) => (
                 <button
                   type="button"
-                  key={p.label}
+                  key={p.id}
                   className="key key-sm"
+                  title={p.description}
                   onClick={() => {
                     setRuleName(p.name);
                     setRuleOutboundTag(
-                      outbounds.some((o) => o.tag === p.outboundTag)
-                        ? p.outboundTag
-                        : "direct",
+                      resolvePresetOutboundTag(p, {
+                        currentOutboundTag: ruleOutboundTag,
+                        customOutbounds,
+                        selectedNodeId,
+                      }),
                     );
-                    setRuleDomains(p.domains.join(", "));
+                    setRuleDomains(formatDomainInput(p.domains));
                     setRuleIps(p.ips.join(", "));
                     setRulePorts(p.ports);
                     setRuleProtocols(p.protocols.join(", "));
@@ -2348,10 +2318,26 @@ export function RoutingPage({
         )}
 
         <div className="field">
-          <label>域名（逗号或换行分隔）</label>
-          <input
+          <label>
+            域名（逗号或换行分隔）
+            {parseTokens(ruleDomains).length > 0 && (
+              <span
+                className="mono"
+                style={{
+                  marginLeft: 6,
+                  fontWeight: 500,
+                  color: "var(--ink-2)",
+                }}
+              >
+                · {parseTokens(ruleDomains).length} 项
+              </span>
+            )}
+          </label>
+          <textarea
             className="hw-input mono"
-            placeholder="geosite:openai, domain:claude.ai"
+            rows={4}
+            spellCheck={false}
+            placeholder="geosite:category-ai-!cn, domain:claude.ai"
             value={ruleDomains}
             onChange={(e) => setRuleDomains(e.target.value)}
           />
@@ -2405,10 +2391,19 @@ export function RoutingPage({
                 <button
                   type="button"
                   className="key key-sm"
-                  onClick={() => setRuleNodeIds([...edgeOnlyIds])}
+                  onClick={() => setRuleNodeIds([...tabNodeIds])}
                 >
-                  全选线路机
+                  {tabNodeIds.length > edgeOnlyIds.length ? "全部服务器" : "全选"}
                 </button>
+                {tabNodeIds.length > edgeOnlyIds.length && (
+                  <button
+                    type="button"
+                    className="key key-sm"
+                    onClick={() => setRuleNodeIds([...edgeOnlyIds])}
+                  >
+                    仅线路机
+                  </button>
+                )}
                 <button
                   type="button"
                   className="key key-sm"

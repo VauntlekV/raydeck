@@ -20,6 +20,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { getLanUrls, startSubDevServer } from "./dev-sub.mjs";
+import { RULE_PRESETS } from "./src/routingPresets.ts";
 
 const frontendDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(frontendDir, "..");
@@ -1503,35 +1504,38 @@ async function seedDemoData(token) {
     nodeIds: ["hk-edge-01", "jp-edge-02"],
   });
 
+  const directBypassPreset = RULE_PRESETS.find((p) => p.id === "direct-bypass");
+  const landingCorePreset = RULE_PRESETS.find((p) => p.id === "landing-core");
+
   await adminApi(token, "admin/routing-rules", "POST", {
-    name: "AI 服务分流",
+    name: directBypassPreset?.name ?? "直连省流",
     enabled: true,
     priority: 10,
-    outboundTag: "exit-sg-ai",
-    domains: ["geosite:openai", "geosite:anthropic", "geosite:google-gemini"],
+    outboundTag: "direct",
+    domains: directBypassPreset?.domains ?? ["geosite:cn"],
     ips: [],
-    ports: "443",
-    network: "tcp,udp",
+    ports: "",
+    network: "",
     protocols: [],
     inboundTags: [],
-    remark: "全员 AI 域名走新加坡落地",
-    nodeIds: ["hk-edge-01", "jp-edge-02"],
+    remark: directBypassPreset?.description ?? "国内、测速、连通检测与广告/遥测直连",
+    nodeIds: ["hk-edge-01", "jp-edge-02", "sg-dual-01"],
     memberIds: [],
-    autoAttachOutbound: true,
+    autoAttachOutbound: false,
   });
 
   await adminApi(token, "admin/routing-rules", "POST", {
-    name: "美区家宽精准分流",
+    name: landingCorePreset?.name ?? "常用落地",
     enabled: true,
     priority: 15,
     outboundTag: "exit-us-att",
-    domains: ["geosite:openai", "geosite:claude", "geosite:spotify"],
+    domains: landingCorePreset?.domains ?? ["geosite:category-ai-!cn"],
     ips: [],
-    ports: "443",
-    network: "tcp",
+    ports: "",
+    network: "",
     protocols: [],
     inboundTags: [],
-    remark: "美区业务走 AT&T 家宽落地",
+    remark: landingCorePreset?.description ?? "AI、海外社媒、Google、Cloudflare 与 IP 检测走落地出口",
     nodeIds: ["hk-edge-01", "jp-edge-02", "sg-dual-01"],
     memberIds: [],
     autoAttachOutbound: true,

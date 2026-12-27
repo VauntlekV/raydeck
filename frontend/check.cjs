@@ -577,13 +577,13 @@ function totp(key, offset = 0) {
     await click("添加");
     await wait("ATT 家宽");
     await click("添加规则");
-    await click("AI");
+    await click("常用落地");
     await click("添加");
-    await wait("AI");
-    const rule = page.locator(".rule-drop-row").filter({ hasText: "geosite:openai" }).first();
+    await wait("常用落地");
+    const rule = page.locator(".rule-drop-row").filter({ hasText: "geosite:category-ai-!cn" }).first();
     const strip = rule.locator(".rule-conditions-wrap");
     await strip.evaluate((el) => { el.style.width = "100px"; });
-    await strip.locator(".rule-conditions-line .rule-more-tag").filter({ hasText: /^\+2$/ }).waitFor();
+    await strip.locator(".rule-conditions-line .rule-more-tag").filter({ hasText: /^\+4$/ }).waitFor();
     await strip.evaluate((el) => { el.style.width = ""; });
     const outbound = page.locator(".outbound-unit").filter({ hasText: "ATT 家宽" }).first();
     const transfer = await page.evaluateHandle(() => new DataTransfer());
@@ -596,28 +596,29 @@ function totp(key, offset = 0) {
 
     // Server-scoped routing view: switch tab, quick-attach undeployed outbound, drag shared rule to split
     await page.locator(".routing-node-tabs").getByRole("button", { name: /demo/ }).click();
-    const scopedAiRule = page.locator(".rule-drop-row").filter({ hasText: "geosite:openai" }).first();
-    await scopedAiRule.getByText("共享 · 2 台", { exact: true }).waitFor();
+    const scopedLandingRule = page.locator(".rule-drop-row").filter({ hasText: "geosite:category-ai-!cn" }).first();
+    await scopedLandingRule.getByText("共享 · 2 台", { exact: true }).waitFor();
     const undeployedExit = page.locator(".outbound-unit.is-undeployed").filter({ hasText: "美国测试落地" }).first();
     await undeployedExit.getByRole("button", { name: "部署到本机" }).click();
     await undeployedExit.waitFor({ state: "detached" });
-    const scopedOutbound = page.locator(".outbound-unit").filter({ hasText: "ATT 家宽" }).first();
+    const scopedOutbound = page.locator(".outbound-unit").filter({ hasText: "美国测试落地" }).first();
     const splitTransfer = await page.evaluateHandle(() => new DataTransfer());
     await scopedOutbound.dispatchEvent("dragstart", { dataTransfer: splitTransfer });
-    await scopedAiRule.dispatchEvent("dragover", { dataTransfer: splitTransfer });
-    await scopedAiRule.dispatchEvent("drop", { dataTransfer: splitTransfer });
+    await scopedLandingRule.dispatchEvent("dragover", { dataTransfer: splitTransfer });
+    await scopedLandingRule.dispatchEvent("drop", { dataTransfer: splitTransfer });
     await scopedOutbound.dispatchEvent("dragend", { dataTransfer: splitTransfer });
     await splitTransfer.dispose();
     await wait("拆分规则 · 仅对 demo 生效");
     await wait("已启用拆分副本模式");
     await click("拆分并保存");
-    await wait("已为 demo 拆分独立规则「AI」");
-    await scopedAiRule.getByText("仅本机", { exact: true }).waitFor();
-    await scopedAiRule.getByText("ss-example-org-8443", { exact: false }).waitFor();
+    await wait("已为 demo 拆分独立规则「常用落地」");
+    await scopedLandingRule.getByText("仅本机", { exact: true }).waitFor();
+    await scopedLandingRule.getByText("us-test", { exact: false }).waitFor();
     await page.locator(".routing-node-tabs").getByRole("button", { name: /全部/ }).click();
-    const allAiRows = page.locator(".rule-drop-row").filter({ hasText: "geosite:openai" });
-    if ((await allAiRows.count()) !== 2)
-      throw Error(`expected 2 AI rules after split, got ${await allAiRows.count()}`);
+    const allLandingRows = page.locator(".rule-drop-row").filter({ hasText: "geosite:category-ai-!cn" });
+    if ((await allLandingRows.count()) !== 0)
+      throw Error(`expected 0 global rules for split landing rule, got ${await allLandingRows.count()}`);
+    await page.locator(".rule-drop-row").filter({ hasText: "禁止 BT 下载" }).first().waitFor();
 
     // 8. Members & Seats: full lifecycle
     await clickNav("车友与车位");

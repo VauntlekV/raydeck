@@ -16,20 +16,33 @@ const sampleRules = [
   { id: "r4", priority: 4, nodeIds: ["hk-1", "jp-1", "sg-1"] },
 ];
 
-test("filterRulesForScope returns sorted global or single-node rules", () => {
+test("filterRulesForScope returns global shared-by-all or single-node rules", () => {
+  const allNodes = ["hk-1", "jp-1", "sg-1"];
   assert.deepEqual(
-    filterRulesForScope(sampleRules, "all").map((r) => r.id),
+    filterRulesForScope(sampleRules, "all", allNodes).map((r) => r.id),
+    ["r4"],
+  );
+  assert.deepEqual(
+    filterRulesForScope(sampleRules, "all", ["hk-1", "jp-1"]).map((r) => r.id),
+    ["r1", "r4"],
+  );
+  assert.deepEqual(
+    filterRulesForScope(sampleRules, "all", ["hk-1", "jp-1", "sg-1", "us-1"]),
+    [],
+  );
+  assert.deepEqual(
+    filterRulesForScope(sampleRules, "all", []).map((r) => r.id),
     ["r1", "r2", "r3", "r4"],
   );
   assert.deepEqual(
-    filterRulesForScope(sampleRules, "hk-1").map((r) => r.id),
+    filterRulesForScope(sampleRules, "hk-1", allNodes).map((r) => r.id),
     ["r1", "r2", "r4"],
   );
   assert.deepEqual(
-    filterRulesForScope(sampleRules, "jp-1").map((r) => r.id),
+    filterRulesForScope(sampleRules, "jp-1", allNodes).map((r) => r.id),
     ["r1", "r3", "r4"],
   );
-  assert.deepEqual(filterRulesForScope(sampleRules, "us-1"), []);
+  assert.deepEqual(filterRulesForScope(sampleRules, "us-1", allNodes), []);
 });
 
 test("isSharedRuleOnNode detects shared vs node-only rules", () => {
@@ -143,4 +156,16 @@ test("summarizeRuleNodes formats empty, single, all-edges, and subset scopes", (
     label: "hk-1 等 3 台",
     count: 3,
   });
+  assert.deepEqual(
+    summarizeRuleNodes(
+      ["hk-1", "jp-1", "exit-1"],
+      ["hk-1", "jp-1"],
+      ["hk-1", "jp-1", "exit-1"],
+    ),
+    {
+      kind: "all-nodes",
+      label: "全部服务器",
+      count: 3,
+    },
+  );
 });
