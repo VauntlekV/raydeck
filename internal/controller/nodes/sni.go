@@ -3,13 +3,11 @@ package nodes
 import (
 	"database/sql"
 	"encoding/json"
-	"io"
 	"net/http"
 	"raydeck/internal/protocol"
-	"time"
 )
 
-func (s Service) sniStatus(w http.ResponseWriter, r *http.Request, tx *sql.Tx, node string) {
+func (s Service) sniStatus(w http.ResponseWriter, r *http.Request, tx *sql.Tx, node string, report protocol.SNIProbeResult, valid bool) {
 	var capable bool
 	if err := tx.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM sni_probe_publishers WHERE node=?)", node).Scan(&capable); err != nil {
 		w.WriteHeader(500)
@@ -19,10 +17,7 @@ func (s Service) sniStatus(w http.ResponseWriter, r *http.Request, tx *sql.Tx, n
 		w.WriteHeader(403)
 		return
 	}
-	var report protocol.SNIProbeResult
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
-	d.DisallowUnknownFields()
-	if d.Decode(&report) != nil || d.Decode(new(any)) != io.EOF || !report.Valid() || report.RequestedAt <= 0 || report.ProbedAt < report.RequestedAt || report.ProbedAt > s.Now().Add(5*time.Minute).UnixMilli() {
+	if !valid {
 		w.WriteHeader(400)
 		return
 	}

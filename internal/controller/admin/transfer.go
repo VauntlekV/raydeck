@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -67,7 +68,7 @@ func (s Service) refresh(ctx context.Context, moves []Move) error {
 	if s.Notify == nil {
 		return nil
 	}
-	pending := map[string]bool{}
+	var pending []string
 	err := s.write(ctx, func(tx *sql.Tx, now time.Time) error {
 		for _, m := range moves {
 			res, e := tx.ExecContext(ctx, `INSERT OR IGNORE INTO refresh_requests
@@ -78,7 +79,7 @@ func (s Service) refresh(ctx context.Context, moves []Move) error {
 				return e
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
-				pending[m.Source] = true
+				pending = append(pending, m.Source)
 			}
 		}
 		return nil
@@ -97,14 +98,10 @@ func (s Service) refresh(ctx context.Context, moves []Move) error {
 		case <-deadline.C:
 			return nil
 		case <-tick.C:
-			for id := range pending {
-				var waiting bool
-				if err = s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM refresh_requests WHERE assignment=?)", id).Scan(&waiting); err != nil {
-					return err
-				}
-				if !waiting {
-					delete(pending, id)
-				}
+			ids, _ := json.Marshal(pending)
+			pending, err = query(ctx, s.DB, "SELECT assignment FROM refresh_requests WHERE assignment IN (SELECT value FROM json_each(?))", scanString, string(ids))
+			if err != nil {
+				return err
 			}
 		}
 	}
@@ -208,7 +205,8 @@ func stage(ctx context.Context, tx *sql.Tx, m Move, now time.Time) error {
  SELECT ?,?,?,starts_at,upload_bytes+download_bytes+carried,?,'pending' FROM usage_periods WHERE seat_id=? AND starts_at<=? AND resets_at>? ORDER BY opened_at DESC LIMIT 1`, m.Request, m.Source, target, now.UnixMilli(), seat, now.UnixMilli(), now.UnixMilli())); err != nil {
 		return err
 	}
-	return queueOne(ctx, tx, seat, now, true)
+	_, err = queueOne(ctx, tx, seat, now, true)
+	return err
 }
 
 func activateTransfer(ctx context.Context, tx *sql.Tx, target string, at int64) error {
@@ -235,11 +233,11 @@ func abortTransfer(ctx context.Context, tx *sql.Tx, target, state string) error 
 	return stopPolicy(ctx, tx, target)
 }
 
-func ReconcileUsage(ctx context.Context, tx *sql.Tx, assignment string, now time.Time) error {
+func ReconcileUsage(ctx context.Context, tx *sql.Tx, assignment string, now time.Time) (bool, error) {
 	var seat string
 	err := tx.QueryRowContext(ctx, "SELECT seat_id FROM policies WHERE assignment=?", assignment).Scan(&seat)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return queuePolicy(ctx, tx, seat, now)
+	return queuePolicies(ctx, tx, seat, now)
 }

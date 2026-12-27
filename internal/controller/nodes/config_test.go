@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"raydeck/internal/protocol"
 	"raydeck/migrations"
@@ -13,6 +14,16 @@ import (
 	"testing"
 	"time"
 )
+
+type checkedBody struct {
+	io.Reader
+	check func()
+}
+
+func (b checkedBody) Read(p []byte) (int, error) {
+	b.check()
+	return b.Reader.Read(p)
+}
 
 func TestRoutingTelemetry(t *testing.T) {
 	db, err := migrations.Open(":memory:", controller.Files)
@@ -24,7 +35,11 @@ func TestRoutingTelemetry(t *testing.T) {
 	cert := &x509.Certificate{Subject: pkix.Name{CommonName: "n"}}
 	send := func(path, body string, want int) {
 		t.Helper()
-		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r := httptest.NewRequest("POST", path, checkedBody{strings.NewReader(body), func() {
+			if db.Stats().InUse != 0 {
+				t.Fatal("database connection held during body read", path)
+			}
+		}})
 		r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{cert}}}
 		w := httptest.NewRecorder()
 		if path == protocol.Path {
@@ -43,6 +58,10 @@ func TestRoutingTelemetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	send(protocol.Path, string(hello), 200)
+	send(protocol.ConfigPath, "{}", 400)
+	send(protocol.CarrierRoutesPath, "{}", 400)
+	send(protocol.SNIProbePath, "{}", 403)
+	send(protocol.FirewallStatusPath, "{}", 403)
 	const path = protocol.RoutingStatusPath
 	const legacy = `{"reportedAt":1,"outbounds":[{"tag":"old"}]}`
 	send(path, legacy, 204)

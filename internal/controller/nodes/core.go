@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"raydeck/internal/controller/admin"
 	"raydeck/internal/protocol"
 	"time"
 )
@@ -57,6 +58,11 @@ func (s Service) core(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
+	if err := admin.ExpireCoreJobs(ctx, tx, node, now); err != nil {
+		w.WriteHeader(500)
+		return
+	}
+	code := http.StatusNoContent
 	var reply any = struct{}{}
 	if r.Method == "GET" {
 		var j protocol.CoreJob
@@ -78,12 +84,12 @@ func (s Service) core(w http.ResponseWriter, r *http.Request) {
 		err = tx.QueryRowContext(ctx, `UPDATE node_core_jobs SET state=?,output_json=?,error=?,updated_at=? WHERE id=? AND node_id=? AND state='running' RETURNING id`, state, string(data), out.Error, now.UnixMilli(), out.ID, node).Scan(&id)
 		if err == sql.ErrNoRows {
 			// 重传只确认相同的终态，不重放状态更新。
-			if tx.QueryRowContext(ctx, `SELECT id FROM node_core_jobs WHERE id=? AND node_id=? AND state=? AND output_json=?`, out.ID, node, state, string(data)).Scan(&id) == nil {
-				w.WriteHeader(204)
-			} else {
-				w.WriteHeader(409)
+			status = nil
+			var same bool
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM node_core_jobs WHERE id=? AND node_id=? AND state=? AND output_json=?)`, out.ID, node, state, string(data)).Scan(&same)
+			if !same {
+				code = http.StatusConflict
 			}
-			return
 		}
 	}
 	if err == nil && status != nil {
@@ -99,8 +105,5 @@ func (s Service) core(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(reply)
 		return
 	}
-	if out.ID != "" && s.Signal != nil {
-		s.Signal.Notify()
-	}
-	w.WriteHeader(204)
+	w.WriteHeader(code)
 }

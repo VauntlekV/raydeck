@@ -101,6 +101,9 @@ ON CONFLICT(seat_id) DO UPDATE SET reset_day=excluded.reset_day`, v.Day, id)); e
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE usage_periods SET resets_at=?1 WHERE seat_id=?2 AND starts_at<=?3 AND resets_at>?3
  AND opened_at IN (SELECT opened_at FROM terms WHERE seat_id=?2 AND (expires_at=0 OR expires_at>?3))`, reset.UnixMilli(), id, now.UnixMilli())
-		return err
+		if err != nil {
+			return err
+		}
+		return queuePolicy(ctx, tx, id, now)
 	}))
 }

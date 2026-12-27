@@ -340,11 +340,12 @@ impl Agent {
         Ok((minor, core))
     }
     async fn tick(&self, managed: &mut Managed) -> Result<()> {
-        if managed.runtime.tick(&self.db, &managed.cfg).await? {
+        let (disabled, result) = managed.runtime.tick(&self.db, &managed.cfg).await;
+        if disabled {
             // Never wait for the network while holding the Xray lock.
             self.usage_due.notify_one();
         }
-        Ok(())
+        result
     }
     async fn flush(&self) -> Result<()> {
         let _lock = self.sending.lock().await;

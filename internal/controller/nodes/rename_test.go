@@ -93,7 +93,7 @@ func TestRenameAndDetach(t *testing.T) {
 	check(`EXISTS(SELECT 1 FROM agent_enrollment WHERE node='renamed') AND EXISTS(SELECT 1 FROM releases WHERE node='renamed')`)
 	pull := func() protocol.Policy {
 		t.Helper()
-		v, e := s.transact(ctx, "a", nil, nil, nil)
+		v, _, e := s.transact(ctx, "a", nil, nil, nil)
 		must(e)
 		if len(v) != 1 {
 			t.Fatal(v)
@@ -102,7 +102,7 @@ func TestRenameAndDetach(t *testing.T) {
 	}
 	ack := func(p protocol.Policy) {
 		t.Helper()
-		_, e := s.transact(ctx, "a", []protocol.Result{{Assignment: grant, Version: p.Version, Applied: true}}, nil, nil)
+		_, _, e := s.transact(ctx, "a", []protocol.Result{{Assignment: grant, Version: p.Version, Applied: true}}, nil, nil)
 		must(e)
 	}
 	ack(pull())

@@ -106,7 +106,7 @@ func (s Service) exchange(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	for attempt := 0; attempt < 2; attempt++ {
 		wake := s.Signal.watch()
-		policies, err := s.transact(ctx, node, results, batch, blocks)
+		policies, notify, err := s.transact(ctx, node, results, batch, blocks)
 		if err != nil {
 			code := 500
 			if errors.Is(err, sql.ErrNoRows) {
@@ -118,7 +118,7 @@ func (s Service) exchange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Path != protocol.PullPath {
-			if s.Signal != nil && len(blocks) == 0 {
+			if notify && s.Signal != nil {
 				s.Signal.Notify()
 			}
 			w.WriteHeader(204)
@@ -143,14 +143,26 @@ func (s Service) exchange(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s Service) transact(ctx context.Context, node string, results []protocol.Result, batch []protocol.Usage, blocks []protocol.IPBlock) ([]protocol.Policy, error) {
+const pullPolicies = `SELECT payload FROM (
+ SELECT p.payload, p.last_sent, p.assignment
+ FROM policies p JOIN delivery_routes r ON r.id=p.route_id
+ WHERE r.node_id=?1 AND p.state!='applied'
+ UNION ALL
+ SELECT p.payload, p.last_sent, p.assignment
+ FROM refresh_requests q
+ JOIN policies p ON p.assignment=q.assignment
+ JOIN delivery_routes r ON r.id=p.route_id
+ WHERE ?2 >= 3 AND r.node_id=?1 AND p.state='applied'
+) ORDER BY last_sent, assignment`
+
+func (s Service) transact(ctx context.Context, node string, results []protocol.Result, batch []protocol.Usage, blocks []protocol.IPBlock) ([]protocol.Policy, bool, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer tx.Rollback()
 	if err := resolveNode(tx, &node); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	now := s.Now()
 	var minor int
@@ -159,14 +171,14 @@ func (s Service) transact(ctx context.Context, node string, results []protocol.R
 	err = tx.QueryRowContext(ctx, `SELECT n.minor,n.last_seen,EXISTS(SELECT 1 FROM unlimited_publishers WHERE node=n.id) FROM managed_nodes m JOIN nodes n ON n.id=m.node_id
  WHERE m.node_id=? AND ready=1 AND n.major=? `, node, protocol.Major).Scan(&minor, &seen, &unlimited)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if now.Sub(time.UnixMilli(seen)) >= nodeTimeout(minor, true) {
-		return nil, sql.ErrNoRows
+		return nil, false, sql.ErrNoRows
 	}
 	if len(blocks) > 0 {
 		if minor < protocol.BlockMinor {
-			return nil, sql.ErrNoRows
+			return nil, false, sql.ErrNoRows
 		}
 		for _, b := range blocks {
 			if b.BlockedUntil <= now.UnixMilli() || b.BlockedUntil > now.Add(10*time.Minute).UnixMilli() {
@@ -179,43 +191,47 @@ func (s Service) transact(ctx context.Context, node string, results []protocol.R
  JOIN terms t ON t.seat_id=a.seat_id
  WHERE a.id=? AND r.node_id=? AND t.opened_at=? AND (t.expires_at=0 OR t.expires_at>?))`, b.BlockedUntil, b.Assignment, node, b.Opened, now.UnixMilli())
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
-		return nil, tx.Commit()
+		return nil, false, tx.Commit()
 	}
+	var notify bool
 	for _, result := range results {
-		if err = admin.AcceptResult(ctx, tx, node, result, now.UnixMilli()); err != nil {
-			return nil, err
+		updated, err := admin.AcceptResult(ctx, tx, node, result, now.UnixMilli())
+		if err != nil {
+			return nil, false, err
 		}
+		notify = notify || updated
 	}
 	if len(batch) > 0 {
 		for _, u := range batch {
 			if err = usage.Record(ctx, tx, node, u, now); err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			if err = admin.ReconcileUsage(ctx, tx, u.Assignment, now); err != nil {
-				return nil, err
+			updated, err := admin.ReconcileUsage(ctx, tx, u.Assignment, now)
+			if err != nil {
+				return nil, false, err
 			}
+			notify = notify || updated
 		}
-		return nil, tx.Commit()
+		return nil, notify, tx.Commit()
 	}
 	list := []protocol.Policy{}
 	if len(results) == 0 {
-		rows, err := tx.QueryContext(ctx, `SELECT payload FROM policies p JOIN delivery_routes r ON r.id=p.route_id
- WHERE r.node_id=? AND (state!='applied' OR ? >= 3 AND assignment IN (SELECT assignment FROM refresh_requests)) ORDER BY last_sent,assignment`, node, minor)
+		rows, err := tx.QueryContext(ctx, pullPolicies, node, minor)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var raw string
 			var p protocol.Policy
 			if err = rows.Scan(&raw); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if err = json.Unmarshal([]byte(raw), &p); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if !unlimited && p.RequiresUnlimited() {
 				if !p.Revoked {
@@ -239,16 +255,16 @@ func (s Service) transact(ctx context.Context, node string, results []protocol.R
 			}
 		}
 		if err = rows.Close(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err = rows.Err(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, p := range list {
 			if _, err = tx.ExecContext(ctx, "UPDATE policies SET last_sent=? WHERE assignment=?", now.UnixMilli(), p.Assignment); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 	}
-	return list, tx.Commit()
+	return list, notify, tx.Commit()
 }

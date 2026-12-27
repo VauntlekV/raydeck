@@ -46,17 +46,17 @@ async fn removed_inbound_requires_live_xray_verification() -> Result<()> {
     let mut runtime = xray::Runtime::default();
     let results = runtime.apply(&db, &c, std::slice::from_ref(&p), 4).await?;
     assert_eq!(results[0]["applied"], false);
-    assert!(runtime.tick(&db, &c).await.is_err());
+    assert!(runtime.tick(&db, &c).await.1.is_err());
     // Without live Xray confirmation, even a revoked policy must NOT be ACKed.
     p.version += 1;
     p.revoked = true;
     let results = runtime.apply(&db, &c, std::slice::from_ref(&p), 4).await?;
     assert_eq!(results[0]["applied"], false);
-    assert!(runtime.tick(&db, &c).await.is_err());
+    assert!(runtime.tick(&db, &c).await.1.is_err());
     assert!(xray::Runtime::inbound_present(&c, &p.tag).await.is_err());
     assert_eq!(ledger::bindings(&db, &c)?[0].policy, p);
     std::fs::write(path, b"invalid")?;
-    assert!(runtime.tick(&db, &c).await.is_err());
+    assert!(runtime.tick(&db, &c).await.1.is_err());
     Ok(())
 }
 
@@ -433,6 +433,8 @@ async fn interrupted_reload_recovers_and_exhaustion_signals_once() -> Result<()>
     assert_eq!(b.inbound.protocol, "trojan");
     assert!(b.inbound.flow.is_empty());
     let users = Arc::new(StdMutex::new(Users::default()));
+    let reads = Arc::new(StdMutex::new(0));
+    let server_reads = reads.clone();
     let server_users = users.clone();
     let traffic = Arc::new(StdMutex::new(0));
     let server_traffic = traffic.clone();
@@ -440,13 +442,17 @@ async fn interrupted_reload_recovers_and_exhaustion_signals_once() -> Result<()>
         let (socket, _) = listener.accept().await.unwrap();
         let service = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
             let users = server_users.clone();
+            let reads = server_reads.clone();
             let traffic = server_traffic.clone();
             async move {
                 let (head, body) = req.into_parts();
                 let data = body.collect().await.unwrap().to_bytes();
                 let mut users = users.lock().unwrap();
                 let payload = match head.uri.path().rsplit('/').next().unwrap() {
-                    "GetInboundUsers" => users.encode_to_vec(),
+                    "GetInboundUsers" => {
+                        *reads.lock().unwrap() += 1;
+                        users.encode_to_vec()
+                    }
                     "AlterInbound" => {
                         let op = Alter::decode(&data[5..]).unwrap().operation.unwrap();
                         if op.r#type.ends_with("RemoveUserOperation") {
@@ -489,8 +495,11 @@ async fn interrupted_reload_recovers_and_exhaustion_signals_once() -> Result<()>
             .unwrap();
     });
     let mut runtime = xray::Runtime::default();
-    assert!(!runtime.tick(&db, &cfg).await?);
-    assert!(!runtime.tick(&db, &cfg).await?);
+    assert!(matches!(runtime.tick(&db, &cfg).await, (false, Ok(()))));
+    let snapshot_reads = cfg.inbounds.len();
+    assert_eq!(*reads.lock().unwrap(), snapshot_reads + 1);
+    assert!(matches!(runtime.tick(&db, &cfg).await, (false, Ok(()))));
+    assert_eq!(*reads.lock().unwrap(), 2 * snapshot_reads + 1);
     {
         let users = users.lock().unwrap();
         assert_eq!(users.users.len(), 1);
@@ -500,9 +509,17 @@ async fn interrupted_reload_recovers_and_exhaustion_signals_once() -> Result<()>
     }
     *traffic.lock().unwrap() = p.quota;
     tokio::time::sleep(Duration::from_millis(2)).await;
-    assert!(runtime.tick(&db, &cfg).await?);
+    let mut other = p.clone();
+    other.assignment = "other".into();
+    other.install(&db, &cfg)?;
+    db.execute_batch("CREATE TRIGGER fail_sample BEFORE INSERT ON counters WHEN NEW.assignment='other' BEGIN SELECT RAISE(ABORT,'injected'); END;")?;
+    let (disabled, result) = runtime.tick(&db, &cfg).await;
+    assert!(disabled);
+    assert_eq!(*reads.lock().unwrap(), 3 * snapshot_reads + 2);
+    assert_eq!(result.unwrap_err().to_string(), "incomplete reconciliation");
+    db.execute_batch("DROP TRIGGER fail_sample")?;
     assert!(users.lock().unwrap().users.is_empty());
-    assert!(!runtime.tick(&db, &cfg).await?);
+    assert!(matches!(runtime.tick(&db, &cfg).await, (false, Ok(()))));
     server.abort();
     Ok(())
 }

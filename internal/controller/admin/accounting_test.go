@@ -53,7 +53,8 @@ func TestSettlement(t *testing.T) {
 	must(err)
 	exec(`UPDATE policies SET last_sent=1`)
 	must(s.write(ctx, func(tx *sql.Tx, at time.Time) error {
-		return AcceptResult(ctx, tx, "n", protocol.Result{Assignment: id, Version: 1, Applied: true}, at.UnixMilli())
+		_, err := AcceptResult(ctx, tx, "n", protocol.Result{Assignment: id, Version: 1, Applied: true}, at.UnixMilli())
+		return err
 	}))
 	record := func(seq, up int64) {
 		t.Helper()

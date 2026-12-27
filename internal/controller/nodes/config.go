@@ -17,6 +17,55 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	var routes protocol.CarrierRouteReport
+	var routingStatus protocol.RoutingStatusReport
+	var probeResult protocol.SNIProbeResult
+	var firewall protocol.FirewallStatusReport
+	var v protocol.ConfigResult
+	var bodySize int64
+	// Defer bad-request responses until node and capability checks have passed.
+	decode := func(dst any, limit int64) bool {
+		body := &io.LimitedReader{R: http.MaxBytesReader(w, r.Body, limit), N: limit + 1}
+		d := json.NewDecoder(body)
+		d.DisallowUnknownFields()
+		ok := d.Decode(dst) == nil && d.Decode(new(any)) == io.EOF
+		bodySize = limit + 1 - body.N
+		return ok
+	}
+	valid := true
+	switch r.URL.Path {
+	case protocol.CarrierRoutesPath:
+		valid = decode(&routes, 16<<10) && routes.Valid()
+	case protocol.SNIProbePath:
+		valid = decode(&probeResult, 32<<10) && probeResult.Valid() && probeResult.RequestedAt > 0 &&
+			probeResult.ProbedAt >= probeResult.RequestedAt && probeResult.ProbedAt <= s.Now().Add(5*time.Minute).UnixMilli()
+	case protocol.FirewallStatusPath:
+		var whitelist bool
+		if err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM firewall_whitelist_publishers
+ WHERE node=coalesce((SELECT node_id FROM node_certificates WHERE cn=?1),?1))`, node).Scan(&whitelist); err != nil {
+			w.WriteHeader(500)
+			return
+		}
+		limit := int64(64 << 10)
+		if whitelist {
+			limit = 4 << 20
+		}
+		// Recheck the actual size if capabilities change while reading.
+		valid = decode(&firewall, limit) && firewall.Valid()
+	case protocol.RoutingStatusPath:
+		valid = decode(&routingStatus, 2<<20) && routingStatus.ReportedAt > 0
+		for _, p := range routingStatus.Outbounds {
+			if p.Loss != nil && (*p.Loss < 0 || *p.Loss > 100) ||
+				p.Samples < 0 || p.Samples > 20 || p.TxBps != nil && *p.TxBps < 0 || p.RxBps != nil && *p.RxBps < 0 {
+				valid = false
+				break
+			}
+		}
+	default:
+		if r.Method != "GET" {
+			valid = decode(&v, 1024) && v.Version >= 1 && (v.PortError == "" || !v.Applied && v.PortError.Valid())
+		}
+	}
 	wakeSeq := s.Signal.Seq()
 	tx, e := s.DB.BeginTx(ctx, nil)
 	if e != nil {
@@ -37,10 +86,8 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if r.URL.Path == protocol.CarrierRoutesPath {
-		var report protocol.CarrierRouteReport
-		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
-		d.DisallowUnknownFields()
-		if d.Decode(&report) != nil || d.Decode(new(any)) != io.EOF || !report.Valid() {
+		report := routes
+		if !valid {
 			w.WriteHeader(400)
 			return
 		}
@@ -55,11 +102,11 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == protocol.SNIProbePath {
-		s.sniStatus(w, r, tx, node)
+		s.sniStatus(w, r, tx, node, probeResult, valid)
 		return
 	}
 	if r.URL.Path == protocol.FirewallStatusPath {
-		firewallStatus(w, r, tx, node)
+		firewallStatus(w, tx, node, firewall, bodySize, valid)
 		return
 	}
 	var capable, probe, carrier bool
@@ -75,20 +122,11 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(403)
 			return
 		}
-		var report protocol.RoutingStatusReport
-		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
-		d.DisallowUnknownFields()
-		if d.Decode(&report) != nil || d.Decode(new(any)) != io.EOF || report.ReportedAt <= 0 {
+		if !valid {
 			w.WriteHeader(400)
 			return
 		}
-		for _, p := range report.Outbounds {
-			if p.Loss != nil && (*p.Loss < 0 || *p.Loss > 100) ||
-				p.Samples < 0 || p.Samples > 20 || p.TxBps != nil && *p.TxBps < 0 || p.RxBps != nil && *p.RxBps < 0 {
-				w.WriteHeader(400)
-				return
-			}
-		}
+		report := routingStatus
 		data, _ := json.Marshal(report)
 		_, e = tx.ExecContext(ctx, `INSERT INTO node_routing_status(node_id,reported_at,applied_hash,payload_json) VALUES(?,?,?,?)
  ON CONFLICT(node_id) DO UPDATE SET reported_at=excluded.reported_at,applied_hash=excluded.applied_hash,payload_json=excluded.payload_json WHERE excluded.reported_at>reported_at`, node, report.ReportedAt, report.AppliedHash, string(data))
@@ -167,10 +205,7 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	var v protocol.ConfigResult
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
-	d.DisallowUnknownFields()
-	if d.Decode(&v) != nil || d.Decode(new(any)) != io.EOF || v.Version < 1 || (v.PortError != "" && (v.Applied || !v.PortError.Valid())) {
+	if !valid {
 		w.WriteHeader(400)
 		return
 	}

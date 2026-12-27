@@ -54,7 +54,8 @@ func TestDeleteMemberWithSeats(t *testing.T) {
 	ack := func(version int64) {
 		t.Helper()
 		if err := s.write(ctx, func(tx *sql.Tx, at time.Time) error {
-			return AcceptResult(ctx, tx, "n", protocol.Result{Assignment: id, Version: version, Applied: true}, at.UnixMilli())
+			_, err := AcceptResult(ctx, tx, "n", protocol.Result{Assignment: id, Version: version, Applied: true}, at.UnixMilli())
+			return err
 		}); err != nil {
 			t.Fatal(err)
 		}

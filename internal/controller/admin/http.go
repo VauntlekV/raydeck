@@ -223,6 +223,9 @@ func (s Service) Handler() http.Handler {
 			}
 		}
 		done(w, s.write(ctx, func(tx *sql.Tx, now time.Time) error {
+			if err := ExpireCoreJobs(ctx, tx, id, now); err != nil {
+				return err
+			}
 			var busy bool
 			if err := tx.QueryRowContext(ctx, `SELECT
  EXISTS(SELECT 1 FROM releases WHERE node=?1 AND state='pending') OR

@@ -79,6 +79,16 @@ func TestFirewallLifecycle(t *testing.T) {
 	for _, bad := range []string{`{"ports":[]}`, `{"ports":[` + port + `]}`, `{"ports":[` + item + "," + item + `]}`, strings.Replace(request, "xray", `x\ny`, 1), strings.Replace(request, "allow 443/tcp", "", 1), strings.Replace(request, "xray", strings.Repeat("好", 129), 1), strings.Replace(request, "443", "0", 1), strings.Replace(request, "tcp", "any", 1), strings.Replace(request, "443", "65536", 1), `{"ports":[` + strings.Repeat(item+",", 64) + item + `]}`, `{"ports":[{"port":443,"protocol":"tcp","extra":1}]}`} {
 		check(post(bad, 400), "invalid_input")
 	}
+	const whitelist = `{"reportedAt":1,"state":"active","whitelistedPorts":[{"port":443,"protocol":"tcp","sources":["1.1.1.1/32"]}]}`
+	report(whitelist, 400)
+	if _, err := db.Exec("INSERT INTO firewall_whitelist_publishers VALUES('n')"); err != nil {
+		t.Fatal(err)
+	}
+	report(whitelist+strings.Repeat(" ", 64<<10), 204)
+	report(whitelist+strings.Repeat(" ", 4<<20), 400)
+	if _, err := db.Exec("DELETE FROM firewall_whitelist_publishers WHERE node='n'"); err != nil {
+		t.Fatal(err)
+	}
 	const conflict = `{"reportedAt":10,"state":"active","conflicts":[{"port":443,"protocol":"tcp","comment":"xray","rule":"allow 443/tcp"}]}`
 	report(conflict, 204)
 	check(list(), `"firewallCapable":true,"firewallState":"active"`)

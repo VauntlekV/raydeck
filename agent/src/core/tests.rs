@@ -86,6 +86,28 @@ async fn journal_tail_and_units() -> Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn only_expired_receipts_are_discarded() -> Result<()> {
+    let mut pending = Some(b"result".to_vec());
+    for err in [
+        anyhow::anyhow!("core/jobs: 500"),
+        std::io::Error::from(std::io::ErrorKind::ConnectionReset).into(),
+    ] {
+        assert!(
+            deliver(&mut pending, async move |_| Err(err))
+                .await
+                .is_err()
+        );
+        assert_eq!(pending.as_deref(), Some(b"result".as_slice()));
+    }
+    deliver(&mut pending, async |_| {
+        Err(crate::transport::CoreJobExpired.into())
+    })
+    .await?;
+    assert!(pending.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn pending_is_retried_before_another_claim() -> Result<()> {
     let mut pending = Some(b"result".to_vec());
     let mut posts = Vec::new();

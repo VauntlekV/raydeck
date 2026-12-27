@@ -1,6 +1,11 @@
 package nodes
 
 import (
+	"bytes"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
 	"github.com/google/uuid"
 	"net/http/httptest"
 	"raydeck/internal/controller/admin"
@@ -28,7 +33,25 @@ func TestManualTransfer(t *testing.T) {
 			defer db.Close()
 			now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
 			clock := func() time.Time { return now }
-			s := Service{DB: db, Now: clock}
+			s := Service{DB: db, Now: clock, Signal: &Signal{}}
+			post := func(node, path string, value any) {
+				t.Helper()
+				body, err := json.Marshal(value)
+				must(err)
+				req := httptest.NewRequest("POST", path, bytes.NewReader(body))
+				req.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{Subject: pkix.Name{CommonName: node}}}}}
+				w := httptest.NewRecorder()
+				s.exchange(w, req)
+				if w.Code != 204 {
+					t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+				}
+			}
+			wantSeq := func(want uint64) {
+				t.Helper()
+				if got := s.Signal.Seq(); got != want {
+					t.Fatalf("wake sequence = %d, want %d", got, want)
+				}
+			}
 			api := admin.Service{DB: db, Now: clock}
 			const gib = 1 << 30
 			_, e = db.Exec(`INSERT INTO nodes(id,major,minor,last_seen) VALUES('a',1,4,0),('b',1,4,0);
@@ -52,7 +75,7 @@ func TestManualTransfer(t *testing.T) {
 			must(e)
 			pull := func(node string) protocol.Policy {
 				t.Helper()
-				list, err := s.transact(ctx, node, nil, nil, nil)
+				list, _, err := s.transact(ctx, node, nil, nil, nil)
 				must(err)
 				if len(list) != 1 {
 					t.Fatalf("expected one policy for %s, got %d", node, len(list))
@@ -64,13 +87,12 @@ func TestManualTransfer(t *testing.T) {
 				if keys[p.Assignment] == "" {
 					keys[p.Assignment] = uuid.NewString()
 				}
-				_, err := s.transact(ctx, node, []protocol.Result{{Assignment: p.Assignment, Version: p.Version, Applied: ok, UUID: keys[p.Assignment]}}, nil, nil)
-				must(err)
+				post(node, protocol.AckPath, []protocol.Result{{Assignment: p.Assignment, Version: p.Version, Applied: ok, UUID: keys[p.Assignment]}})
 			}
 			if scenario == "unlimited" {
 				_, e = db.Exec("DELETE FROM unlimited_publishers WHERE node='a'")
 				must(e)
-				list, err := s.transact(ctx, "a", nil, nil, nil)
+				list, _, err := s.transact(ctx, "a", nil, nil, nil)
 				must(err)
 				var sent int64
 				must(db.QueryRow("SELECT last_sent FROM policies WHERE assignment=?", source).Scan(&sent))
@@ -84,8 +106,7 @@ func TestManualTransfer(t *testing.T) {
 			ack("a", orig, true)
 			report := func(node, id string, seq, used int64) {
 				u := protocol.Usage{Assignment: id, Period: orig.Opened, Sampled: orig.Opened + seq, Upload: used * gib, Sequence: seq}
-				_, err := s.transact(ctx, node, nil, []protocol.Usage{u}, nil)
-				must(err)
+				post(node, protocol.UsagePath, []protocol.Usage{u})
 			}
 			check := func(host string) {
 				t.Helper()
@@ -104,7 +125,7 @@ func TestManualTransfer(t *testing.T) {
 			ack("a", pull("a"), true)
 			check("a.invalid")
 			block := func(node string, opened, until int64) {
-				_, err := s.transact(ctx, node, nil, nil, []protocol.IPBlock{{Assignment: source, Opened: opened, BlockedUntil: until}})
+				_, _, err := s.transact(ctx, node, nil, nil, []protocol.IPBlock{{Assignment: source, Opened: opened, BlockedUntil: until}})
 				must(err)
 			}
 			until := now.Add(5 * time.Minute).UnixMilli()
@@ -151,8 +172,10 @@ func TestManualTransfer(t *testing.T) {
 				}
 			}
 			submit(move, "pending")
+			wantSeq(0)
 			bad := pull("b")
 			ack("b", bad, false)
+			wantSeq(1)
 			check("a.invalid")
 			cleanup := pull("b")
 			if !cleanup.Revoked {
@@ -201,10 +224,13 @@ func TestManualTransfer(t *testing.T) {
 			block("a", orig.Opened, until)
 			check("")
 			ack("b", dest, true)
+			wantSeq(2)
 			ack("b", dest, true)
+			wantSeq(2)
 			block("a", orig.Opened, until)
 			check("b.invalid")
 			report("b", dest.Assignment, 1, 5)
+			wantSeq(2)
 			get := func() admin.Seat {
 				v, err := api.Seats(ctx, "", "")
 				must(err)
@@ -270,6 +296,11 @@ func TestManualTransfer(t *testing.T) {
 			report("a", source, 2, used)
 			report("a", source, 2, used)
 			ack("a", revoke, true)
+			if scenario == "lost" {
+				wantSeq(2)
+			} else {
+				wantSeq(3)
+			}
 			switch scenario {
 			case "lost":
 				if get().Remaining != 59*gib {

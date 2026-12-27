@@ -127,6 +127,7 @@ func main() {
 	if backups != nil {
 		backups.Start(context.Background())
 	}
+	api.StartResetDaySync(context.Background())
 	updater.Start(context.Background(), updateCheckInterval)
 	handler := consoleHandler(ui, s, api.Handler(), token, "", updater)
 	console := http.Server{Handler: handler, WriteTimeout: 10 * time.Second, ReadTimeout: 5 * time.Second}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"math"
 	"time"
 
@@ -47,16 +48,73 @@ func queueNew(ctx context.Context, tx *sql.Tx, id string, now time.Time) error {
 	return queuePolicy(ctx, tx, seat, now)
 }
 
-func queuePolicy(ctx context.Context, tx *sql.Tx, seat string, now time.Time) error {
-	for _, staged := range []bool{false, true} {
-		if err := queueOne(ctx, tx, seat, now, staged); err != nil {
+func (s Service) SyncCustomResetDays(ctx context.Context) error {
+	ids, err := query(ctx, s.DB, `SELECT m.seat_id FROM seat_meta m JOIN active_seats a ON a.id=m.seat_id
+ WHERE m.reset_day IS NOT NULL AND EXISTS(SELECT 1 FROM policies p WHERE p.seat_id=m.seat_id AND p.revoked=0)`, scanString)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := s.Now().Truncate(time.Millisecond)
+	var notify bool
+	for _, id := range ids {
+		if err := seats.EnsurePeriod(ctx, tx, id, now); err != nil && err != sql.ErrNoRows {
 			return err
 		}
+		updated, err := queuePolicies(ctx, tx, id, now)
+		if err != nil && err != unsupportedUnlimited {
+			return err
+		}
+		notify = notify || updated
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if notify && s.Notify != nil {
+		s.Notify()
 	}
 	return nil
 }
 
-func queueOne(ctx context.Context, tx *sql.Tx, seat string, now time.Time, staged bool) error {
+func (s Service) StartResetDaySync(ctx context.Context) {
+	go func() {
+		tick := time.NewTicker(time.Minute)
+		defer tick.Stop()
+		for {
+			if err := s.SyncCustomResetDays(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("同步自定义重置日失败：%v", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+}
+
+func queuePolicy(ctx context.Context, tx *sql.Tx, seat string, now time.Time) error {
+	_, err := queuePolicies(ctx, tx, seat, now)
+	return err
+}
+
+func queuePolicies(ctx context.Context, tx *sql.Tx, seat string, now time.Time) (bool, error) {
+	var notify bool
+	for _, staged := range []bool{false, true} {
+		updated, err := queueOne(ctx, tx, seat, now, staged)
+		if err != nil {
+			return notify, err
+		}
+		notify = notify || updated
+	}
+	return notify, nil
+}
+
+func queueOne(ctx context.Context, tx *sql.Tx, seat string, now time.Time, staged bool) (bool, error) {
 	var p protocol.Policy
 	var existing string
 	var uStart, periodQuota, carried, upload, download int64
@@ -70,10 +128,10 @@ func queueOne(ctx context.Context, tx *sql.Tx, seat string, now time.Time, stage
  LEFT JOIN usage_periods u ON u.seat_id=s.id AND u.opened_at=t.opened_at AND u.starts_at<=? AND u.resets_at>?
  WHERE p.seat_id=? AND p.revoked=0 AND p.staged=? ORDER BY t.opened_at DESC LIMIT 1`, now.UnixMilli(), now.UnixMilli(), seat, staged).Scan(&p.Assignment, &p.Tag, &p.Exit, &p.Version, &existing, &p.Opened, &p.Expires, &p.Quota, &p.IPLimit, &p.Paused, &uStart, &periodQuota, &carried, &upload, &download, &unlimited)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	at := now.UnixMilli()
 	if p.Expires > 0 {
@@ -83,14 +141,14 @@ func queueOne(ctx context.Context, tx *sql.Tx, seat string, now time.Time, stage
 		// Agent periods always follow the opening date, even with a custom reset day.
 		start, _, err := seats.WindowForDay(time.UnixMilli(p.Opened), time.UnixMilli(at), nil)
 		if err != nil {
-			return err
+			return false, err
 		}
 		agentStart := start.UnixMilli()
 		if periodQuota > 0 {
 			var wUpload, wDownload int64
 			err = tx.QueryRowContext(ctx, "SELECT upload,download FROM usage_watermarks WHERE assignment=? AND period=?", p.Assignment, agentStart).Scan(&wUpload, &wDownload)
 			if err != nil && err != sql.ErrNoRows {
-				return err
+				return false, err
 			}
 			rem := remaining(periodQuota, carried, upload, download)
 			limit := satAdd(satAdd(wUpload, wDownload), rem)
@@ -102,19 +160,20 @@ func queueOne(ctx context.Context, tx *sql.Tx, seat string, now time.Time, stage
 		}
 	}
 	if !unlimited && p.RequiresUnlimited() {
-		return unsupportedUnlimited
+		return false, unsupportedUnlimited
 	}
 	if existing != "" {
 		var old protocol.Policy
 		if err = json.Unmarshal([]byte(existing), &old); err != nil {
-			return err
+			return false, err
 		}
 		if old == p {
-			return nil
+			return false, nil
 		}
 		p.Version++
 	}
-	return storePolicy(ctx, tx, p)
+	err = storePolicy(ctx, tx, p)
+	return err == nil, err
 }
 
 func storePolicy(ctx context.Context, tx *sql.Tx, p protocol.Policy) error {
@@ -144,56 +203,57 @@ func stopPolicy(ctx context.Context, tx *sql.Tx, id string) error {
 }
 
 // AcceptResult handles acknowledgements under the authenticated node identity.
-func AcceptResult(ctx context.Context, tx *sql.Tx, node string, result protocol.Result, at int64) error {
+func AcceptResult(ctx context.Context, tx *sql.Tx, node string, result protocol.Result, at int64) (bool, error) {
 	var version, sent int64
 	var revoked, staged bool
 	var state string
 	err := tx.QueryRowContext(ctx, `SELECT version,revoked,state,last_sent,staged FROM policies p JOIN delivery_routes r ON r.id=p.route_id
  WHERE assignment=? AND r.node_id=?`, result.Assignment, node).Scan(&version, &revoked, &state, &sent, &staged)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if result.Version < 1 || result.Version > version {
-		return ErrConflict
+		return false, ErrConflict
 	}
 	if version != result.Version {
-		return nil
+		return false, nil
 	}
 	if sent == 0 {
-		return ErrConflict
+		return false, ErrConflict
 	}
 	if result.Applied {
 		if !revoked && result.UUID != "" {
 			key, e := uuid.Parse(result.UUID)
 			if e != nil || key == uuid.Nil || key.String() != result.UUID || (result.Flow != "" && result.Flow != "xtls-rprx-vision") {
-				return ErrInput
+				return false, ErrInput
 			}
 			if err = changed(tx.ExecContext(ctx, `INSERT INTO identities VALUES(?,?,?) ON CONFLICT(assignment) DO UPDATE SET flow=excluded.flow WHERE identities.uuid=excluded.uuid AND identities.flow=excluded.flow`, result.Assignment, result.UUID, result.Flow)); err != nil {
-				return err
+				return false, err
 			}
 		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM refresh_requests WHERE assignment=?", result.Assignment); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if state == "applied" {
-		return nil
+		return false, nil
 	}
 	if staged && !revoked {
 		var publishable bool
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM policies p JOIN endpoints e ON e.route=p.route_id WHERE p.assignment=? AND (e.protocol!='vless' OR e.client_flow='none' OR ?='' OR e.sni!=''))`, result.Assignment, result.Flow).Scan(&publishable); err != nil {
-			return err
+			return false, err
 		}
 		if !result.Applied || result.UUID == "" || !publishable {
-			return abortTransfer(ctx, tx, result.Assignment, "failed")
+			err = abortTransfer(ctx, tx, result.Assignment, "failed")
+			return err == nil, err
 		}
 		if err = activateTransfer(ctx, tx, result.Assignment, at); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if result.Applied && revoked {
 		if _, err = tx.ExecContext(ctx, "UPDATE transfers SET state='settled',settled=? WHERE source=? AND state='revoking'", at, result.Assignment); err != nil {
-			return err
+			return false, err
 		}
 	}
 	state = "failed"
@@ -203,12 +263,13 @@ func AcceptResult(ctx context.Context, tx *sql.Tx, node string, result protocol.
 			_, err = tx.ExecContext(ctx, `INSERT INTO assignments(id,seat_id,group_id,route_id,backup_route_id,exit_policy,started_at)
  SELECT id,seat_id,group_id,route_id,backup_route_id,exit_policy,? FROM pending_assignments WHERE id=?`, at, result.Assignment)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if _, err = tx.ExecContext(ctx, "DELETE FROM pending_assignments WHERE id=?", result.Assignment); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
-	return changed(tx.ExecContext(ctx, "UPDATE policies SET state=? WHERE assignment=?", state, result.Assignment))
+	err = changed(tx.ExecContext(ctx, "UPDATE policies SET state=? WHERE assignment=?", state, result.Assignment))
+	return staged && !revoked && err == nil, err
 }

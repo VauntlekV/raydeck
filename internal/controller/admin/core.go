@@ -77,6 +77,23 @@ func loadCoreReleases(ctx context.Context) ([]coreRelease, error) {
 	return releases, nil
 }
 
+// ExpireCoreJobs never replays a job whose side effects are unknown.
+func ExpireCoreJobs(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, node string, now time.Time) error {
+	q := `UPDATE node_core_jobs SET state='failed',updated_at=?,error='任务执行超时，未收到节点回执'
+ WHERE state='running' AND (
+ (action IN ('inspect','fetch_config','fetch_logs') AND updated_at<=?) OR
+ (action IN ('restart_xray','update_geodata','upgrade_xray') AND updated_at<=?))`
+	args := []any{now.UnixMilli(), now.Add(-3 * time.Minute).UnixMilli(), now.Add(-15 * time.Minute).UnixMilli()}
+	if node != "" {
+		q += " AND node_id=?"
+		args = append(args, node)
+	}
+	_, err := db.ExecContext(ctx, q, args...)
+	return err
+}
+
 func (s Service) enqueueCore(w http.ResponseWriter, r *http.Request) {
 	type coreParams struct {
 		Version *string `json:"version,omitempty"`
@@ -107,6 +124,9 @@ func (s Service) enqueueCore(w http.ResponseWriter, r *http.Request) {
 	node, id := r.PathValue("id"), rand.Text()
 	params, _ := json.Marshal(v.coreParams)
 	err := s.write(r.Context(), func(tx *sql.Tx, now time.Time) error {
+		if err := ExpireCoreJobs(r.Context(), tx, node, now); err != nil {
+			return err
+		}
 		var enabled, busy bool
 		err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM core_publishers WHERE node=?),EXISTS(SELECT 1 FROM node_core_jobs WHERE node_id=? AND state IN ('pending','running') AND action IN ('restart_xray','upgrade_xray','update_geodata')) OR EXISTS(SELECT 1 FROM releases WHERE node=? AND state='pending')`, node, node, node).Scan(&enabled, &busy)
 		if err != nil {
@@ -128,6 +148,10 @@ const coreJobSummary = `'id',j.id,'nodeId',j.node_id,'action',j.action,'state',j
 
 func (s Service) coreJobs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if err := ExpireCoreJobs(r.Context(), s.DB, r.PathValue("id"), s.Now()); err != nil {
+		fail(w, err)
+		return
+	}
 	const query = `SELECT json_object(` + coreJobSummary + `, 'params',json(j.params_json),'logs',coalesce(json_extract(j.output_json,'$.logs'),''),'configBody',coalesce(json_extract(j.output_json,'$.configBody'),'')) FROM node_core_jobs j WHERE `
 	if id := r.PathValue("jobId"); id != "" {
 		var data string
@@ -154,6 +178,11 @@ func (s Service) coreJobs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s Service) coreNodes(w http.ResponseWriter, r *http.Request) {
+	now := s.Now()
+	if err := ExpireCoreJobs(r.Context(), s.DB, "", now); err != nil {
+		fail(w, err)
+		return
+	}
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT n.id,n.major,n.minor,n.last_seen,coalesce(m.ready,0),
  n.id IN (SELECT node FROM publishers),n.id IN (SELECT node FROM routing_publishers),n.id IN (SELECT node FROM core_publishers),
  coalesce(c.reported_at,0),coalesce(c.payload_json,'null'),coalesce((SELECT json_object(`+coreJobSummary+`) FROM node_core_jobs j WHERE j.node_id=n.id ORDER BY created_at DESC,rowid DESC LIMIT 1),'null')
@@ -164,7 +193,6 @@ func (s Service) coreNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	list := []map[string]any{}
-	now := s.Now()
 	for rows.Next() {
 		var id, status, job string
 		var major, minor int

@@ -311,7 +311,12 @@ async fn deliver(
     send: impl AsyncFnOnce(Vec<u8>) -> Result<()>,
 ) -> Result<()> {
     if let Some(body) = pending {
-        send(body.clone()).await?;
+        if let Err(err) = send(body.clone()).await {
+            if !err.is::<crate::transport::CoreJobExpired>() {
+                return Err(err);
+            }
+            eprintln!("核心任务回执已过期，跳过重试");
+        }
         *pending = None;
     }
     Ok(())

@@ -44,6 +44,15 @@ impl std::fmt::Display for HelloTooLarge {
     }
 }
 impl std::error::Error for HelloTooLarge {}
+#[derive(Debug)]
+pub struct CoreJobExpired;
+impl std::fmt::Display for CoreJobExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("core/jobs: 409")
+    }
+}
+impl std::error::Error for CoreJobExpired {}
+
 pub struct Client {
     pub id: String,
     pub enrolled: bool,
@@ -333,6 +342,10 @@ impl Client {
     ) -> Result<(Bytes, bool)> {
         let wait = path == "policies";
         let get = data.is_none();
+        let config = get && path == "config";
+        if config {
+            self.wake_seq.set(None);
+        }
         timeout(Duration::from_secs(if wait { 55 } else { 15 }), async {
             let data = Bytes::from(data.unwrap_or_default());
             let request = || {
@@ -367,17 +380,14 @@ impl Client {
             if path == "hello" && status == 400 {
                 return Err(HelloTooLarge.into());
             }
+            if !get && path == "core/jobs" && status == 409 {
+                return Err(CoreJobExpired.into());
+            }
             let conflict = path == "hello" && status == 409;
             ensure!(status == expected || conflict, "{path}: {status}");
-            if get && path == "config" {
-                self.wake_seq.set(
-                    resp.headers()
-                        .get("X-Raydeck-Wake-Seq")
-                        .and_then(|v| v.to_str().ok()?.parse().ok()),
-                );
-            }
-            let ports = resp
-                .headers()
+            let (head, body) = resp.into_parts();
+            let ports = head
+                .headers
                 .get("Raydeck-Port-Errors")
                 .is_some_and(|h| h == "1");
             let limit = if path == "core/jobs" {
@@ -390,11 +400,18 @@ impl Client {
             } else {
                 1 << 20
             };
-            let bytes = Limited::new(resp.into_body(), limit)
+            let bytes = Limited::new(body, limit)
                 .collect()
                 .await
                 .map_err(|_| anyhow::anyhow!("invalid response"))?
                 .to_bytes();
+            if config {
+                self.wake_seq.set(
+                    head.headers
+                        .get("X-Raydeck-Wake-Seq")
+                        .and_then(|v| v.to_str().ok()?.parse().ok()),
+                );
+            }
             if conflict {
                 let reply: serde_json::Value = serde_json::from_slice(&bytes)?;
                 let major = reply["major"].as_u64().context("invalid hello major")?;
@@ -529,43 +546,69 @@ async fn retry_stale_sender() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     };
     tokio::try_join!(client.post("usage", b"{}".to_vec(), 204), server)?;
+    async fn mock_connection(client: &Client) -> Result<tokio::io::DuplexStream> {
+        let (io, peer) = tokio::io::duplex(4096);
+        let (mut sender, conn) = http1::handshake(TokioIo::new(io)).await?;
+        tokio::spawn(conn);
+        sender.ready().await?;
+        client.idle.borrow_mut().push(sender);
+        Ok(peer)
+    }
     client.idle.borrow_mut().clear();
-    let (io, mut peer) = tokio::io::duplex(4096);
-    let (mut sender, conn) = http1::handshake(TokioIo::new(io)).await?;
-    tokio::spawn(conn);
-    sender.ready().await?;
-    client.idle.borrow_mut().push(sender);
-    let server = async {
-        let mut buf = [0; 1024];
-        for echo in [true, false] {
-            let n = peer.read(&mut buf).await?;
+    let mut peer = mock_connection(&client).await?;
+    let mut buf = [0; 1024];
+    for (status, echo) in [(200, true), (500, false), (200, true), (200, false)] {
+        let mut failed;
+        let config_peer = if status == 500 {
+            failed = mock_connection(&client).await?;
+            &mut failed
+        } else {
+            &mut peer
+        };
+        let server = async {
+            let n = config_peer.read(&mut buf).await?;
             assert!(buf[..n].starts_with(b"GET /v1/config "));
             let header = if echo {
                 "X-Raydeck-Wake-Seq: 42\r\n"
             } else {
                 ""
             };
-            peer.write_all(
-                format!("HTTP/1.1 200 OK\r\n{header}Content-Length: 2\r\n\r\n{{}}").as_bytes(),
-            )
-            .await?;
+            config_peer
+                .write_all(
+                    format!("HTTP/1.1 {status} Test\r\n{header}Content-Length: 2\r\n\r\n{{}}")
+                        .as_bytes(),
+                )
+                .await
+        };
+        let (result, sent) = tokio::join!(client.config(), server);
+        sent?;
+        assert_eq!(result.is_ok(), status == 200);
+        assert_eq!(client.wake_seq.get(), echo.then_some(42));
+        let server = async {
             let n = peer.read(&mut buf).await?;
             assert!(buf[..n].starts_with(b"POST /v1/policies "));
             let request = std::str::from_utf8(&buf[..n])?.to_ascii_lowercase();
-            assert_eq!(request.contains("x-raydeck-wake-seq: 42"), echo);
+            assert_eq!(request.contains("x-raydeck-wake-seq:"), echo);
             peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]")
                 .await?;
-        }
-        Ok::<_, anyhow::Error>(())
-    };
-    let agent = async {
-        for _ in 0..2 {
-            client.config().await?;
-            client.post("policies", b"{}".to_vec(), 200).await?;
-        }
-        Ok::<_, anyhow::Error>(())
-    };
-    tokio::try_join!(agent, server)?;
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(client.post("policies", b"{}".to_vec(), 200), server)?;
+    }
+    for status in [409, 500] {
+        let mut peer = mock_connection(&client).await?;
+        let server = async {
+            let n = peer.read(&mut buf).await?;
+            assert!(buf[..n].starts_with(b"POST /v1/core/jobs "));
+            peer.write_all(
+                format!("HTTP/1.1 {status} Test\r\nContent-Length: 0\r\n\r\n").as_bytes(),
+            )
+            .await
+        };
+        let (result, sent) = tokio::join!(client.post("core/jobs", b"{}".to_vec(), 204), server);
+        sent?;
+        assert_eq!(result.unwrap_err().is::<CoreJobExpired>(), status == 409);
+    }
     Ok(())
 }
 

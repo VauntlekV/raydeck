@@ -3,7 +3,6 @@ package nodes
 import (
 	"database/sql"
 	"encoding/json"
-	"io"
 	"net/http"
 	"raydeck/internal/protocol"
 )
@@ -25,7 +24,7 @@ func pendingFirewall(tx *sql.Tx, node string) ([]protocol.FirewallTakeover, erro
 	return ports, rows.Err()
 }
 
-func firewallStatus(w http.ResponseWriter, r *http.Request, tx *sql.Tx, node string) {
+func firewallStatus(w http.ResponseWriter, tx *sql.Tx, node string, report protocol.FirewallStatusReport, size int64, valid bool) {
 	var capable, whitelist bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM firewall_publishers WHERE node=?1),EXISTS(SELECT 1 FROM firewall_whitelist_publishers WHERE node=?1)", node).Scan(&capable, &whitelist); err != nil {
 		w.WriteHeader(500)
@@ -35,14 +34,7 @@ func firewallStatus(w http.ResponseWriter, r *http.Request, tx *sql.Tx, node str
 		w.WriteHeader(403)
 		return
 	}
-	var report protocol.FirewallStatusReport
-	limit := int64(64 << 10)
-	if whitelist {
-		limit = 4 << 20
-	}
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
-	d.DisallowUnknownFields()
-	if d.Decode(&report) != nil || d.Decode(new(any)) != io.EOF || !report.Valid() || !whitelist && len(report.WhitelistedPorts) > 0 {
+	if !valid || !whitelist && (size > 64<<10 || len(report.WhitelistedPorts) > 0) {
 		w.WriteHeader(400)
 		return
 	}
