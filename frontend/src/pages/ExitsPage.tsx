@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Check,
   Globe,
+  Grip,
   KeyRound,
   Network,
   Plus,
@@ -38,6 +39,13 @@ import {
   reconcileExitStrategy,
   resolveEffectiveExitStrategy,
 } from "../exitStrategy";
+import {
+  isPointerStillInside,
+  loadExitOrder,
+  reorderNodeIds,
+  saveExitOrder,
+  sortNodesByOrder,
+} from "../nodeOrder";
 import { Modal } from "../components/Overlays";
 import { NavStrip } from "../components/Motion";
 import {
@@ -192,6 +200,9 @@ export function ExitsPage({
   const [extraIpsText, setExtraIpsText] = useState("");
   const [saving, setSaving] = useState(false);
   const [syncingNodeId, setSyncingNodeId] = useState<string | null>(null);
+  const [exitOrder, setExitOrder] = useState<string[]>(() => loadExitOrder());
+  const [draggingExitId, setDraggingExitId] = useState<string | null>(null);
+  const [dragOverExitId, setDragOverExitId] = useState<string | null>(null);
 
   const exitNodes = useMemo(
     () =>
@@ -233,13 +244,44 @@ export function ExitsPage({
     onClearFocus();
   }, [focusExitId, exits]);
 
+  const sortedExits = useMemo(
+    () => sortNodesByOrder(exits, exitOrder),
+    [exits, exitOrder],
+  );
+
   const filteredExits = useMemo(
     () =>
       nodeFilter === "all"
-        ? exits
-        : exits.filter((e) => e.nodeId === nodeFilter),
-    [exits, nodeFilter],
+        ? sortedExits
+        : sortedExits.filter((e) => e.nodeId === nodeFilter),
+    [sortedExits, nodeFilter],
   );
+
+  const canReorderExits = filteredExits.length > 1;
+
+  const commitExitOrder = (nextIds: string[] | null) => {
+    if (!nextIds) return;
+    setExitOrder(nextIds);
+    saveExitOrder(nextIds);
+  };
+
+  const endExitDrag = () => {
+    setDraggingExitId(null);
+    setDragOverExitId(null);
+  };
+
+  const moveExitByOffset = (exitId: string, offset: number) => {
+    const visibleIds = filteredExits.map((item) => item.id);
+    const currentIdx = visibleIds.indexOf(exitId);
+    if (currentIdx < 0) return;
+    const targetIdx = Math.max(
+      0,
+      Math.min(visibleIds.length - 1, currentIdx + offset),
+    );
+    if (targetIdx === currentIdx) return;
+    const allIds = sortedExits.map((item) => item.id);
+    commitExitOrder(reorderNodeIds(allIds, exitId, visibleIds[targetIdx]));
+  };
 
   const openCreate = () => {
     const firstNode = exitNodes[0];
@@ -652,17 +694,57 @@ export function ExitsPage({
               const needsSync =
                 (syncState === "dirty" || syncState === "failed") &&
                 (item.exitCapable ?? node?.exitCapable);
+              const isDragging = draggingExitId === item.id;
+              const isDragOver =
+                dragOverExitId === item.id &&
+                draggingExitId !== null &&
+                draggingExitId !== item.id;
 
               return (
                 <div
-                  className="plate-card clickable hw-stagger-card"
+                  className={`plate-card clickable hw-stagger-card${isDragging ? " is-dragging" : ""}${isDragOver ? " is-drag-over" : ""}`}
                   key={item.id}
                   style={
                     {
                       "--stagger": idx,
-                      opacity: item.enabled ? 1 : 0.55,
+                      ...(isDragging
+                        ? {}
+                        : item.enabled
+                          ? {}
+                          : { opacity: 0.55 }),
                     } as CSSProperties
                   }
+                  onDragOver={(e) => {
+                    if (!draggingExitId || draggingExitId === item.id) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    setDragOverExitId(item.id);
+                  }}
+                  onDragLeave={(e) => {
+                    if (
+                      isPointerStillInside(
+                        e.currentTarget,
+                        e.relatedTarget,
+                        e.clientX,
+                        e.clientY,
+                      )
+                    ) {
+                      return;
+                    }
+                    setDragOverExitId((prev) =>
+                      prev === item.id ? null : prev,
+                    );
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const fromId =
+                      draggingExitId || e.dataTransfer.getData("text/plain");
+                    if (fromId && fromId !== item.id) {
+                      const allIds = sortedExits.map((x) => x.id);
+                      commitExitOrder(reorderNodeIds(allIds, fromId, item.id));
+                    }
+                    endExitDrag();
+                  }}
                   onClick={() => openEdit(item)}
                 >
                   <div
@@ -673,9 +755,58 @@ export function ExitsPage({
                       gap: 8,
                     }}
                   >
-                    <strong style={{ fontSize: 15, minWidth: 0 }}>
-                      {item.name}
-                    </strong>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        minWidth: 0,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className={`probe-drag-handle${canReorderExits ? "" : " is-disabled"}`}
+                        draggable={canReorderExits}
+                        aria-label={`拖动排序 ${item.name}`}
+                        title={
+                          canReorderExits
+                            ? "按住拖动调整落地节点顺序（聚焦后也可用方向键调整）"
+                            : "至少 2 个落地节点时可拖动排序"
+                        }
+                        onClick={(e) => e.stopPropagation()}
+                        onDragStart={(e) => {
+                          if (!canReorderExits) return;
+                          setDraggingExitId(item.id);
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", item.id);
+                          const card = e.currentTarget.closest(".plate-card");
+                          if (card instanceof HTMLElement) {
+                            e.dataTransfer.setDragImage(card, 24, 24);
+                          }
+                        }}
+                        onDragEnd={endExitDrag}
+                        onKeyDown={(e) => {
+                          if (!canReorderExits) return;
+                          if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            moveExitByOffset(item.id, -1);
+                          } else if (
+                            e.key === "ArrowRight" ||
+                            e.key === "ArrowDown"
+                          ) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            moveExitByOffset(item.id, 1);
+                          }
+                        }}
+                      >
+                        <Grip size={15} />
+                      </button>
+                      <strong style={{ fontSize: 15, minWidth: 0 }}>
+                        {item.name}
+                      </strong>
+                    </div>
                     <div
                       style={{
                         display: "flex",

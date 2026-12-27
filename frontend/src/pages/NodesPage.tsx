@@ -3,6 +3,7 @@ import { Suspense, lazy, useMemo, useState } from "react";
 import {
   ArrowUpCircle,
   Compass,
+  Grip,
   Plus,
   RefreshCw,
   Server,
@@ -27,6 +28,15 @@ import type {
 } from "../types";
 import { formatBytes, formatRelative } from "../api";
 import { getAgentVersionView } from "../agentVersion";
+import {
+  isPointerStillInside,
+  loadEdgeNodeOrder,
+  moveNodeIdByOffset,
+  renameOrderId,
+  reorderNodeIds,
+  saveEdgeNodeOrder,
+  sortNodesByOrder,
+} from "../nodeOrder";
 import { Modal } from "../components/Overlays";
 import { RemoveNodeModal } from "../components/RemoveNodeModal";
 import { InstallModal } from "../components/InstallModal";
@@ -135,11 +145,35 @@ export function NodesPage({
   const [togglingAutoUpdate, setTogglingAutoUpdate] = useState(false);
   const [upgradingAll, setUpgradingAll] = useState(false);
   const [upgradingNodeId, setUpgradingNodeId] = useState<string | null>(null);
+  const [edgeOrder, setEdgeOrder] = useState<string[]>(() => loadEdgeNodeOrder());
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [dragOverNodeId, setDragOverNodeId] = useState<string | null>(null);
 
   const edgeNodes = useMemo(
-    () => nodes.filter((n) => (n.role || "edge") !== "exit"),
-    [nodes],
+    () =>
+      sortNodesByOrder(
+        nodes.filter((n) => (n.role || "edge") !== "exit"),
+        edgeOrder,
+      ),
+    [nodes, edgeOrder],
   );
+  const canReorderEdgeNodes = edgeNodes.length > 1;
+
+  const commitEdgeOrder = (nextIds: string[] | null) => {
+    if (!nextIds) return;
+    setEdgeOrder(nextIds);
+    saveEdgeNodeOrder(nextIds);
+  };
+
+  const endEdgeDrag = () => {
+    setDraggingNodeId(null);
+    setDragOverNodeId(null);
+  };
+
+  const moveEdgeNodeByOffset = (nodeId: string, offset: number) => {
+    const ids = edgeNodes.map((item) => item.id);
+    commitEdgeOrder(moveNodeIdByOffset(ids, nodeId, offset));
+  };
 
   const carrierByNodeId = useMemo(
     () => new Map(carrierRoutes.map((c) => [c.nodeId, c])),
@@ -390,7 +424,7 @@ export function NodesPage({
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                   <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
-                    点击左上角服务器名或地区查看主控设置与编辑
+                    拖动左上角圆点排序，点击服务器名或地区查看主控设置与编辑
                   </span>
                   {traceableEdgeIds.length > 0 && (
                     <button
@@ -458,16 +492,86 @@ export function NodesPage({
                     const versionView = versionViews.get(n.id);
                     const isOutdated = Boolean(versionView?.outdated);
                     const isUpgradingThis = upgradingNodeId === n.id;
+                    const isDragging = draggingNodeId === n.id;
+                    const isDragOver =
+                      dragOverNodeId === n.id &&
+                      draggingNodeId !== null &&
+                      draggingNodeId !== n.id;
 
                     return (
                       <div
-                        className={`plate-card probe-card hw-stagger-card${isOffline ? " fault-card" : isOutdated ? " outdated-card" : ""}`}
+                        className={`plate-card probe-card hw-stagger-card${isOffline ? " fault-card" : isOutdated ? " outdated-card" : ""}${isDragging ? " is-dragging" : ""}${isDragOver ? " is-drag-over" : ""}`}
                         style={{ "--stagger": idx } as CSSProperties}
                         key={n.id}
+                        onDragOver={(e) => {
+                          if (!draggingNodeId || draggingNodeId === n.id) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                          setDragOverNodeId(n.id);
+                        }}
+                        onDragLeave={(e) => {
+                          if (
+                            isPointerStillInside(
+                              e.currentTarget,
+                              e.relatedTarget,
+                              e.clientX,
+                              e.clientY,
+                            )
+                          ) {
+                            return;
+                          }
+                          setDragOverNodeId((prev) =>
+                            prev === n.id ? null : prev,
+                          );
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const fromId =
+                            draggingNodeId || e.dataTransfer.getData("text/plain");
+                          if (fromId && fromId !== n.id) {
+                            const ids = edgeNodes.map((item) => item.id);
+                            commitEdgeOrder(reorderNodeIds(ids, fromId, n.id));
+                          }
+                          endEdgeDrag();
+                        }}
                       >
                         <div className="probe-card-head">
                           <div className="probe-card-title-row">
                             <div className="probe-card-id-group">
+                              <button
+                                type="button"
+                                className={`probe-drag-handle${canReorderEdgeNodes ? "" : " is-disabled"}`}
+                                draggable={canReorderEdgeNodes}
+                                aria-label={`拖动排序 ${n.id}`}
+                                title={
+                                  canReorderEdgeNodes
+                                    ? "按住拖动调整线路机顺序（聚焦后也可用方向键调整）"
+                                    : "至少 2 台线路机时可拖动排序"
+                                }
+                                onDragStart={(e) => {
+                                  if (!canReorderEdgeNodes) return;
+                                  setDraggingNodeId(n.id);
+                                  e.dataTransfer.effectAllowed = "move";
+                                  e.dataTransfer.setData("text/plain", n.id);
+                                  const card = e.currentTarget.closest(".probe-card");
+                                  if (card instanceof HTMLElement) {
+                                    e.dataTransfer.setDragImage(card, 24, 24);
+                                  }
+                                }}
+                                onDragEnd={endEdgeDrag}
+                                onKeyDown={(e) => {
+                                  if (!canReorderEdgeNodes) return;
+                                  if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+                                    e.preventDefault();
+                                    moveEdgeNodeByOffset(n.id, -1);
+                                  } else if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+                                    e.preventDefault();
+                                    moveEdgeNodeByOffset(n.id, 1);
+                                  }
+                                }}
+                              >
+                                <Grip size={15} />
+                              </button>
                               <span
                                 className={`led led-${ledTone}${n.status === "online" ? " led-live" : ""}`}
                               />
@@ -804,7 +908,14 @@ export function NodesPage({
             onClose={() => setDetailNodeId(null)}
             onSaveMeta={async (id, patch) => {
               const ok = await onUpdateNodeMeta(id, patch);
-              if (ok && patch.id) setDetailNodeId(patch.id);
+              if (ok && patch.id) {
+                setDetailNodeId(patch.id);
+                setEdgeOrder((prev) => {
+                  const next = renameOrderId(prev, id, patch.id!);
+                  saveEdgeNodeOrder(next);
+                  return next;
+                });
+              }
               return ok;
             }}
             onProbeNode={(nid) => onProbeOutboundNodes([nid])}

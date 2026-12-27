@@ -1676,6 +1676,46 @@ select:focus-visible {
   gap: 9px;
 }
 
+.plate-card.is-dragging {
+  opacity: 0.45;
+  border-style: dashed;
+}
+
+.plate-card.is-drag-over {
+  border-color: var(--signal);
+  box-shadow: 0 0 0 2px var(--warn-glow);
+}
+
+.probe-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-left: -4px;
+  border-radius: var(--radius-xs);
+  color: var(--ink-3);
+  cursor: grab;
+  flex-shrink: 0;
+  transition: color 120ms, background-color 120ms, transform 100ms var(--ease-press);
+}
+
+.probe-drag-handle:hover:not(.is-disabled) {
+  color: var(--ink);
+  background: var(--recess);
+}
+
+.probe-drag-handle:active:not(.is-disabled) {
+  cursor: grabbing;
+  color: var(--signal);
+  background: var(--signal-tint);
+}
+
+.probe-drag-handle.is-disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
 .probe-card-head {
   display: flex;
   flex-direction: column;

@@ -246,6 +246,33 @@ function totp(key, offset = 0) {
     await wait("接管中…");
     await page.unroute("**/api/nodes");
 
+    // Reorder edge server cards via top-left grip handle and verify localStorage persistence.
+    const edgeCards = page.locator(".nodes-zone .probe-card");
+    const initialEdgeIds = await edgeCards.locator(".probe-node-id-btn").allInnerTexts();
+    if (initialEdgeIds.length >= 2) {
+      const fromId = initialEdgeIds[1].trim();
+      const toId = initialEdgeIds[0].trim();
+      const fromHandle = page.getByRole("button", { name: `拖动排序 ${fromId}` });
+      const toCard = edgeCards.first();
+      const cardTransfer = await page.evaluateHandle(() => new DataTransfer());
+      await fromHandle.dispatchEvent("dragstart", { dataTransfer: cardTransfer });
+      await toCard.dispatchEvent("dragover", { dataTransfer: cardTransfer });
+      await page.locator(".nodes-zone .probe-card.is-drag-over").waitFor();
+      await toCard.dispatchEvent("drop", { dataTransfer: cardTransfer });
+      await fromHandle.dispatchEvent("dragend", { dataTransfer: cardTransfer });
+      await cardTransfer.dispose();
+      const reorderedIds = (await edgeCards.locator(".probe-node-id-btn").allInnerTexts()).map((s) => s.trim());
+      if (reorderedIds[0] !== fromId || reorderedIds[1] !== toId)
+        throw Error(`edge card reorder failed: got ${reorderedIds.join(",")}`);
+      await page.reload();
+      await wait("当期全员已用流量");
+      await clickNav("服务器");
+      await page.locator(".nodes-zone .probe-card").first().waitFor();
+      const persistedIds = (await page.locator(".nodes-zone .probe-card .probe-node-id-btn").allInnerTexts()).map((s) => s.trim());
+      if (persistedIds[0] !== fromId)
+        throw Error(`edge card order did not persist: got ${persistedIds.join(",")}`);
+    }
+
     // Switch demo node role: edge -> exit -> both (so it works for both routes & exits)
     const demoCard = page.locator(".probe-card").filter({ hasText: "demo" });
     await demoCard.getByRole("button", { name: "线路机" }).click();
@@ -530,6 +557,7 @@ function totp(key, offset = 0) {
     await wait("美国测试落地");
     await wait("出站 v6");
     await wait("线路机白名单 · 2 IP");
+    await page.getByRole("button", { name: "拖动排序 美国测试落地" }).waitFor();
 
     await clickNav("服务器");
     await demoCard.getByRole("button", { name: "双角色" }).click();
