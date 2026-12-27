@@ -42,7 +42,7 @@ import {
 import {
   isPointerStillInside,
   loadExitOrder,
-  reorderNodeIds,
+  reorderFilteredIds,
   saveExitOrder,
   sortNodesByOrder,
 } from "../nodeOrder";
@@ -280,7 +280,9 @@ export function ExitsPage({
     );
     if (targetIdx === currentIdx) return;
     const allIds = sortedExits.map((item) => item.id);
-    commitExitOrder(reorderNodeIds(allIds, exitId, visibleIds[targetIdx]));
+    commitExitOrder(
+      reorderFilteredIds(allIds, visibleIds, exitId, visibleIds[targetIdx]),
+    );
   };
 
   const openCreate = () => {
@@ -737,11 +739,15 @@ export function ExitsPage({
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
-                    const fromId =
-                      draggingExitId || e.dataTransfer.getData("text/plain");
-                    if (fromId && fromId !== item.id) {
-                      const allIds = sortedExits.map((x) => x.id);
-                      commitExitOrder(reorderNodeIds(allIds, fromId, item.id));
+                    const fromId = draggingExitId;
+                    if (canReorderExits && fromId && fromId !== item.id) {
+                      const visibleIds = filteredExits.map((x) => x.id);
+                      if (visibleIds.includes(fromId) && visibleIds.includes(item.id)) {
+                        const allIds = sortedExits.map((x) => x.id);
+                        commitExitOrder(
+                          reorderFilteredIds(allIds, visibleIds, fromId, item.id),
+                        );
+                      }
                     }
                     endExitDrag();
                   }}

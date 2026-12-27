@@ -118,7 +118,7 @@ func TestPortalPrivacy(t *testing.T) {
 			t.Fatal(st.Exits)
 		}
 		e := st.Exits[0]
-		if !e.Managed || !e.Online || e.Region != "JP" || e.ExitMetrics == nil || e.ExitMetrics.CPU != 33 || !e.Probed || !e.Reachable || e.LatencyMs != 65 || e.TxBps == nil || *e.TxBps != 22 || !slices.Equal(e.Rules, []string{"Apps", "Video"}) {
+		if !e.Managed || !e.Online || e.Region != "JP" || e.ExitMetrics == nil || e.ExitMetrics.CPU != 33 || !e.Probed || !e.Reachable || e.LatencyMs != 65 || e.TxBps == nil || *e.TxBps != 22 || len(e.Rules) != 0 {
 			t.Fatal(e)
 		}
 		w := portalGet(h, path)
@@ -181,6 +181,21 @@ func portalPoll(t *testing.T, s Service) subscriptions.PortalTelemetry {
 	return data
 }
 
+func syncPortalRouting(t *testing.T, s Service) {
+	t.Helper()
+	tx, err := s.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, _, err := compileRouting(t.Context(), tx, "private-edge", s.Now().UnixMilli())
+	tx.Rollback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	portalExec(t, s, `UPDATE node_routing_status SET applied_hash=?`, view.DesiredHash)
+
+}
+
 func TestPortalSensitiveLabels(t *testing.T) {
 	s := portalFixture(t)
 	portalExec(t, s, `UPDATE outbounds SET name=upper(tag) WHERE id='a';
@@ -188,6 +203,7 @@ func TestPortalSensitiveLabels(t *testing.T) {
  UPDATE node_meta SET region='HK 192.0.2.4' WHERE node_id='private-edge';
  UPDATE routing_rules SET name=CASE id WHEN 'x' THEN 'PRIVATE-CN Stream' WHEN 'y' THEN 'Route [2001:db8::2]' ELSE 'private-exit traffic' END;
  UPDATE node_carrier_routes SET payload_json='{"routes":[{"slot":"ct4","line":"CN2 192.0.2.9"},{"slot":"cu4","line":"AS9929 private-backup"},{"slot":"cm4","line":"123456789012345678901234567890123"}]}'`)
+	syncPortalRouting(t, s)
 	st := portalPoll(t, s).Statements[0]
 	if st.Node.Region != "" || len(st.Node.Carriers) != 3 || len(st.Exits) != 2 || st.Exits[0].Name != "JP" || len(st.Exits[0].Rules) != 0 || st.Exits[1].Name != "自定义出口" {
 		t.Fatal(st.Node, st.Exits)
@@ -198,12 +214,118 @@ func TestPortalSensitiveLabels(t *testing.T) {
 		}
 	}
 	portalExec(t, s, `UPDATE node_meta SET region='via PRIVATE-CN' WHERE node_id='private-exit'`)
-	for _, name := range []string{"", "host.example", "gateway 192.0.2.2:59877", "[2001:db8::1]:123", "0:0:0:0:0:0:0:1", "via PRIVATE-EDGE", "private-cn proxy", "PRIVATE-EXIT US"} {
+	for _, name := range []string{"", "host.example", "gateway 192.0.2.2:59877", "[2001:db8::1]:123", "0:0:0:0:0:0:0:1", "via PRIVATE-EDGE", "private-cn proxy", "PRIVATE-EXIT US", "Tokyo gateway.example:443", "AI via private.example", "HK / port 59876", "via PRIVATE-external", "via private-managed", "via https://localhost", "via localhost:80"} {
 		portalExec(t, s, "UPDATE outbounds SET name=? WHERE id='b'", name)
 		exits := portalPoll(t, s).Statements[0].Exits
 		if exits[0].Name != "托管落地" || exits[0].Region != "" || exits[1].Name != "自定义出口" {
 			t.Fatal(name, exits)
 		}
+	}
+}
+
+func TestPortalLabelBoundaries(t *testing.T) {
+	s := portalFixture(t)
+	portalExec(t, s, `INSERT INTO nodes(id,major,minor,last_seen) VALUES('a',1,4,1),('1',1,4,1),('hk',1,4,1);
+ UPDATE outbounds SET name='Japan' WHERE id='a';
+ UPDATE outbounds SET address='relay',name='via RELAY' WHERE id='b';
+ UPDATE node_carrier_routes SET payload_json='{"routes":[{"slot":"ct4","line":"CN2 GIA"},{"slot":"cu4","line":"CN2 via host.example"},{"slot":"cm4","line":"via PRIVATE-managed"}]}'`)
+	st := portalPoll(t, s).Statements[0]
+	if st.Node.Region != "HK" || len(st.Exits) != 2 || st.Exits[0].Name != "Japan" || st.Exits[1].Name != "自定义出口" {
+		t.Fatal(st.Node, st.Exits)
+	}
+	if c := st.Node.Carriers; len(c) != 3 || c[0].Line != "CN2 GIA" || c[1].Line != "" || c[2].Line != "" {
+		t.Fatal(c)
+	}
+	portalExec(t, s, `UPDATE node_meta SET region='HK / port 59876' WHERE node_id='private-edge';
+ UPDATE outbounds SET name='Tokyo via PRIVATE-managed' WHERE id='a'`)
+	st = portalPoll(t, s).Statements[0]
+	if st.Node.Region != "" || st.Exits[0].Name != "JP" {
+		t.Fatal(st)
+	}
+	secrets := portalSecrets{ids: []string{"1", "hk"}, labels: []string{"jp"}}
+	if secrets.region("JP") != "" || secrets.clean("4837 2.5 倍") != "4837 2.5 倍" || secrets.clean("hk1 / HK") != "" {
+		t.Fatal("label boundaries")
+	}
+}
+
+func TestPortalBillingOnly(t *testing.T) {
+	s := portalFixture(t)
+	portalExec(t, s, `UPDATE node_routing_status SET payload_json='{"outbounds":42}'`)
+	s.MonitorOrigin = "http://127.0.0.1:1"
+	w := httptest.NewRecorder()
+	s.Public().ServeHTTP(w, httptest.NewRequest("GET", portalLookup, nil))
+	var bill []subscriptions.Statement
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &bill) != nil || len(bill) != 1 || bill[0].Quota != 100 || strings.Contains(w.Body.String(), `"node"`) || strings.Contains(w.Body.String(), `"exits"`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if _, ok := monitorCache.Load(s.MonitorOrigin); ok {
+		t.Fatal("billing triggered monitor")
+	}
+	s.MonitorOrigin = ""
+	if w := portalGet(s.Public(), portalLookup); w.Code != 500 || w.Body.Len() != 0 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func TestPortalCarrierSelection(t *testing.T) {
+	latency := 12.0
+	n := portalNode{probe: &probeNode{Online: true, Pings: []probePing{
+		{Name: "ct"}, {Name: "ct", CheckedAt: 2}, {Name: "ct", CheckedAt: 2, LatencyMs: &latency}, {Name: "ct", CheckedAt: 1}, {Name: "ct", CheckedAt: 2},
+	}}}
+	if c := n.carriers(nil, portalSecrets{}); len(c) != 1 || c[0].CheckedAt != 2 || c[0].LatencyMs == nil {
+		t.Fatal(c)
+	}
+}
+
+func TestPortalPingExpiry(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			fmt.Fprint(w, `{"probes":{"1":"ct"},"ping":[{"task_id":1,"ts":1,"latency":12}]}`)
+			return
+		}
+		w.WriteHeader(503)
+	}))
+	defer srv.Close()
+	now := time.Unix(1800000000, 0)
+	s := Service{MonitorOrigin: srv.URL, Now: func() time.Time { return now }}
+	if len(s.nodePings(t.Context(), 1)) != 1 {
+		t.Fatal("missing initial ping")
+	}
+	now = now.Add(5 * time.Minute)
+	if len(s.nodePings(t.Context(), 1)) != 1 {
+		t.Fatal("early expiration")
+	}
+	now = now.Add(time.Millisecond)
+	if got := s.nodePings(t.Context(), 1); got == nil || len(got) != 0 {
+		t.Fatal(got)
+	}
+	if got, _ := cachedPings(srv.URL, 1, now); len(got) != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestPortalMonitorRefreshOrder(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := calls.Add(1)
+		if id == 1 {
+			close(started)
+			<-release
+		}
+		fmt.Fprintf(w, `{"nodes":[{"id":%d}]}`, id)
+	}))
+	defer srv.Close()
+	s := Service{MonitorOrigin: srv.URL, Now: time.Now}
+	done := make(chan struct{})
+	go func() { defer close(done); s.fetchMonitorNodes(t.Context()) }()
+	<-started
+	s.fetchMonitorNodes(t.Context())
+	close(release)
+	<-done
+	if nodes, _ := s.cachedMonitorNodes(t.Context(), false); len(nodes) != 1 || nodes[0].ID != 2 {
+		t.Fatal(nodes)
 	}
 }
 
@@ -217,28 +339,24 @@ func TestPortalAppliedTopology(t *testing.T) {
 	if exits := read().Exits; exits != nil {
 		t.Fatal("draft, wrong inbound or pending policy", exits)
 	}
-	for _, rule := range []string{`{"ruleTag":"raydeck:x","inboundTag":["other"]}`, `{"ruleTag":"x","user":["other"]}`, `{"ruleTag":"x","outboundTag":"block"}`} {
+	for _, rule := range []string{`{"ruleTag":"x"}`, `{"ruleTag":"raydeck:x","outboundTag":"private-managed","inboundTag":["other"]}`, `{"ruleTag":"x","outboundTag":"private-managed","user":["other"]}`, `{"ruleTag":"x","outboundTag":"block"}`} {
 		portalExec(t, s, "UPDATE node_routing_status SET payload_json=?", `{"rules":[`+rule+`]}`)
 		if exits := read().Exits; exits != nil {
 			t.Fatal(rule, exits)
 		}
 	}
-	portalExec(t, s, `UPDATE node_routing_status SET payload_json='{"rules":[{"ruleTag":"raydeck:x","outboundTag":"private-managed"}],"liveOutbounds":[{"tag":"private-managed","latencyMs":42}]}'`)
-	if exits := read().Exits; len(exits) != 1 || !slices.Equal(exits[0].Rules, []string{"Video"}) || exits[0].LatencyMs != 42 {
+	portalExec(t, s, `UPDATE node_routing_status SET payload_json='{"rules":[{"ruleTag":"raydeck:x","outboundTag":"private-managed"}],"outbounds":[{"tag":"private-managed","latencyMs":42}]}'`)
+	if exits := read().Exits; len(exits) != 1 || len(exits[0].Rules) != 0 || exits[0].LatencyMs != 42 {
 		t.Fatal(exits)
 	}
-	tx, err := s.DB.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	view, _, err := compileRouting(t.Context(), tx, "private-edge", s.Now().UnixMilli())
-	tx.Rollback()
-	if err != nil {
-		t.Fatal(err)
-	}
-	portalExec(t, s, `UPDATE node_routing_status SET applied_hash=?,payload_json='{}'`, view.DesiredHash)
-	if exits := read().Exits; len(exits) != 2 || !slices.Equal(exits[0].Rules, []string{"Video"}) {
+	syncPortalRouting(t, s)
+	if exits := read().Exits; len(exits) != 1 || !slices.Equal(exits[0].Rules, []string{"Video"}) {
 		t.Fatal(exits)
+	}
+	portalExec(t, s, `UPDATE routing_rules SET inbound_tags_json='[]' WHERE id IN ('y','z')`)
+	syncPortalRouting(t, s)
+	if exits := read().Exits; len(exits) != 1 || !slices.Equal(exits[0].Rules, []string{"Apps", "Video"}) {
+		t.Fatal("applied rule order or duplicates", exits)
 	}
 	portalExec(t, s, "UPDATE seats SET manual_pause=1")
 	if st := read(); st.Node == nil || st.Exits != nil || !slices.Contains(st.Reasons, "paused") {
@@ -254,16 +372,25 @@ func TestPortalAppliedTopology(t *testing.T) {
 
 func TestPortalIdentityMatch(t *testing.T) {
 	s := portalFixture(t)
-	portalExec(t, s, `INSERT INTO nodes(id,major,minor,last_seen) VALUES('hk1',1,4,1); INSERT INTO node_certificates VALUES('hk1','alias')`)
+	portalExec(t, s, `INSERT INTO nodes(id,major,minor,last_seen) VALUES('hk1',1,4,1),('hk',1,4,1),('hk-1',1,4,1); INSERT INTO node_certificates VALUES('hk1','alias')`)
 	tx, err := s.DB.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	for _, name := range []string{"hk-1", "hk-1 probe"} {
+		nodes, _, err := loadPortalNodes(t.Context(), tx, s.Now().UnixMilli(), []probeNode{{Name: name}})
+		source := portalNode{probe: &probeNode{Online: true, Pings: []probePing{{Name: name, CheckedAt: 1}}}}
+		if err != nil || nodes["hk"].probe != nil || source.pingTo(nodes["hk"]) != nil || nodes["hk-1"].probe == nil {
+			t.Fatal(name, err)
+		}
+	}
 	for _, tc := range []struct {
 		names []string
 		want  string
 	}{
+		{[]string{"hk1", "HK1"}, ""},
+		{[]string{"hk1", "alias"}, ""},
 		{[]string{"hk10", "other hk1", "hk1.example"}, ""},
 		{[]string{"hk1-one", "hk1_two"}, ""},
 		{[]string{"hk1 one", "alias-two"}, ""},
@@ -277,7 +404,8 @@ func TestPortalIdentityMatch(t *testing.T) {
 			probes = append(probes, probeNode{Name: name})
 			source.probe.Pings = append(source.probe.Pings, probePing{Name: name, CheckedAt: 1})
 		}
-		n, err := loadPortalNode(t.Context(), tx, "hk1", s.Now().UnixMilli(), probes)
+		nodes, _, err := loadPortalNodes(t.Context(), tx, s.Now().UnixMilli(), probes)
+		n := nodes["hk1"]
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +413,7 @@ func TestPortalIdentityMatch(t *testing.T) {
 		if n.probe != nil {
 			probe = n.probe.Name
 		}
-		if p := source.pingTo(portalNode{id: n.id, cn: n.cn}); p != nil {
+		if p := source.pingTo(n); p != nil {
 			ping = p.Name
 		}
 		if probe != tc.want || ping != tc.want {

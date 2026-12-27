@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy, ExternalLink, FileCode2, Link2, RefreshCw, RotateCcw } from "lucide-react";
 import type {
   Member,
@@ -18,12 +18,7 @@ import {
   buildMemberSubscriptionUrls,
   normalizePublicOrigin,
 } from "../publicOrigin";
-
-type CachedTokens = {
-  subscription: string;
-  lookup: string;
-  fetched: number;
-};
+import { copyToClipboard } from "../clipboard";
 
 export function SubscriptionsPage({
   members,
@@ -48,8 +43,17 @@ export function SubscriptionsPage({
   const [draftYaml, setDraftYaml] = useState("");
   const [loadFailed, setLoadFailed] = useState(false);
   const [savingTpl, setSavingTpl] = useState(false);
-  const [tokenCache, setTokenCache] = useState<Record<string, CachedTokens>>({});
-  const [busyMember, setBusyMember] = useState<string | null>(null);
+  const [busyMembers, setBusyMembers] = useState<Record<string, boolean>>({});
+  const reqSeqByMemberRef = useRef<Record<string, number>>({});
+
+  const setMemberBusy = (memberId: string, busy: boolean) => {
+    setBusyMembers((prev) => {
+      if (busy) return { ...prev, [memberId]: true };
+      const next = { ...prev };
+      delete next[memberId];
+      return next;
+    });
+  };
 
   useEffect(() => {
     let live = true;
@@ -69,9 +73,13 @@ export function SubscriptionsPage({
 
   const dirty = savedYaml !== null && draftYaml !== savedYaml;
 
-  const copy = (text: string, label: string) => {
-    navigator.clipboard?.writeText(text).catch(() => {});
-    onToast(`已复制 ${label}`, "success");
+  const copy = async (text: string, label: string) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      onToast(`已复制 ${label}`, "success");
+    } else {
+      onToast(`复制 ${label} 失败，请手动复制`, "warning");
+    }
   };
 
   const handleSaveTemplate = async () => {
@@ -102,25 +110,16 @@ export function SubscriptionsPage({
     }
   };
 
-  const resolveUnifiedUrl = async (m: Member): Promise<string | null> => {
+  const fetchLatestUnifiedUrl = async (m: Member): Promise<string | null> => {
     if (!effectiveOrigin) {
       onToast("请先在「系统 → 系统信息」配置 HTTPS 订阅域名", "warning");
       return null;
     }
-    let set = tokenCache[m.id];
-    if (!set) {
-      const res = await loadMemberLinks(m.id, "");
-      set = {
-        subscription: res.subscription,
-        lookup: res.lookup,
-        fetched: res.fetched,
-      };
-      setTokenCache((prev) => ({ ...prev, [m.id]: set }));
-    }
+    const res = await loadMemberLinks(m.id, "");
     const urls = buildMemberSubscriptionUrls(
       effectiveOrigin,
-      set.subscription,
-      set.lookup,
+      res.subscription,
+      res.lookup,
     );
     if (!urls) {
       onToast("请先在「系统 → 系统信息」配置 HTTPS 订阅域名", "warning");
@@ -134,16 +133,22 @@ export function SubscriptionsPage({
       onToast("请先在「系统 → 系统信息」配置 HTTPS 订阅域名", "warning");
       return;
     }
-    setBusyMember(m.id);
+    const seq = (reqSeqByMemberRef.current[m.id] ?? 0) + 1;
+    reqSeqByMemberRef.current[m.id] = seq;
+    setMemberBusy(m.id, true);
     try {
-      const url = await resolveUnifiedUrl(m);
+      const url = await fetchLatestUnifiedUrl(m);
+      if (reqSeqByMemberRef.current[m.id] !== seq) return;
       if (url) {
-        copy(url, `${m.nickname} 通用订阅`);
+        await copy(url, `${m.nickname} 通用订阅`);
       }
     } catch (e) {
+      if (reqSeqByMemberRef.current[m.id] !== seq) return;
       onToast(e instanceof Error ? e.message : "读取订阅链接失败", "error");
     } finally {
-      setBusyMember(null);
+      if (reqSeqByMemberRef.current[m.id] === seq) {
+        setMemberBusy(m.id, false);
+      }
     }
   };
 
@@ -152,24 +157,14 @@ export function SubscriptionsPage({
       onToast("请先在「系统 → 系统信息」配置 HTTPS 订阅域名", "warning");
       return;
     }
-    const cached = tokenCache[m.id];
-    if (cached) {
-      const urls = buildMemberSubscriptionUrls(
-        effectiveOrigin,
-        cached.subscription,
-        cached.lookup,
-      );
-      if (urls) {
-        window.open(urls.unified, "_blank", "noopener,noreferrer");
-        return;
-      }
-    }
     const popup = window.open("about:blank", "_blank");
     if (popup) popup.opener = null;
-    setBusyMember(m.id);
+    const seq = (reqSeqByMemberRef.current[m.id] ?? 0) + 1;
+    reqSeqByMemberRef.current[m.id] = seq;
+    setMemberBusy(m.id, true);
     try {
-      const url = await resolveUnifiedUrl(m);
-      if (!url) {
+      const url = await fetchLatestUnifiedUrl(m);
+      if (!url || reqSeqByMemberRef.current[m.id] !== seq) {
         popup?.close();
         return;
       }
@@ -180,9 +175,12 @@ export function SubscriptionsPage({
       }
     } catch (e) {
       popup?.close();
+      if (reqSeqByMemberRef.current[m.id] !== seq) return;
       onToast(e instanceof Error ? e.message : "打开订阅网页失败", "error");
     } finally {
-      setBusyMember(null);
+      if (reqSeqByMemberRef.current[m.id] === seq) {
+        setMemberBusy(m.id, false);
+      }
     }
   };
 
@@ -190,26 +188,24 @@ export function SubscriptionsPage({
     m: Member,
     reset: "" | "subscription",
   ) => {
-    setBusyMember(m.id);
+    const seq = (reqSeqByMemberRef.current[m.id] ?? 0) + 1;
+    reqSeqByMemberRef.current[m.id] = seq;
+    setMemberBusy(m.id, true);
     try {
-      const res = await loadMemberLinks(m.id, reset);
-      setTokenCache((prev) => ({
-        ...prev,
-        [m.id]: {
-          subscription: res.subscription,
-          lookup: res.lookup,
-          fetched: res.fetched,
-        },
-      }));
+      await loadMemberLinks(m.id, reset);
       await onRefresh();
+      if (reqSeqByMemberRef.current[m.id] !== seq) return;
       onToast(
         reset === "" ? `已生成「${m.nickname}」订阅链接` : `已重置「${m.nickname}」订阅链接`,
         "success",
       );
     } catch (e) {
+      if (reqSeqByMemberRef.current[m.id] !== seq) return;
       onToast(e instanceof Error ? e.message : "操作失败", "error");
     } finally {
-      setBusyMember(null);
+      if (reqSeqByMemberRef.current[m.id] === seq) {
+        setMemberBusy(m.id, false);
+      }
     }
   };
 
@@ -226,7 +222,7 @@ export function SubscriptionsPage({
               <button
                 className="key key-sm"
                 disabled={!draftYaml}
-                onClick={() => copy(draftYaml, "订阅模板 YAML")}
+                onClick={() => void copy(draftYaml, "订阅模板 YAML")}
               >
                 <Copy size={13} /> 复制 YAML
               </button>
@@ -311,7 +307,7 @@ export function SubscriptionsPage({
             const activeCount = seats.filter(
               (s) => s.memberId === m.id && s.effectiveRouteId,
             ).length;
-            const disabled = busyMember === m.id;
+            const disabled = Boolean(busyMembers[m.id]);
             return (
               <div
                 className="plate-card hw-stagger-card"

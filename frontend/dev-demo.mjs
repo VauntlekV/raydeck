@@ -1218,7 +1218,6 @@ async function main() {
         RAYDECK_API_TARGET: API_ORIGIN,
         RAYDECK_PUBLIC_TARGET: PUBLIC_ORIGIN,
         RAYDECK_DEV_DEMO_PLACEHOLDER_ORIGIN: DEMO_PLACEHOLDER_ORIGIN,
-        RAYDECK_DEV_DEMO_DB: demoDbPath,
       },
       stdio: "inherit",
     });
@@ -1227,29 +1226,8 @@ async function main() {
       if (!shuttingDown) shutdown(code ?? 0);
     });
 
-function readDemoSubscriptionLinks() {
-  if (!fs.existsSync(demoDbPath)) return [];
-  const db = new DatabaseSync(demoDbPath, { readOnly: true });
-  try {
-    return db
-      .prepare(
-        `SELECT m.nickname, a.subscription
-         FROM members m
-         JOIN access_links a ON a.member = m.id
-         ORDER BY m.rowid ASC
-         LIMIT 3`,
-      )
-      .all();
-  } catch {
-    return [];
-  } finally {
-    db.close();
-  }
-}
-
     setTimeout(() => {
       if (shuttingDown) return;
-      const demoSubs = readDemoSubscriptionLinks();
       console.log("");
       console.log("============================================================");
       console.log("  Raydeck 本地前端开发 Demo 已就绪（支持 HMR 热更新）");
@@ -1258,16 +1236,10 @@ function readDemoSubscriptionLinks() {
       for (const u of getLanUrls(FE_PORT)) {
         console.log(`    • ${u}`);
       }
-      if (demoSubs.length > 0) {
-        console.log("------------------------------------------------------------");
-        console.log("  本地订阅面板预览（直连演示主控数据）:");
-        for (const row of demoSubs) {
-          console.log(`    • ${row.nickname}: http://127.0.0.1:${FE_PORT}/sub/${row.subscription}`);
-        }
-      }
       console.log("------------------------------------------------------------");
       console.log(`  演示账号: ${DEMO_USER}`);
       console.log(`  演示密码: ${DEMO_PASS}  (已关闭 2FA，直接登录)`);
+      console.log("  订阅门户预览: 在管理台「订阅」或「车友 → 订阅链接」点击「打开网页」");
       console.log("  独立订阅模板热刷新预览: make sub-dev (http://127.0.0.1:5174)");
       console.log("  重置演示数据: make frontend-dev-reset");
       console.log("============================================================");

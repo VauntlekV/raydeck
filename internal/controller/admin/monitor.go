@@ -96,10 +96,11 @@ var monitorCache sync.Map // origin -> *monitorEntry
 
 type monitorEntry struct {
 	sync.Mutex
-	nodes     []probeNode
-	at        int64
-	attemptAt int64
-	refresh   chan struct{}
+	seq, writtenSeq uint64
+	nodes           []probeNode
+	at              int64
+	attemptAt       int64
+	refresh         chan struct{}
 }
 
 func (s Service) monitorEntry() *monitorEntry {
@@ -158,6 +159,11 @@ func (s Service) cachedMonitorNodes(ctx context.Context, allowFetch bool) ([]pro
 }
 
 func (s Service) fetchMonitorNodes(parent context.Context) ([]probeNode, int64) {
+	e := s.monitorEntry()
+	e.Lock()
+	e.seq++
+	seq := e.seq
+	e.Unlock()
 	var frame struct {
 		Nodes []struct {
 			probeNode
@@ -179,13 +185,6 @@ func (s Service) fetchMonitorNodes(parent context.Context) ([]probeNode, int64) 
 		nodes[i].LastSeen *= 1000
 		nodes[i].Pings = []probePing{}
 	}
-	pingCache.Range(func(key, _ any) bool {
-		k := key.(pingKey)
-		if k.origin == s.MonitorOrigin && !listed[k.id] {
-			pingCache.Delete(key)
-		}
-		return true
-	})
 	// Leave time for the list request and response within the console's 10s deadline.
 	now := s.Now()
 	var pending []int
@@ -221,10 +220,20 @@ schedule:
 	}
 	wg.Wait()
 	at := s.Now().UnixMilli()
-	e := s.monitorEntry()
 	e.Lock()
+	defer e.Unlock()
+	if seq < e.writtenSeq {
+		return e.snapshot(s.Now())
+	}
+	e.writtenSeq = seq
 	e.nodes, e.at = nodes, at
-	e.Unlock()
+	pingCache.Range(func(key, _ any) bool {
+		k := key.(pingKey)
+		if k.origin == s.MonitorOrigin && !listed[k.id] {
+			pingCache.Delete(key)
+		}
+		return true
+	})
 	return nodes, at
 }
 
@@ -255,13 +264,28 @@ type pingKey struct {
 }
 
 type pingSnapshot struct {
-	expires time.Time
-	pings   []probePing
+	fetchedAt time.Time
+	expires   time.Time
+	pings     []probePing
 }
 
 type pingEntry struct {
 	sync.Mutex
 	snap atomic.Pointer[pingSnapshot]
+}
+
+func (snap *pingSnapshot) usable(now time.Time) []probePing {
+	if snap == nil {
+		return []probePing{}
+	}
+	fetchedAt := snap.fetchedAt
+	if fetchedAt.IsZero() {
+		fetchedAt = snap.expires.Add(-30 * time.Second)
+	}
+	if now.Sub(fetchedAt) > 5*time.Minute {
+		return []probePing{}
+	}
+	return snap.pings
 }
 
 func cachedPings(origin string, id int64, now time.Time) ([]probePing, bool) {
@@ -273,7 +297,7 @@ func cachedPings(origin string, id int64, now time.Time) ([]probePing, bool) {
 	if snap == nil {
 		return nil, false
 	}
-	return snap.pings, now.Before(snap.expires)
+	return snap.usable(now), now.Before(snap.expires)
 }
 
 func (s Service) nodePings(ctx context.Context, id int64) []probePing {
@@ -282,14 +306,9 @@ func (s Service) nodePings(ctx context.Context, id int64) []probePing {
 	entry := value.(*pingEntry)
 	entry.Lock()
 	defer entry.Unlock()
-	prev := []probePing{}
-	if snap := entry.snap.Load(); snap != nil {
-		prev = snap.pings
-		if ctx.Err() != nil || s.Now().Before(snap.expires) {
-			return prev
-		}
-	} else if ctx.Err() != nil {
-		return prev
+	snap := entry.snap.Load()
+	if ctx.Err() != nil || snap != nil && s.Now().Before(snap.expires) {
+		return snap.usable(s.Now())
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
@@ -303,7 +322,7 @@ func (s Service) nodePings(ctx context.Context, id int64) []probePing {
 		Loss map[string]float64 `json:"loss"`
 	}
 	if !monitorJSON(ctx, url, 512<<10, &data) || data.Probes == nil {
-		return prev
+		return snap.usable(s.Now())
 	}
 	samples := make(map[int64]map[int64]*float64)
 	for _, sample := range data.Ping {
@@ -334,6 +353,7 @@ func (s Service) nodePings(ctx context.Context, id int64) []probePing {
 		pings = append(pings, p)
 	}
 	slices.SortFunc(pings, func(a, b probePing) int { return cmp.Compare(a.TaskID, b.TaskID) })
-	entry.snap.Store(&pingSnapshot{expires: s.Now().Add(30 * time.Second), pings: pings})
+	now := s.Now()
+	entry.snap.Store(&pingSnapshot{fetchedAt: now, expires: now.Add(30 * time.Second), pings: pings})
 	return pings
 }

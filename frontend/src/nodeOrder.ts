@@ -1,7 +1,7 @@
-export const EDGE_NODE_ORDER_STORAGE_KEY = "raydeck-edge-node-order";
-export const EXIT_ORDER_STORAGE_KEY = "raydeck-exit-card-order";
+const EDGE_NODE_ORDER_STORAGE_KEY = "raydeck-edge-node-order";
+const EXIT_ORDER_STORAGE_KEY = "raydeck-exit-card-order";
 
-export function loadStoredOrder(storageKey: string): string[] {
+function loadStoredOrder(storageKey: string): string[] {
   try {
     const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
@@ -22,7 +22,7 @@ export function loadStoredOrder(storageKey: string): string[] {
   }
 }
 
-export function saveStoredOrder(storageKey: string, ids: string[]): void {
+function saveStoredOrder(storageKey: string, ids: string[]): void {
   try {
     localStorage.setItem(storageKey, JSON.stringify(ids));
   } catch {
@@ -94,11 +94,28 @@ export function reorderNodeIds(
   if (!fromId || !toId || fromId === toId) return null;
   const fromIdx = currentIds.indexOf(fromId);
   const toIdx = currentIds.indexOf(toId);
-  if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return null;
+  if (fromIdx < 0 || toIdx < 0) return null;
   const next = [...currentIds];
   const [moved] = next.splice(fromIdx, 1);
   next.splice(toIdx, 0, moved);
   return next;
+}
+
+/**
+ * Reorder within a filtered subset while preserving the exact global slots of
+ * all hidden items (so dragging in a filtered view never shifts unseen cards).
+ */
+export function reorderFilteredIds(
+  allIds: readonly string[],
+  visibleIds: readonly string[],
+  fromId: string,
+  toId: string,
+): string[] | null {
+  const nextVisible = reorderNodeIds(visibleIds, fromId, toId);
+  if (!nextVisible) return null;
+  const visibleSet = new Set(visibleIds);
+  let cursor = 0;
+  return allIds.map((id) => (visibleSet.has(id) ? nextVisible[cursor++] : id));
 }
 
 export function moveNodeIdByOffset(
@@ -111,10 +128,7 @@ export function moveNodeIdByOffset(
   if (fromIdx < 0) return null;
   const toIdx = Math.max(0, Math.min(currentIds.length - 1, fromIdx + offset));
   if (toIdx === fromIdx) return null;
-  const next = [...currentIds];
-  const [moved] = next.splice(fromIdx, 1);
-  next.splice(toIdx, 0, moved);
-  return next;
+  return reorderNodeIds(currentIds, id, currentIds[toIdx]);
 }
 
 export function renameOrderId(

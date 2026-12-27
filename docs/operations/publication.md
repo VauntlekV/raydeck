@@ -95,7 +95,7 @@ rd=/opt/raydeck/install-controller.sh
 - 代理只放行 `/sub/`、`/mihomo/`、`/lookup/` 和可选精确路径 `/agent`。关闭访问日志、缓存，清除 Cookie 和 Authorization，用连接来源覆盖 X-Real-IP。管理接口始终走 SSH。WebSocket 转发至订阅监听端口，内层 mTLS 端口只绑定回环。在交互菜单中可直接一键自动部署本机 Caddy（`/etc/caddy/conf.d/raydeck.caddy`）或 Nginx + Certbot（`/etc/nginx/conf.d/raydeck.conf`，支持自动签发或自定义证书，校验失败自动回滚）；后续修改订阅端口或域名时自动同步更新并重载，卸载时自动清理托管反代配置。独立反代机仍可用 `--print-caddy` / `--print-nginx` 导出模板。
 - 服务从 `/etc/raydeck/env` 读取配置。手工运行时 `RAYDECK_ADMIN_LISTEN` 和 `RAYDECK_PUBLIC_LISTEN` 默认分别为 `127.0.0.1:18080`、`127.0.0.1:18081`。`RAYDECK_AGENT_MODE` 可取 `disabled`、`local`、`direct`、`websocket`，省略时按 Agent 地址、开发证书、禁用的次序推导。三种启用模式的 `RAYDECK_AGENT_LISTEN` 默认依次为 `127.0.0.1:18443`、`:18444`、`127.0.0.1:18444`。
 - 安装与更新共用 `/run/raydeck-update.lock`。安装器按固定标签校验 SHA-256，替换后经 `RAYDECK_HEALTH_SOCKET=/run/raydeck/health.sock` 请求 `GET /healthz` 核对 ready 和 revision。失败恢复原文件与数据。更新器仅回滚到无套接字的旧版时回退检查回环管理端口。
-- `sh install-controller.sh uninstall` 保留配置与数据。仅在确认备份且需要彻底删除时追加 `--purge`，会清理 `/etc/raydeck`、`/var/lib/raydeck` 和 `/opt/raydeck`。
+- `sh install-controller.sh uninstall` 保留配置、数据库与 Agent CA，重装后可恢复既有节点接入；仅在确认备份且需要彻底删除时追加 `--purge`，会清理 `/etc/raydeck`、`/var/lib/raydeck` 和 `/opt/raydeck`。卸载主控不会自动移除远端或本机的 `raydeck-agent` 与 `raydeck-xray`：卸载前会以只读方式检查数据库中的历史接入/领证节点及本机 Agent/Xray 残留，并输出清理命令；若数据库损坏或不可读，会明确提示无法确认已接入节点列表而不阻断卸载。
 
 ### 主控发布与更新
 

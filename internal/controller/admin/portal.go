@@ -5,10 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"math"
-	"net"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,9 +16,32 @@ import (
 )
 
 // Reject address-shaped fragments even when embedded in a label or URL.
-var portalAddress = regexp.MustCompile(`(?i)(?:[0-9]{1,3}\.){3}[0-9]{1,3}|::|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}`)
+var portalAddress = regexp.MustCompile(`(?i)https?://|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|::|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|[a-z0-9-]+\.[a-z]{2,}\b|:\d{2,5}\b|\bport\s*[:=]?\s*\d{2,5}\b`)
+var shortRegion = regexp.MustCompile(`^[A-Za-z]{2,3}$`)
 
-type portalSecrets []string
+type portalSecrets struct {
+	ids, labels []string
+}
+
+func containsLabel(value, key string) bool {
+	if key == "" {
+		return false
+	}
+	alnum := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' }
+	for start := 0; start < len(value); {
+		i := strings.Index(value[start:], key)
+		if i < 0 {
+			return false
+		}
+		i += start
+		end := i + len(key)
+		if (i == 0 || !alnum(value[i-1])) && (end == len(value) || !alnum(value[end])) {
+			return true
+		}
+		start = i + 1
+	}
+	return false
+}
 
 func (secrets portalSecrets) clean(value string) string {
 	value = strings.TrimSpace(value)
@@ -28,18 +49,27 @@ func (secrets portalSecrets) clean(value string) string {
 		return ""
 	}
 	lower := strings.ToLower(value)
-	for _, key := range secrets {
-		if key != "" && strings.Contains(lower, key) {
-			return ""
+	for _, keys := range [][]string{secrets.ids, secrets.labels} {
+		for _, key := range keys {
+			if containsLabel(lower, key) {
+				return ""
+			}
 		}
 	}
 	return value
 }
 
+func (secrets portalSecrets) region(value string) string {
+	if shortRegion.MatchString(strings.TrimSpace(value)) {
+		secrets.ids = nil
+	}
+	return secrets.clean(value)
+}
+
 func (secrets portalSecrets) exitName(o desiredOutbound, link subscriptions.PortalExitLink) string {
 	name := secrets.clean(o.Name)
-	port := strconv.Itoa(o.Port)
-	if name != "" && !strings.EqualFold(name, o.Tag) && !strings.EqualFold(name, o.Address) && !strings.EqualFold(name, net.JoinHostPort(o.Address, port)) && !strings.EqualFold(name, o.Address+":"+port) {
+	lower := strings.ToLower(name)
+	if name != "" && !containsLabel(lower, strings.ToLower(o.Tag)) && !containsLabel(lower, strings.ToLower(o.Address)) {
 		return name
 	}
 	if !link.Managed {
@@ -51,27 +81,53 @@ func (secrets portalSecrets) exitName(o desiredOutbound, link subscriptions.Port
 	return "托管落地"
 }
 
-// Exact identities take precedence over a single delimited alias.
-func portalMatch[T any](items []T, name func(*T) string, keys ...string) *T {
-	var prefix *T
+func portalPrefix(candidate, key string) bool {
+	rest, ok := strings.CutPrefix(candidate, key)
+	return ok && key != "" && len(rest) > 0 && strings.ContainsRune(" -_", rune(rest[0]))
+}
+
+// Only a unique exact identity or a unique unclaimed alias may be projected.
+func portalMatch[T any](items []T, name func(*T) string, target portalNode, keys ...string) *T {
+	var exact, prefix *T
 	ambiguous := false
-	for _, alias := range keys {
-		key := strings.ToLower(strings.TrimSpace(alias))
-		if key == "" {
+	for i := range items {
+		candidate := strings.ToLower(strings.TrimSpace(name(&items[i])))
+		if candidate == "" {
 			continue
 		}
-		for i := range items {
-			candidate := strings.ToLower(strings.TrimSpace(name(&items[i])))
-			if candidate == key {
-				return &items[i]
-			}
-			if rest, ok := strings.CutPrefix(candidate, key); ok && len(rest) > 0 && strings.ContainsRune(" -_", rune(rest[0])) {
-				if prefix != nil && prefix != &items[i] {
-					ambiguous = true
-				}
-				prefix = &items[i]
-			}
+		if owner, ok := target.owners[candidate]; ok && owner != target.id {
+			continue
 		}
+		for _, alias := range keys {
+			key := strings.ToLower(strings.TrimSpace(alias))
+			if candidate == key {
+				if exact != nil && exact != &items[i] {
+					return nil
+				}
+				exact = &items[i]
+				continue
+			}
+			if !portalPrefix(candidate, key) {
+				continue
+			}
+			claimed := false
+			for other, owner := range target.owners {
+				if owner != target.id && len(other) >= len(key) && portalPrefix(candidate, other) {
+					claimed = true
+					break
+				}
+			}
+			if claimed {
+				continue
+			}
+			if prefix != nil && prefix != &items[i] {
+				ambiguous = true
+			}
+			prefix = &items[i]
+		}
+	}
+	if exact != nil {
+		return exact
 	}
 	if ambiguous {
 		return nil
@@ -79,24 +135,53 @@ func portalMatch[T any](items []T, name func(*T) string, keys ...string) *T {
 	return prefix
 }
 
-// Keep node identities and probe names on the controller side of the projection.
 type portalNode struct {
 	id, cn, region, status string
 	probe                  *probeNode
+	owners                 map[string]string
 }
 
-func loadPortalNode(ctx context.Context, tx *sql.Tx, id string, now int64, probes []probeNode) (portalNode, error) {
-	var d nodeDetail
-	err := tx.QueryRowContext(ctx, `SELECT n.major,n.minor,n.last_seen,coalesce(m.ready,0),coalesce(meta.region,''),coalesce(c.cn,'')
+func loadPortalNodes(ctx context.Context, tx *sql.Tx, now int64, probes []probeNode) (map[string]portalNode, portalSecrets, error) {
+	var secrets portalSecrets
+	nodes, err := query(ctx, tx, `SELECT n.id,n.major,n.minor,n.last_seen,coalesce(m.ready,0),coalesce(meta.region,''),coalesce(c.cn,'')
  FROM nodes n LEFT JOIN managed_nodes m ON m.node_id=n.id LEFT JOIN node_meta meta ON meta.node_id=n.id
- LEFT JOIN node_certificates c ON c.node_id=n.id WHERE n.id=?`, id).Scan(&d.Major, &d.Minor, &d.LastSeen, &d.Managed, &d.Region, &d.CertificateID)
+ LEFT JOIN node_certificates c ON c.node_id=n.id`, func(rows *sql.Rows, n *portalNode) error {
+		var d nodeDetail
+		if err := rows.Scan(&n.id, &d.Major, &d.Minor, &d.LastSeen, &d.Managed, &n.region, &n.cn); err != nil {
+			return err
+		}
+		d.setStatus(time.UnixMilli(now))
+		n.status = d.Status
+		return nil
+	})
 	if err != nil {
-		return portalNode{}, err
+		return nil, secrets, err
 	}
-	d.setStatus(time.UnixMilli(now))
-	n := portalNode{id: id, cn: d.CertificateID, region: d.Region, status: d.Status}
-	n.probe = portalMatch(probes, func(p *probeNode) string { return p.Name }, n.id, n.cn)
-	return n, nil
+	owners := map[string]string{}
+	for _, n := range nodes {
+		secrets.ids = append(secrets.ids, strings.ToLower(n.id))
+		if n.cn != "" {
+			secrets.labels = append(secrets.labels, strings.ToLower(n.cn))
+		}
+		for _, key := range []string{n.id, n.cn} {
+			key = strings.ToLower(strings.TrimSpace(key))
+			if key == "" {
+				continue
+			}
+			if owner, ok := owners[key]; ok && owner != n.id {
+				owners[key] = ""
+			} else {
+				owners[key] = n.id
+			}
+		}
+	}
+	byID := make(map[string]portalNode, len(nodes))
+	for _, n := range nodes {
+		n.owners = owners
+		n.probe = portalMatch(probes, func(p *probeNode) string { return p.Name }, n, n.id, n.cn)
+		byID[n.id] = n
+	}
+	return byID, secrets, nil
 }
 
 func (n portalNode) metrics() *subscriptions.PortalProbeMetrics {
@@ -143,7 +228,11 @@ func (n portalNode) carriers(routes []protocol.CarrierRouteEntry, secrets portal
 	if p := n.probe; p != nil && p.Online {
 		for _, ping := range p.Pings {
 			slot := carrierSlot(ping.Name)
-			if _, ok := rows[slot]; ok || slot == "" {
+			old, ok := rows[slot]
+			if slot == "" || old.CheckedAt > ping.CheckedAt {
+				continue
+			}
+			if ok && old.CheckedAt == ping.CheckedAt && (old.LatencyMs != nil || ping.LatencyMs == nil) {
 				continue
 			}
 			row := subscriptions.PortalCarrierRow{LatencyMs: ping.LatencyMs, Loss: ping.Loss, CheckedAt: ping.CheckedAt}
@@ -189,13 +278,46 @@ func (n portalNode) pingTo(target portalNode) *probePing {
 			return ""
 		}
 		return p.Name
-	}, aliases...)
+	}, target, aliases...)
 }
 
-func portalExits(ctx context.Context, tx *sql.Tx, edge portalNode, seat Seat, inbound string, now int64, probes []probeNode, secrets portalSecrets, view routingView) ([]subscriptions.PortalExitLink, error) {
+type portalRouting struct {
+	view    routingView
+	secrets portalSecrets
+	targets map[string]string
+}
+
+func loadPortalRouting(ctx context.Context, tx *sql.Tx, id string, secrets portalSecrets) (portalRouting, error) {
+	r := portalRouting{secrets: secrets, targets: map[string]string{}}
+	r.secrets.labels = slices.Clip(secrets.labels)
+	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.tag,o.address,coalesce(e.node_id,''),coalesce(m.source,'external')!='managed' OR (e.enabled=1 AND e.node_id!=?)
+ FROM outbound_nodes a JOIN outbounds o ON o.id=a.outbound_id
+ LEFT JOIN outbound_meta m ON m.outbound_id=o.id
+ LEFT JOIN managed_exits e ON m.source='managed' AND e.id=m.managed_exit_id
+ WHERE a.node_id=?`, id, id)
+	if err != nil {
+		return r, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, tag, address, node string
+		var enabled sql.NullBool
+		if err := rows.Scan(&key, &tag, &address, &node, &enabled); err != nil {
+			return r, err
+		}
+		r.secrets.labels = append(r.secrets.labels, strings.ToLower(tag), strings.ToLower(address))
+		if enabled.Bool {
+			r.targets[key] = node
+		}
+	}
+	return r, rows.Err()
+}
+
+func portalExits(edge portalNode, seat Seat, inbound string, nodes map[string]portalNode, routing portalRouting) []subscriptions.PortalExitLink {
+	view, secrets := routing.view, routing.secrets
 	synced := view.AppliedHash != "" && view.AppliedHash == view.DesiredHash
 	policy := ""
-	if synced || seat.SyncState == "applied" {
+	if seat.SyncState == "applied" {
 		policy = seat.Current.Exit
 	}
 	rules := map[string][]string{}
@@ -205,14 +327,14 @@ func portalExits(ctx context.Context, tx *sql.Tx, edge portalNode, seat Seat, in
 		}
 		if !synced && !slices.ContainsFunc(view.LiveRules, func(live protocol.ActiveRuleReport) bool {
 			return (live.RuleTag == r.ID || live.RuleTag == "raydeck:"+r.ID) &&
-				(live.OutboundTag == "" || live.OutboundTag == r.OutboundTag) &&
+				live.OutboundTag != "" && live.OutboundTag == r.OutboundTag &&
 				(len(live.InboundTag) == 0 || slices.Contains(live.InboundTag, inbound)) &&
 				(len(live.User) == 0 || slices.Contains(live.User, "raydeck-"+seat.Current.ID+"@local.invalid"))
 		}) {
 			continue
 		}
 		names := rules[r.OutboundTag]
-		if name := secrets.clean(r.Name); name != "" && !slices.Contains(names, name) {
+		if name := secrets.clean(r.Name); synced && name != "" && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 		rules[r.OutboundTag] = names
@@ -223,16 +345,9 @@ func portalExits(ctx context.Context, tx *sql.Tx, edge portalNode, seat Seat, in
 		if b.Builtin || b.Tag == "" || b.Tag == "direct" || b.Tag == "block" || (!matched && b.Tag != policy) {
 			continue
 		}
-		var node string
-		err := tx.QueryRowContext(ctx, `SELECT coalesce(e.node_id,'') FROM outbounds o
- LEFT JOIN outbound_meta m ON m.outbound_id=o.id
- LEFT JOIN managed_exits e ON m.source='managed' AND e.id=m.managed_exit_id
- WHERE o.id=? AND (coalesce(m.source,'external')!='managed' OR (e.enabled=1 AND e.node_id!=?))`, b.ID, edge.id).Scan(&node)
-		if err == sql.ErrNoRows {
+		node, ok := routing.targets[b.ID]
+		if !ok {
 			continue
-		}
-		if err != nil {
-			return nil, err
 		}
 		link := subscriptions.PortalExitLink{Rules: names, Managed: node != ""}
 		for _, p := range view.LiveOutbounds {
@@ -244,11 +359,8 @@ func portalExits(ctx context.Context, tx *sql.Tx, edge portalNode, seat Seat, in
 		}
 		link.Online = link.Reachable
 		if link.Managed {
-			exit, err := loadPortalNode(ctx, tx, node, now, probes)
-			if err != nil {
-				return nil, err
-			}
-			link.Region, link.Online, link.ExitMetrics = secrets.clean(exit.region), exit.status == "online", exit.metrics()
+			exit := nodes[node]
+			link.Region, link.Online, link.ExitMetrics = secrets.region(exit.region), exit.status == "online", exit.metrics()
 			if !link.Probed {
 				p := exit.pingTo(edge)
 				if p == nil {
@@ -265,29 +377,35 @@ func portalExits(ctx context.Context, tx *sql.Tx, edge portalNode, seat Seat, in
 		link.Name = secrets.exitName(b, link)
 		out = append(out, link)
 	}
-	return out, nil
+	return out
+}
+
+func billingStatements(seats []Seat) []subscriptions.Statement {
+	out := make([]subscriptions.Statement, len(seats))
+	for i, v := range seats {
+		out[i] = subscriptions.Statement{Group: v.GroupID, Quota: v.Quota, Upload: v.Upload, Download: v.Download, Remaining: v.Remaining, Carried: v.Carried, Expires: v.Expires, Reset: v.Reset, Sampled: v.LastSampled, Reasons: v.Reasons}
+	}
+	return out
 }
 
 func portalStatements(ctx context.Context, tx *sql.Tx, member string, seats []Seat, now int64, probes []probeNode) ([]subscriptions.Statement, error) {
-	out := make([]subscriptions.Statement, len(seats))
+	out := billingStatements(seats)
+	var nodes map[string]portalNode
 	var secrets portalSecrets
-	views := map[string]routingView{}
+	views := map[string]portalRouting{}
 	for i, v := range seats {
 		st := &out[i]
-		*st = subscriptions.Statement{Group: v.GroupID, Quota: v.Quota, Upload: v.Upload, Download: v.Download, Remaining: v.Remaining, Carried: v.Carried, Expires: v.Expires, Reset: v.Reset, Sampled: v.LastSampled, Reasons: v.Reasons}
 		if v.Current == nil {
 			continue
 		}
 		if v.MemberID != member {
 			return nil, ErrInput
 		}
-		if secrets == nil {
-			ids, err := query(ctx, tx, "SELECT id FROM nodes UNION ALL SELECT cn FROM node_certificates", scanString)
+		if nodes == nil {
+			var err error
+			nodes, secrets, err = loadPortalNodes(ctx, tx, now, probes)
 			if err != nil {
 				return nil, err
-			}
-			for _, id := range ids {
-				secrets = append(secrets, strings.ToLower(id))
 			}
 		}
 		var id, inbound string
@@ -298,30 +416,31 @@ func portalStatements(ctx context.Context, tx *sql.Tx, member string, seats []Se
 		if err != nil {
 			return nil, err
 		}
-		edge, err := loadPortalNode(ctx, tx, id, now, probes)
-		if err != nil {
-			return nil, err
-		}
-		var carrier protocol.CarrierRouteReport
-		if json.Unmarshal(carrierJSON, &carrier) != nil {
-			carrier.Routes = nil
-		}
-		st.Node = &subscriptions.PortalNodeProbe{Region: secrets.clean(edge.region), Status: edge.status, Metrics: edge.metrics(), Carriers: edge.carriers(carrier.Routes, secrets), CarrierProbedAt: at}
-		if v.EffectiveRoute == nil {
-			continue
-		}
-		view, ok := views[id]
+		edge := nodes[id]
+		routing, ok := views[id]
 		if !ok {
-			view, _, err = compileRouting(ctx, tx, id, now)
+			routing, err = loadPortalRouting(ctx, tx, id, secrets)
 			if err != nil {
 				return nil, err
 			}
-			views[id] = view
+			views[id] = routing
 		}
-		st.Exits, err = portalExits(ctx, tx, edge, v, inbound, now, probes, secrets, view)
-		if err != nil {
+		var carrier protocol.CarrierRouteReport
+		if err := json.Unmarshal(carrierJSON, &carrier); err != nil {
 			return nil, err
 		}
+		st.Node = &subscriptions.PortalNodeProbe{Region: routing.secrets.region(edge.region), Status: edge.status, Metrics: edge.metrics(), Carriers: edge.carriers(carrier.Routes, routing.secrets), CarrierProbedAt: at}
+		if v.EffectiveRoute == nil {
+			continue
+		}
+		if routing.view.NodeID == "" {
+			routing.view, _, err = compileRouting(ctx, tx, id, now)
+			if err != nil {
+				return nil, err
+			}
+			views[id] = routing
+		}
+		st.Exits = portalExits(edge, v, inbound, nodes, routing)
 	}
 	return out, nil
 }

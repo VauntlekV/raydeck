@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   Check,
@@ -42,6 +42,7 @@ import { Drawer, Modal } from "../components/Overlays";
 import { ExpandCollapse, NavStrip } from "../components/Motion";
 import { UsageReviewModal } from "../components/UsageReviewModal";
 import { buildMemberSubscriptionUrls } from "../publicOrigin";
+import { copyToClipboard } from "../clipboard";
 
 const IP_LIMIT_PRESETS: (number | null)[] = [null, 2, 3, 4, 5];
 
@@ -55,6 +56,22 @@ const PREVIEW_PROTO_LABELS: Record<string, string> = {
   vmess: "VMess",
 };
 
+function decodeVmessName(uri: string): string {
+  const payload = uri.slice("vmess://".length).split("#")[0].trim();
+  if (!payload) return "";
+  try {
+    const normalized = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
+    const bin = atob(padded);
+    const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+    const json = new TextDecoder("utf-8").decode(bytes);
+    const parsed = JSON.parse(json) as { ps?: unknown };
+    return typeof parsed.ps === "string" ? parsed.ps.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
 function parsePreviewNodes(preview: string) {
   return preview
     .split(/\r?\n/)
@@ -64,15 +81,20 @@ function parsePreviewNodes(preview: string) {
       const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(uri);
       const scheme = schemeMatch ? schemeMatch[1].toLowerCase() : "";
       const proto = scheme ? PREVIEW_PROTO_LABELS[scheme] ?? scheme.toUpperCase() : "";
-      const hashIdx = uri.lastIndexOf("#");
       let name = "";
-      if (hashIdx !== -1) {
-        const raw = uri.slice(hashIdx + 1).trim();
-        if (raw) {
-          try {
-            name = decodeURIComponent(raw);
-          } catch {
-            name = raw;
+      if (scheme === "vmess") {
+        name = decodeVmessName(uri);
+      }
+      if (!name) {
+        const hashIdx = uri.lastIndexOf("#");
+        if (hashIdx !== -1) {
+          const raw = uri.slice(hashIdx + 1).trim();
+          if (raw) {
+            try {
+              name = decodeURIComponent(raw);
+            } catch {
+              name = raw;
+            }
           }
         }
       }
@@ -197,9 +219,11 @@ export function MembersPage(props: MembersPageProps) {
     null,
   );
   const [subTab, setSubTab] = useState<"links" | "vless">("links");
-  const [subLink, setSubLink] = useState<LinkSet | null>(null);
-  const [subPreview, setSubPreview] = useState<string>("");
+  const [subLink, setSubLink] = useState<{ memberId: string; data: LinkSet } | null>(null);
+  const [subPreview, setSubPreview] = useState<{ memberId: string; text: string } | null>(null);
+  const [subPreviewError, setSubPreviewError] = useState<string | null>(null);
   const [subLoading, setSubLoading] = useState(false);
+  const subReqSeqRef = useRef(0);
 
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [newMemberName, setNewMemberName] = useState("");
@@ -374,35 +398,59 @@ export function MembersPage(props: MembersPageProps) {
     memberId: string,
     reset: "" | "subscription" = "",
   ) => {
+    const seq = ++subReqSeqRef.current;
     setSubLoading(true);
+    setSubPreviewError(null);
     try {
       const l = await loadMemberLinks(memberId, reset);
-      setSubLink(l);
+      if (seq !== subReqSeqRef.current) return;
+      setSubLink({ memberId, data: l });
       if (reset) {
         await props.onRefresh();
+        if (seq !== subReqSeqRef.current) return;
         onToast("旧订阅链接已作废并重新生成", "success");
       }
-      const preview = await loadMemberPreview(memberId).catch(() => "");
-      setSubPreview(preview);
+      try {
+        const preview = await loadMemberPreview(memberId);
+        if (seq !== subReqSeqRef.current) return;
+        setSubPreview({ memberId, text: preview });
+        setSubPreviewError(null);
+      } catch (previewErr) {
+        if (seq !== subReqSeqRef.current) return;
+        setSubPreview(null);
+        setSubPreviewError(
+          previewErr instanceof Error ? previewErr.message : "读取节点预览失败",
+        );
+      }
     } catch (e) {
+      if (seq !== subReqSeqRef.current) return;
       onToast(e instanceof Error ? e.message : "读取订阅链接失败", "error");
     } finally {
-      setSubLoading(false);
+      if (seq === subReqSeqRef.current) {
+        setSubLoading(false);
+      }
     }
   };
 
   useEffect(() => {
+    subReqSeqRef.current++;
+    setSubLink(null);
+    setSubPreview(null);
+    setSubPreviewError(null);
     if (!subDrawerMemberId) {
-      setSubLink(null);
-      setSubPreview("");
+      setSubLoading(false);
       return;
     }
     void fetchSubDrawer(subDrawerMemberId, "");
   }, [subDrawerMemberId]);
 
-  const copyText = (text: string, label: string) => {
-    navigator.clipboard?.writeText(text).catch(() => {});
-    onToast(`已复制 ${label}`, "success");
+  const copyText = async (text: string, label: string) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      onToast(`已复制 ${label}`, "success");
+    } else {
+      onToast(`复制 ${label} 失败，请手动选中复制`, "warning");
+    }
   };
 
   const openRenew = (seat: Seat) => {
@@ -1475,14 +1523,14 @@ export function MembersPage(props: MembersPageProps) {
         >
           {subLoading && <div className="hw-info-box">正在加载订阅信息…</div>}
 
-          {subMember && subLink && subTab === "links" && (
+          {subMember && subLink && subLink.memberId === subMember.id && subTab === "links" && (
             <>
               {(() => {
-                const effectiveOrigin = publicOrigin || subLink.publicOrigin || "";
+                const effectiveOrigin = publicOrigin || subLink.data.publicOrigin || "";
                 const urls = buildMemberSubscriptionUrls(
                   effectiveOrigin,
-                  subLink.subscription,
-                  subLink.lookup,
+                  subLink.data.subscription,
+                  subLink.data.lookup,
                 );
                 if (!urls) {
                   return (
@@ -1529,7 +1577,7 @@ export function MembersPage(props: MembersPageProps) {
                         type="button"
                         className="key"
                         style={{ flexShrink: 0 }}
-                        onClick={() => copyText(urls.unified, "通用订阅")}
+                        onClick={() => void copyText(urls.unified, "通用订阅")}
                       >
                         <Copy size={14} /> 复制
                       </button>
@@ -1578,7 +1626,36 @@ export function MembersPage(props: MembersPageProps) {
           )}
 
           {subMember && subTab === "vless" && !subLoading && (() => {
-            const previewNodes = parsePreviewNodes(subPreview);
+            if (subPreviewError) {
+              return (
+                <div
+                  className="plate-card"
+                  style={{
+                    borderColor: "var(--signal)",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                  }}
+                >
+                  <span style={{ color: "var(--ink-2)", fontSize: 13 }}>
+                    节点预览加载失败：{subPreviewError}
+                  </span>
+                  <button
+                    type="button"
+                    className="key key-sm"
+                    onClick={() => void fetchSubDrawer(subMember.id, "")}
+                  >
+                    <RefreshCw size={13} /> 重试
+                  </button>
+                </div>
+              );
+            }
+            const activePreview =
+              subPreview && subPreview.memberId === subMember.id
+                ? subPreview.text
+                : "";
+            const previewNodes = parsePreviewNodes(activePreview);
             if (previewNodes.length === 0) {
               return (
                 <div className="plate-card" style={{ color: "var(--ink-2)" }}>
@@ -1604,7 +1681,7 @@ export function MembersPage(props: MembersPageProps) {
                       type="button"
                       className="key key-sm"
                       onClick={() =>
-                        copyText(
+                        void copyText(
                           previewNodes.map((n) => n.uri).join("\n"),
                           "全部节点链接",
                         )
@@ -1629,7 +1706,7 @@ export function MembersPage(props: MembersPageProps) {
                         type="button"
                         className="key"
                         style={{ flexShrink: 0 }}
-                        onClick={() => copyText(item.uri, item.copyLabel)}
+                        onClick={() => void copyText(item.uri, item.copyLabel)}
                       >
                         <Copy size={14} /> 复制
                       </button>

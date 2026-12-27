@@ -123,6 +123,7 @@ make demo
 | --- | --- |
 | `make frontend-dev` | 启动隔离本地前端开发 Demo（`local/fe-demo/` + 模拟探针 + 预置仿真数据 + Vite `0.0.0.0:5173` 局域网监听与 HMR 热更新） |
 | `make frontend-dev-reset` | 重置 `local/fe-demo/` 演示库并重新注入仿真数据后启动前端开发 Demo |
+| `make sub-dev` | 启动独立订阅门户模板热刷新预览服务（直接监听 `lookup.html`，`0.0.0.0:5174`，内置多场景预设，仅用于本地开发） |
 | `make controller` | 构建前端管理台并内嵌编译 `bin/raydeck-controller` |
 | `make agent` | 编译本机架构的全静态 Rust Agent 到 `bin/raydeck-agent` |
 | `make ops` | 编译离线备份与迁移运维工具 `bin/raydeck-ops` |

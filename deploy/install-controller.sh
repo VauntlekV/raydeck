@@ -649,9 +649,10 @@ def enrolled_nodes():
     if not (DATA / "controller.db").is_file():
         return []
     try:
-        return json.loads(local("""
-import json
-db = sqlite3.connect('file:controller.db?mode=ro', uri=True)
+        out = json.loads(local("""
+import json, signal
+signal.alarm(5)
+db = sqlite3.connect('file:controller.db?mode=ro', uri=True, timeout=2)
 tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 found = set()
 if 'nodes' in tables:
@@ -664,12 +665,13 @@ if 'agent_enrollment' in tables:
         found.update(row[0] for row in db.execute("SELECT node FROM agent_enrollment WHERE fingerprint IS NOT NULL"))
 print(json.dumps(sorted(found)))
 """))
-    except (OSError, ValueError, subprocess.CalledProcessError):
-        return []
+        return out if isinstance(out, list) else None
+    except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return None
 
 
 def has_local_agent():
-    return (SYSTEM / AGENT).exists() or AGENT_DIR.exists()
+    return any(os.path.lexists(p) for p in (SYSTEM / AGENT, SYSTEM / XRAY, AGENT_DIR))
 
 
 def format_node_list(nodes, limit=8):
@@ -678,38 +680,43 @@ def format_node_list(nodes, limit=8):
 
 
 def print_agent_cleanup_hint(nodes, local_agent, purge, styled=False):
-    if not nodes and not local_agent:
+    if nodes is not None and not nodes and not local_agent:
         return
     if styled:
         _, _, _, _, c_w, _, c_0 = _colors()
         print()
-        if nodes:
+        if nodes is None:
+            ui_warn("未能读取主控数据库，无法确认是否还有已接入服务器")
+            ui_info("如曾接入过节点，请前往对应服务器，以 root 执行以下命令清理 Agent 与专用 Xray：")
+        elif nodes:
             summary = format_node_list(nodes)
             if purge:
                 ui_warn(f"以下 {len(nodes)} 台已接入服务器的 Agent 不会被自动卸载：{summary}")
                 ui_info("请前往对应服务器，以 root 执行以下命令清理 Agent 与专用 Xray：")
             else:
-                ui_warn(f"以下 {len(nodes)} 台已接入服务器的 Agent 仍在运行：{summary}")
+                ui_warn(f"记录中共有 {len(nodes)} 台已接入服务器，其 Agent 不会被自动卸载：{summary}")
                 ui_info("保留数据重装后可恢复接入；若不再使用，请前往对应服务器以 root 清理：")
         elif local_agent:
-            ui_warn("本机仍安装有 raydeck-agent，卸载主控不会移除本机 Agent")
+            ui_warn("本机仍安装有 raydeck-agent 或专用 Xray，卸载主控不会将其移除")
             ui_info("如需一并清理本机 Agent 与专用 Xray，请以 root 执行：")
-        if nodes and local_agent:
-            ui_warn("本机也安装有 raydeck-agent，如需清理同样可执行以下命令")
+        if (nodes is None or nodes) and local_agent:
+            ui_warn("本机也检测到 raydeck-agent 或专用 Xray，如需清理同样可执行以下命令")
         print()
         for line in AGENT_CLEANUP_CMD:
             print(f"   {c_w}{line}{c_0}")
         return
-    if nodes:
+    if nodes is None:
+        print("注意：未能读取主控数据库，无法确认是否还有已接入服务器；如曾接入过节点，请前往对应服务器以 root 清理：")
+    elif nodes:
         summary = format_node_list(nodes)
         if purge:
             print(f"注意：以下 {len(nodes)} 台已接入服务器的 Agent 不会被自动卸载（{summary}），请前往对应服务器以 root 清理：")
         else:
-            print(f"提示：当前有 {len(nodes)} 台已接入服务器（{summary}），若不再重装主控，请前往对应服务器以 root 清理 Agent：")
+            print(f"提示：记录中有 {len(nodes)} 台已接入服务器（{summary}），若不再重装主控，请前往对应服务器以 root 清理 Agent：")
     elif local_agent:
-        print("注意：本机仍安装有 raydeck-agent，如需清理请以 root 执行：")
-    if nodes and local_agent:
-        print("（本机同样安装有 raydeck-agent，如需清理也可执行以下命令）")
+        print("注意：本机仍安装有 raydeck-agent 或专用 Xray，如需清理请以 root 执行：")
+    if (nodes is None or nodes) and local_agent:
+        print("（本机同样检测到 raydeck-agent 或专用 Xray，如需清理也可执行以下命令）")
     for line in AGENT_CLEANUP_CMD:
         print("  " + line)
 
@@ -1562,12 +1569,15 @@ def uninstall_menu(ask, confirm, pause, present):
         local_agent = has_local_agent()
         ui_title("卸载 Raydeck 主控" if present else "清理保留数据")
         print()
-        if nodes:
+        if nodes is None:
+            ui_warn("未能读取主控数据库，无法确认是否还有已接入服务器")
+            ui_info("如曾接入过节点，卸载主控不会自动卸载节点上的 Agent 与专用 Xray")
+        elif nodes:
             ui_warn(f"检测到 {len(nodes)} 台已接入服务器：{format_node_list(nodes)}")
             ui_info("卸载主控不会自动卸载节点上的 Agent 与专用 Xray")
         if local_agent:
-            ui_warn("本机安装有 raydeck-agent，卸载主控不会移除本机 Agent")
-        if nodes or local_agent:
+            ui_warn("本机检测到 raydeck-agent 或专用 Xray，卸载主控不会将其移除")
+        if nodes is None or nodes or local_agent:
             print()
         if present:
             ui_item("1", "卸载主控程序", "保留配置、数据库与 Agent CA")
@@ -1592,10 +1602,12 @@ def uninstall_menu(ask, confirm, pause, present):
             elif action == "2":
                 print()
                 ui_warn("此操作不可逆：所有配置、数据库与 Agent CA 将被永久删除！")
-                if nodes:
+                if nodes is None:
+                    ui_warn("当前无法确认已接入服务器列表；如曾接入过节点，其 Agent 将失联但不会被自动卸载")
+                elif nodes:
                     ui_warn(f"已接入服务器（{format_node_list(nodes)}）上的 Agent 将失联但不会被自动卸载，请稍后前往对应服务器手动清理")
                 if local_agent:
-                    ui_warn("本机安装的 raydeck-agent 也不会被自动移除")
+                    ui_warn("本机安装的 raydeck-agent 或专用 Xray 也不会被自动移除")
                 if ask("输入 YES 确认彻底删除（回车取消）") == "YES":
                     with update_lock():
                         nodes, local_agent = uninstall(True, show_agent_hint=False)

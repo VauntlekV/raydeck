@@ -526,11 +526,12 @@ export function NodesPage({
                         }}
                         onDrop={(e) => {
                           e.preventDefault();
-                          const fromId =
-                            draggingNodeId || e.dataTransfer.getData("text/plain");
-                          if (fromId && fromId !== n.id) {
+                          const fromId = draggingNodeId;
+                          if (canReorderEdgeNodes && fromId && fromId !== n.id) {
                             const ids = edgeNodes.map((item) => item.id);
-                            commitEdgeOrder(reorderNodeIds(ids, fromId, n.id));
+                            if (ids.includes(fromId) && ids.includes(n.id)) {
+                              commitEdgeOrder(reorderNodeIds(ids, fromId, n.id));
+                            }
                           }
                           endEdgeDrag();
                         }}
@@ -910,11 +911,7 @@ export function NodesPage({
               const ok = await onUpdateNodeMeta(id, patch);
               if (ok && patch.id) {
                 setDetailNodeId(patch.id);
-                setEdgeOrder((prev) => {
-                  const next = renameOrderId(prev, id, patch.id!);
-                  saveEdgeNodeOrder(next);
-                  return next;
-                });
+                commitEdgeOrder(renameOrderId(edgeOrder, id, patch.id));
               }
               return ok;
             }}

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -160,7 +161,11 @@ func (s Service) Public() http.Handler {
 			kind := publicKind(r, path)
 			data, e := s.publicData(r.Context(), kind, r.PathValue("token"), r.Method == "GET", w.Header())
 			if e != nil {
-				http.NotFound(w, r)
+				if errors.Is(e, sql.ErrNoRows) || errors.Is(e, ErrInput) {
+					http.NotFound(w, r)
+				} else {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
 				return
 			}
 			if kind == "html" || kind == "unified" {
@@ -190,7 +195,7 @@ func (s Service) publicData(ctx context.Context, kind, token string, track bool,
 		q = "SELECT member FROM access_links WHERE lookup=?"
 	}
 	telemetry := kind == "sub_telemetry" || kind == "lookup_telemetry"
-	portal := telemetry || kind == "html" || kind == "unified" || kind == "lookup"
+	portal := telemetry || kind == "html" || kind == "unified"
 	var probes []probeNode
 	if telemetry {
 		// Authenticate before refreshing, then revalidate in the snapshot after the network wait.
@@ -203,7 +208,7 @@ func (s Service) publicData(ctx context.Context, kind, token string, track bool,
 			probes, _ = s.cachedMonitorNodes(ctx, true)
 		}
 	}
-	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: portal})
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: portal || kind == "lookup"})
 	if err != nil {
 		return nil, err
 	}
@@ -217,6 +222,9 @@ func (s Service) publicData(ctx context.Context, kind, token string, track bool,
 	if err != nil {
 		return nil, err
 	}
+	if kind == "lookup" {
+		return json.Marshal(billingStatements(seats))
+	}
 	origin := s.origin().Origin
 	subURL := origin + "/sub/" + token
 	if portal {
@@ -226,9 +234,6 @@ func (s Service) publicData(ctx context.Context, kind, token string, track bool,
 		out, err := portalStatements(ctx, tx, member, seats, now, probes)
 		if err != nil {
 			return nil, err
-		}
-		if kind == "lookup" {
-			return json.Marshal(out)
 		}
 		data, err := json.Marshal(subscriptions.PortalTelemetry{GeneratedAt: now, MonitorAvailable: probes != nil, Statements: out})
 		if err != nil || telemetry {

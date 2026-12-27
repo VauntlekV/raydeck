@@ -248,30 +248,30 @@ function totp(key, offset = 0) {
 
     // Reorder edge server cards via top-left grip handle and verify localStorage persistence.
     const edgeCards = page.locator(".nodes-zone .probe-card");
-    const initialEdgeIds = await edgeCards.locator(".probe-node-id-btn").allInnerTexts();
-    if (initialEdgeIds.length >= 2) {
-      const fromId = initialEdgeIds[1].trim();
-      const toId = initialEdgeIds[0].trim();
-      const fromHandle = page.getByRole("button", { name: `拖动排序 ${fromId}` });
-      const toCard = edgeCards.first();
-      const cardTransfer = await page.evaluateHandle(() => new DataTransfer());
-      await fromHandle.dispatchEvent("dragstart", { dataTransfer: cardTransfer });
-      await toCard.dispatchEvent("dragover", { dataTransfer: cardTransfer });
-      await page.locator(".nodes-zone .probe-card.is-drag-over").waitFor();
-      await toCard.dispatchEvent("drop", { dataTransfer: cardTransfer });
-      await fromHandle.dispatchEvent("dragend", { dataTransfer: cardTransfer });
-      await cardTransfer.dispose();
-      const reorderedIds = (await edgeCards.locator(".probe-node-id-btn").allInnerTexts()).map((s) => s.trim());
-      if (reorderedIds[0] !== fromId || reorderedIds[1] !== toId)
-        throw Error(`edge card reorder failed: got ${reorderedIds.join(",")}`);
-      await page.reload();
-      await wait("当期全员已用流量");
-      await clickNav("服务器");
-      await page.locator(".nodes-zone .probe-card").first().waitFor();
-      const persistedIds = (await page.locator(".nodes-zone .probe-card .probe-node-id-btn").allInnerTexts()).map((s) => s.trim());
-      if (persistedIds[0] !== fromId)
-        throw Error(`edge card order did not persist: got ${persistedIds.join(",")}`);
-    }
+    const initialEdgeIds = (await edgeCards.locator(".probe-node-id-btn").allInnerTexts()).map((s) => s.trim());
+    if (initialEdgeIds.length < 2)
+      throw Error(`expected at least 2 edge server cards for reorder check, got ${initialEdgeIds.length}`);
+    const fromId = initialEdgeIds[1];
+    const toId = initialEdgeIds[0];
+    const fromHandle = page.getByRole("button", { name: `拖动排序 ${fromId}` });
+    const toCard = edgeCards.first();
+    const cardTransfer = await page.evaluateHandle(() => new DataTransfer());
+    await fromHandle.dispatchEvent("dragstart", { dataTransfer: cardTransfer });
+    await toCard.dispatchEvent("dragover", { dataTransfer: cardTransfer });
+    await page.locator(".nodes-zone .probe-card.is-drag-over").waitFor();
+    await toCard.dispatchEvent("drop", { dataTransfer: cardTransfer });
+    await fromHandle.dispatchEvent("dragend", { dataTransfer: cardTransfer });
+    await cardTransfer.dispose();
+    const reorderedIds = (await edgeCards.locator(".probe-node-id-btn").allInnerTexts()).map((s) => s.trim());
+    if (reorderedIds[0] !== fromId || reorderedIds[1] !== toId)
+      throw Error(`edge card reorder failed: got ${reorderedIds.join(",")}`);
+    await page.reload();
+    await wait("当期全员已用流量");
+    await clickNav("服务器");
+    await page.locator(".nodes-zone .probe-card").first().waitFor();
+    const persistedIds = (await page.locator(".nodes-zone .probe-card .probe-node-id-btn").allInnerTexts()).map((s) => s.trim());
+    if (persistedIds[0] !== fromId)
+      throw Error(`edge card order did not persist: got ${persistedIds.join(",")}`);
 
     // Switch demo node role: edge -> exit -> both (so it works for both routes & exits)
     const demoCard = page.locator(".probe-card").filter({ hasText: "demo" });
@@ -794,18 +794,35 @@ function totp(key, offset = 0) {
       (await page.getByText("免登录自助查询链接").count())
     )
       throw Error("Mihomo/lookup fields should be removed from drawer");
+    const sampleVless = "vless://11111111-1111-1111-1111-111111111111@demo.invalid:8443?encryption=none#VM";
+    const sampleVmess = "vmess://" + Buffer.from(JSON.stringify({ v: "2", ps: "香港VMess", add: "demo.invalid", port: "443", id: "11111111-1111-1111-1111-111111111111" })).toString("base64");
     await click("节点预览");
     await page.route("**/api/admin/members/*/preview", (route) =>
-      route.fulfill({ json: "vless://11111111-1111-1111-1111-111111111111@demo.invalid:8443?encryption=none#VM" }),
+      route.fulfill({ json: `${sampleVless}\n${sampleVmess}` }),
     { times: 1 });
     await page.getByRole("button", { name: "关闭抽屉" }).click();
+    await page.evaluate(() => {
+      window.__copiedTexts = [];
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            window.__copiedTexts.push(text);
+          },
+        },
+      });
+    });
     await click("订阅与自助查询");
     await click("节点预览");
     const previewInput = page.locator(".drawer-body input.hw-input.mono").first();
-    if (!(await previewInput.inputValue()).startsWith("vless://"))
+    if ((await previewInput.inputValue()) !== sampleVless)
       throw Error("node preview should render input field");
-    await page.locator(".drawer-body").getByRole("button", { name: "复制" }).first().click();
+    await wait("香港VMess（VMess）");
+    await page.locator(".drawer-body").getByRole("button", { name: "复制", exact: true }).first().click();
     await wait("已复制 VM 节点链接");
+    const copied = await page.evaluate(() => window.__copiedTexts || []);
+    if (copied[copied.length - 1] !== sampleVless)
+      throw Error(`clipboard write mismatch: got ${copied[copied.length - 1]}`);
     await page.getByRole("button", { name: "关闭抽屉" }).click();
     await page.getByRole("button", { name: "退出登录" }).click();
     await wait("机主登录");

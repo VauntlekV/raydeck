@@ -135,18 +135,18 @@ raydeck_admin /seats
 ## 统一订阅、模板与公开接口
 
 - `GET /links`：列出各车友 `memberId`、`initialized`、`fetched`、`publicOrigin`（不返回令牌）。
-- `POST /members/{id}/links`：首次生成或取回 `subscription`/`lookup` 链接，`reset` 可独立轮换任一令牌。
-- `GET /members/{id}/preview`：返回通用 VLESS 订阅文本（不更新 `fetched`）。
+- `POST /members/{id}/links`：首次生成或取回 `subscription`/`lookup` 链接，`reset` 支持独立轮换 `subscription` 或 `lookup`（管理台 UI 已收拢为统一订阅入口与订阅轮换，后端 API 仍保留独立轮换 `lookup` 的兼容能力）。
+- `GET /members/{id}/preview`：返回当前已发布生效节点的逐行通用订阅文本（支持多协议 URI，不更新 `fetched`）。
 - `GET`、`PUT`、`DELETE /subscriptions/template`：读取、保存自定义 Mihomo YAML 模板或恢复内置默认模板（`internal/controller/admin/mihomo.yaml`，默认国内域名与 IP 直连）。
 
-订阅和查量路由在查询前按 IP 每分钟限 120 次，最多记录 4096 个 IP，超限返回 429，令牌格式异常返回 404。仅信任回环反代覆盖的 `X-Real-IP`，反代需关闭缓存、访问日志并删除 Cookie 和 Authorization。
+订阅和查量路由在查询前按 IP 每分钟限 120 次，最多记录 4096 个 IP，超限返回 429，令牌不存在或格式异常返回 404，内部故障返回 500（不泄露细节）。仅信任回环反代覆盖的 `X-Real-IP`，反代需关闭缓存、访问日志并删除 Cookie 和 Authorization。
 
 公开订阅端口（开发默认 `127.0.0.1:18081`）仅支持 `GET`/`HEAD`：
-- `/sub/{subscription}`：浏览器 HTML 展示车位流量、脱敏的所在服务器探针/三网回程、生效落地拓扑与三类订阅链接及本地二维码（不计 `fetched`）；`format=telemetry` 返回同页静默轮询用的脱敏 JSON（含共享探针缓存，不计 `fetched`）；`format=vless` 优先返回 VLESS，`format=mihomo` 或 Clash/Mihomo/Stash/FlClash/Meta UA 返回 Mihomo YAML，其余返回逐行 VLESS；订阅响应携带 `Profile-Title`、`Profile-Web-Page-Url` 与 `Subscription-Userinfo`。
+- `/sub/{subscription}`：浏览器 HTML 展示车位流量、脱敏的所在服务器探针/三网回程、生效落地拓扑与三类订阅链接及本地二维码（不计 `fetched`）；`format=telemetry` 返回同页静默轮询用的脱敏 JSON（共享探针 15 秒冷却 / 2 分钟节点快照上限 / 5 分钟 Ping 历史回退上限，不计 `fetched`）；`format=vless` 仅返回 VLESS 节点，`format=mihomo` 或 Clash/Mihomo/Stash/FlClash/Meta UA 返回 Mihomo YAML，`raw=1` 或其余非浏览器客户端返回逐行通用多协议 URI；订阅响应携带 `Profile-Title`、`Profile-Web-Page-Url` 与 `Subscription-Userinfo`。
 - `/mihomo/{subscription}`：固定返回 Mihomo YAML。
-- `/lookup/{lookup}`：浏览器返回 UTC+8 免登录查询页（含同款脱敏探针与落地拓扑，无订阅地址），`format=telemetry` 返回轮询用脱敏 JSON，其余非浏览器请求返回 JSON 账单数组。
+- `/lookup/{lookup}`：浏览器返回 UTC+8 免登录查询页（含同款脱敏探针与落地拓扑，无订阅地址），`format=telemetry` 返回轮询用脱敏 JSON，其余非浏览器请求仅返回轻量 JSON 账单数组（不含探针与拓扑，不触发路由编译）。
 
-公开页与 `format=telemetry` 仅展示服务器地区、在线态、CPU/内存/瞬时吞吐、三网延迟与回程等级，以及对当前车友生效的落地友好名、地区、链路延迟/丢包与规则名；绝不暴露节点 ID、证书 CN、真实 IP/端口、凭据、备用线路、整机月流量或他人规则。
+公开页与 `format=telemetry` 仅展示服务器地区、在线态、CPU/内存/瞬时吞吐、三网延迟与回程等级，以及经实态确认对当前车友生效的落地友好名、地区、链路延迟/丢包与已发布规则名；屏蔽节点 ID、证书 CN、出口标签、域名/真实 IP/端口、凭据、备用线路、未发布草稿规则名、整机月流量及他人规则（线路组名称本身作为公开车位标识展示，配置时应使用公开友好的名称）。
 
 ## Xray 核心管理（`core-v1`）
 

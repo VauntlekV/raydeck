@@ -648,13 +648,28 @@ class ManagementTest(unittest.TestCase):
         raw = self.menu("3\n2\nYES\n\n")
         out_menu = self.strip_ansi(raw)
         self.assertIn("检测到 2 台已接入服务器：hk-1、jp-2", out_menu)
-        self.assertIn("本机安装有 raydeck-agent", out_menu)
+        self.assertIn("本机检测到 raydeck-agent 或专用 Xray", out_menu)
         self.assertIn("以下 2 台已接入服务器的 Agent 不会被自动卸载：hk-1、jp-2", out_menu)
-        self.assertIn("本机也安装有 raydeck-agent", out_menu)
+        self.assertIn("本机也检测到 raydeck-agent 或专用 Xray", out_menu)
         self.assertEqual(out_menu.count("find /opt/raydeck-agent -xdev -depth -delete"), 1)
         self.assertFalse(self.db.exists())
 
         # 数据库已删但本机仍装有 Agent 时，CLI 卸载仍提醒本机 Agent
         out_local = self.cli("uninstall", "--purge")
-        self.assertIn("本机仍安装有 raydeck-agent", out_local)
+        self.assertIn("本机仍安装有 raydeck-agent 或专用 Xray", out_local)
         self.assertIn("systemctl disable --now raydeck-agent.service raydeck-xray.service", out_local)
+
+    def test_uninstall_db_read_failure_and_xray_unit(self):
+        # 损坏数据库时，enrolled_nodes 返回 None 并明确提醒无法确认，但不阻断卸载
+        self.db.write_bytes(b"not a valid sqlite database")
+        self.assertIsNone(self.ns["enrolled_nodes"]())
+        out_corrupt = self.cli("uninstall")
+        self.assertIn("未能读取主控数据库", out_corrupt)
+        self.assertIn("find /opt/raydeck-agent -xdev -depth -delete", out_corrupt)
+
+        # 仅残留 raydeck-xray.service 时也应检测到本机 Agent/Xray
+        self.db.unlink()
+        (self.ns["SYSTEM"] / "raydeck-xray.service").touch()
+        self.assertTrue(self.ns["has_local_agent"]())
+        out_xray = self.cli("uninstall", "--purge")
+        self.assertIn("本机仍安装有 raydeck-agent 或专用 Xray", out_xray)

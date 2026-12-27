@@ -2209,7 +2209,7 @@ body {
         }
 
         var lossHTML = Number(row.loss || 0) > 0
-          ? '<span class="lossPill" title="近 1 小时丢包率 ' + esc(formatLoss(row.loss)) + '">' + Math.round(Number(row.loss)) + '%</span>'
+          ? '<span class="lossPill" title="近 1 小时丢包率 ' + esc(formatLoss(row.loss)) + '">' + esc(formatLoss(row.loss)) + '</span>'
           : "";
         var latText = !checked ? "—" : (lat == null ? "超时" : Math.round(lat) + "ms");
 
@@ -2342,6 +2342,11 @@ body {
   }
 
   function stepTopoAnim(now) {
+    var groups = Object.keys(topoScenes);
+    if (groups.length === 0) {
+      topoRafId = 0;
+      return;
+    }
     topoRafId = window.requestAnimationFrame(stepTopoAnim);
     if (document.hidden) {
       topoLastTs = now;
@@ -2352,7 +2357,7 @@ body {
     topoLastTs = now;
 
     var activeKeys = {};
-    Object.keys(topoScenes).forEach(function(group){
+    groups.forEach(function(group){
       var scene = topoScenes[group];
       if (!scene || !scene.links) return;
       scene.links.forEach(function(item){
@@ -2480,29 +2485,55 @@ body {
     });
   }
 
+  function stopTopoAnimIfIdle() {
+    if (topoRafId && Object.keys(topoScenes).length === 0) {
+      window.cancelAnimationFrame(topoRafId);
+      topoRafId = 0;
+    }
+  }
+
   function ensureTopoAnimLoop() {
-    if (!topoRafId) {
+    if (!topoRafId && Object.keys(topoScenes).length > 0) {
       topoLastTs = performance.now();
       topoRafId = window.requestAnimationFrame(stepTopoAnim);
     }
   }
 
-  function resolveLinkRates(ex, exitCount) {
+  function resolveLinkRates(ex) {
     var tx = ex.txBps != null ? Number(ex.txBps) : null;
     var rx = ex.rxBps != null ? Number(ex.rxBps) : null;
-    if (tx == null && rx == null && exitCount === 1 && ex.exitMetrics && ex.exitMetrics.online) {
-      if (ex.exitMetrics.netRxBps != null || ex.exitMetrics.netTxBps != null) {
-        tx = Number(ex.exitMetrics.netRxBps || 0);
-        rx = Number(ex.exitMetrics.netTxBps || 0);
-      }
-    }
     return { tx: tx, rx: rx, hasRate: tx != null || rx != null };
+  }
+
+  function computeExitView(ex, entryOnline) {
+    var exitUp = ex.managed ? Boolean(ex.online) : true;
+    var fault = !entryOnline || !exitUp || (ex.probed && !ex.reachable);
+    var live = entryOnline && exitUp && ex.probed && ex.reachable;
+    var highLoss = live && ex.loss != null && Number(ex.loss) >= 10;
+    var roleText = ex.managed ? (ex.region || "托管落地") : "外部出口";
+    var rules = Array.isArray(ex.rules) ? ex.rules : [];
+    var rulesHTML = rules.length > 0
+      ? '<div class="topoRules">' + rules.map(function(r){ return '<span class="ruleChip">' + esc(r) + '</span>'; }).join("") + '</div>'
+      : '<div class="topoRules"><span class="ruleChip">分流出口</span></div>';
+    var miniLoad = ex.exitMetrics && ex.exitMetrics.online
+      ? '<div class="exitMiniLoad"><span>CPU ' + Math.round(Number(ex.exitMetrics.cpu || 0)) + '%</span><span>内存 ' + Math.round(Number(ex.exitMetrics.memoryPct || 0)) + '%</span></div>'
+      : "";
+    return {
+      exitUp: exitUp,
+      fault: fault,
+      live: live,
+      highLoss: highLoss,
+      roleText: roleText,
+      rulesHTML: rulesHTML,
+      miniLoad: miniLoad
+    };
   }
 
   function renderTopoHTML(seat) {
     var exits = Array.isArray(seat.exits) ? seat.exits : [];
     if (exits.length === 0) {
       delete topoScenes[seat.group];
+      stopTopoAnimIfIdle();
       return "";
     }
 
@@ -2511,7 +2542,8 @@ body {
     var entryOnline = !node.status || node.status === "online";
     var entryLed = entryOnline ? "led-on" : "led-fault";
 
-    var linkRates = exits.map(function(ex){ return resolveLinkRates(ex, exits.length); });
+    var linkRates = exits.map(function(ex){ return resolveLinkRates(ex); });
+    var exitViews = exits.map(function(ex){ return computeExitView(ex, entryOnline); });
     var hasAnyLinkRate = linkRates.some(function(r){ return r.hasRate; });
     var totalLinkTx = linkRates.reduce(function(s, r){ return s + (r.tx || 0); }, 0);
     var totalLinkRx = linkRates.reduce(function(s, r){ return s + (r.rx || 0); }, 0);
@@ -2527,17 +2559,9 @@ body {
       : "";
 
     var exitCardsDesktop = exits.map(function(ex, idx){
-      var exitUp = ex.managed ? Boolean(ex.online) : true;
-      var fault = !entryOnline || !exitUp || (ex.probed && !ex.reachable);
-      var live = entryOnline && exitUp && ex.probed && ex.reachable;
-      var jackCls = fault ? "is-fault" : (live ? "is-live" : "");
-      var ledCls = fault ? "led-fault" : (live ? "led-on" : "led-off");
-      var roleText = ex.managed ? (ex.region || "托管落地") : "外部出口";
-      var rules = Array.isArray(ex.rules) ? ex.rules : [];
-      var rulesHTML = rules.length > 0
-        ? '<div class="topoRules">' + rules.map(function(r){ return '<span class="ruleChip">' + esc(r) + '</span>'; }).join("") + '</div>'
-        : '<div class="topoRules"><span class="ruleChip">分流出口</span></div>';
-
+      var ev = exitViews[idx];
+      var jackCls = ev.fault ? "is-fault" : (ev.live ? "is-live" : "");
+      var ledCls = ev.fault ? "led-fault" : (ev.live ? "led-on" : "led-off");
       var lr = linkRates[idx];
       var exSpeed = null;
       if (ex.exitMetrics && ex.exitMetrics.online && (ex.exitMetrics.netTxBps != null || ex.exitMetrics.netRxBps != null)) {
@@ -2545,47 +2569,34 @@ body {
       } else if (lr.hasRate) {
         exSpeed = { up: lr.rx || 0, down: lr.tx || 0 };
       }
-      var exSpeedHTML = exSpeed && !fault
+      var exSpeedHTML = exSpeed && !ev.fault
         ? '<div class="topoNodeSpeed num" title="落地实时速率"><span class="rateUp">↑ ' + esc(formatRate(exSpeed.up, true)) + '</span><span class="rateDown">↓ ' + esc(formatRate(exSpeed.down, true)) + '</span></div>'
         : "";
 
-      var miniLoad = ex.exitMetrics && ex.exitMetrics.online
-        ? '<div class="exitMiniLoad"><span>CPU ' + Math.round(Number(ex.exitMetrics.cpu || 0)) + '%</span><span>内存 ' + Math.round(Number(ex.exitMetrics.memoryPct || 0)) + '%</span></div>'
-        : "";
       return (
-        '<div class="topoNodeCard' + (fault ? ' is-fault' : '') + '" data-exit-idx="' + idx + '">' +
+        '<div class="topoNodeCard' + (ev.fault ? ' is-fault' : '') + '" data-exit-idx="' + idx + '">' +
           '<span class="topoJack is-left ' + jackCls + '" aria-hidden="true"></span>' +
           '<div class="topoCardTop">' +
             '<div class="topoCardTitle"><span class="led ' + ledCls + '"></span><span>' + esc(ex.name || "落地出口") + '</span></div>' +
-            '<span class="topoRole is-exit">' + esc(roleText) + '</span>' +
+            '<span class="topoRole is-exit">' + esc(ev.roleText) + '</span>' +
           '</div>' +
           exSpeedHTML +
-          rulesHTML +
-          miniLoad +
+          ev.rulesHTML +
+          ev.miniLoad +
         '</div>'
       );
     }).join("");
 
     // Mobile vertical stack
     var mobileItems = exits.map(function(ex, idx){
-      var exitUp = ex.managed ? Boolean(ex.online) : true;
-      var fault = !entryOnline || !exitUp || (ex.probed && !ex.reachable);
-      var live = entryOnline && exitUp && ex.probed && ex.reachable;
-      var stemCls = fault ? "is-fault" : (live ? "" : "is-idle");
-      var latColor = live ? pingColor(ex.latencyMs) : (fault ? "var(--fault)" : "var(--ink-3)");
-      var latStr = live ? (Math.round(ex.latencyMs) + "ms") : (ex.probed ? "不可达" : "待探测");
+      var ev = exitViews[idx];
+      var stemCls = ev.fault ? "is-fault" : (ev.live ? "" : "is-idle");
+      var latColor = ev.live ? pingColor(ex.latencyMs) : (ev.fault ? "var(--fault)" : "var(--ink-3)");
+      var latStr = ev.live ? (Math.round(ex.latencyMs) + "ms") : (ex.probed ? "不可达" : "待探测");
       var lossStr = ex.loss != null && Number(ex.loss) > 0 ? (' · ' + formatLoss(ex.loss)) : "";
       var lr = linkRates[idx];
-      var ratePart = live && lr.hasRate
+      var ratePart = ev.live && lr.hasRate
         ? '<span class="rateUp">↑' + esc(formatRate(lr.tx || 0, true)) + '</span><span class="rateDown">↓' + esc(formatRate(lr.rx || 0, true)) + '</span>'
-        : "";
-      var roleText = ex.managed ? (ex.region || "托管落地") : "外部出口";
-      var rules = Array.isArray(ex.rules) ? ex.rules : [];
-      var rulesHTML = rules.length > 0
-        ? '<div class="topoRules">' + rules.map(function(r){ return '<span class="ruleChip">' + esc(r) + '</span>'; }).join("") + '</div>'
-        : '<div class="topoRules"><span class="ruleChip">分流出口</span></div>';
-      var miniLoad = ex.exitMetrics && ex.exitMetrics.online
-        ? '<div class="exitMiniLoad"><span>CPU ' + Math.round(Number(ex.exitMetrics.cpu || 0)) + '%</span><span>内存 ' + Math.round(Number(ex.exitMetrics.memoryPct || 0)) + '%</span></div>'
         : "";
 
       return (
@@ -2597,13 +2608,13 @@ body {
             ratePart +
           '</span>' +
         '</div>' +
-        '<div class="topoNodeCard' + (fault ? ' is-fault' : '') + '">' +
+        '<div class="topoNodeCard' + (ev.fault ? ' is-fault' : '') + '">' +
           '<div class="topoCardTop">' +
-            '<div class="topoCardTitle"><span class="led ' + (fault ? 'led-fault' : (live ? 'led-on' : 'led-off')) + '"></span><span>' + esc(ex.name || "落地出口") + '</span></div>' +
-            '<span class="topoRole is-exit">' + esc(roleText) + '</span>' +
+            '<div class="topoCardTitle"><span class="led ' + (ev.fault ? 'led-fault' : (ev.live ? 'led-on' : 'led-off')) + '"></span><span>' + esc(ex.name || "落地出口") + '</span></div>' +
+            '<span class="topoRole is-exit">' + esc(ev.roleText) + '</span>' +
           '</div>' +
-          rulesHTML +
-          miniLoad +
+          ev.rulesHTML +
+          ev.miniLoad +
         '</div>'
       );
     }).join("");
@@ -2678,7 +2689,11 @@ body {
 
     var deskRect = desktop.getBoundingClientRect();
     var stageRect = stage.getBoundingClientRect();
-    if (stageRect.width < 10 || deskRect.height < 10) return;
+    if (stageRect.width < 10 || deskRect.height < 10) {
+      delete topoScenes[seat.group];
+      stopTopoAnimIfIdle();
+      return;
+    }
 
     var w = Math.round(stageRect.width);
     var h = Math.round(deskRect.height);
@@ -2691,7 +2706,7 @@ body {
     var node = seat.node || {};
     var entryOnline = !node.status || node.status === "online";
     var exits = seat.exits || [];
-    var linkRates = exits.map(function(ex){ return resolveLinkRates(ex, exits.length); });
+    var linkRates = exits.map(function(ex){ return resolveLinkRates(ex); });
     var uid = "m" + Math.random().toString(36).slice(2, 7);
 
     var svgParts = [
@@ -2725,10 +2740,10 @@ body {
       var c2y = y2;
       var d = "M " + x1 + " " + y1.toFixed(1) + " C " + c1x.toFixed(1) + " " + c1y.toFixed(1) + ", " + c2x.toFixed(1) + " " + c2y.toFixed(1) + ", " + x2 + " " + y2.toFixed(1);
 
-      var exitUp = ex.managed ? Boolean(ex.online) : true;
-      var fault = !entryOnline || !exitUp || (ex.probed && !ex.reachable);
-      var live = entryOnline && exitUp && ex.probed && ex.reachable;
-      var highLoss = live && ex.loss != null && Number(ex.loss) >= 10;
+      var ev = computeExitView(ex, entryOnline);
+      var fault = ev.fault;
+      var live = ev.live;
+      var highLoss = ev.highLoss;
       var stroke = fault ? "var(--fault)" : (highLoss ? "var(--signal)" : (live ? pingColor(ex.latencyMs) : "var(--seam-strong)"));
       var marker = fault ? (uid + "-flt") : (live ? ((highLoss || Number(ex.latencyMs) > 140) ? (uid + "-sig") : (uid + "-ok")) : (uid + "-idl"));
       var dash = (live && !highLoss) ? "" : ' stroke-dasharray="5 4"';
@@ -2772,7 +2787,7 @@ body {
       });
 
       sceneLinks.push({
-        key: seat.group + "::" + idx,
+        key: seat.group + "::" + (ex.name || "") + "::" + (ex.region || "") + "::" + idx,
         idx: idx,
         active: live,
         txBps: lr.tx || 0,
@@ -2850,6 +2865,11 @@ body {
 
   /* === Update Seat Cards from Structured State === */
   var latestState = null;
+  var serverClockOffset = 0;
+
+  function serverNow() {
+    return Date.now() + serverClockOffset;
+  }
 
   function hydrateSeatCard(card, seat, idx, now) {
     card.id = "seat-" + idx;
@@ -2875,8 +2895,10 @@ body {
 
     // Sync textual fields on live refresh
     if (seat) {
+      var labelEl = card.querySelector(".quotaLabel");
       var remEl = card.querySelector(".remValue");
       var totEl = card.querySelector(".quotaTotal");
+      if (labelEl) labelEl.textContent = unlimited ? "当前周期流量额度" : "当前周期剩余流量";
       if (remEl) remEl.textContent = unlimited ? "不限流量" : formatGiB(rem);
       if (totEl) totEl.textContent = unlimited ? "" : ("/ " + formatGiB(rawQuota));
 
@@ -2939,7 +2961,15 @@ body {
         cells += '<span class="seg-cell' + (c < litCells ? ' ' + cellCls : '') + '"></span>';
       }
       meter.innerHTML = cells;
-      meter.setAttribute("aria-valuenow", unlimited ? "100" : String(rem));
+      if (unlimited) {
+        meter.setAttribute("aria-valuemax", "100");
+        meter.setAttribute("aria-valuenow", "100");
+        meter.setAttribute("aria-valuetext", "不限流量");
+      } else {
+        meter.setAttribute("aria-valuemax", String(rawQuota));
+        meter.setAttribute("aria-valuenow", String(rem));
+        meter.removeAttribute("aria-valuetext");
+      }
     }
 
     var pctEl = card.querySelector(".pctReadout");
@@ -3014,7 +3044,10 @@ body {
 
   function applyState(state) {
     latestState = state;
-    var now = Date.now();
+    if (state && Number(state.generatedAt) > 0) {
+      serverClockOffset = Number(state.generatedAt) - Date.now();
+    }
+    var now = serverNow();
     var cards = Array.prototype.slice.call(document.querySelectorAll(".seatCard"));
     var stmts = state && Array.isArray(state.statements) ? state.statements : [];
     if (hasHydratedOnce && state && Array.isArray(state.statements)) {
@@ -3084,7 +3117,9 @@ body {
   var syncText = document.getElementById("sync-text");
   var refreshBtn = document.getElementById("refresh-btn");
   var inFlight = false;
+  var activePollCtrl = null;
   var lastPollAt = Date.now();
+  var POLL_TIMEOUT_MS = 10000;
 
   function setSyncUI(state, text) {
     if (syncLed) {
@@ -3104,22 +3139,32 @@ body {
       refreshBtn.disabled = true;
       refreshBtn.classList.add("is-spinning");
     }
-    fetch(telemetryUrl, { headers: { "Accept": "application/json" }, credentials: "omit", cache: "no-store" })
+    var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    activePollCtrl = ctrl;
+    var timer = window.setTimeout(function(){
+      if (ctrl) ctrl.abort();
+    }, POLL_TIMEOUT_MS);
+    var opts = { headers: { "Accept": "application/json" }, credentials: "omit", cache: "no-store" };
+    if (ctrl) opts.signal = ctrl.signal;
+    fetch(telemetryUrl, opts)
       .then(function(res){
         if (!res.ok) throw new Error("http " + res.status);
         return res.json();
       })
       .then(function(data){
-        if (data && Array.isArray(data.statements)) {
-          applyState(data);
-          lastPollAt = Date.now();
-          setSyncUI("ok", "更新于 " + formatClockUtc8(data.generatedAt || lastPollAt));
+        if (!data || !Array.isArray(data.statements)) {
+          throw new Error("invalid telemetry payload");
         }
+        applyState(data);
+        lastPollAt = Date.now();
+        setSyncUI("ok", "更新于 " + formatClockUtc8(data.generatedAt || serverNow()));
       })
       .catch(function(){
         setSyncUI("warn", "同步延迟");
       })
       .finally(function(){
+        window.clearTimeout(timer);
+        if (activePollCtrl === ctrl) activePollCtrl = null;
         inFlight = false;
         if (refreshBtn) {
           refreshBtn.disabled = false;
@@ -3127,6 +3172,14 @@ body {
         }
       });
   }
+
+  window.addEventListener("pagehide", function(){
+    if (activePollCtrl) activePollCtrl.abort();
+    if (topoRafId) {
+      window.cancelAnimationFrame(topoRafId);
+      topoRafId = 0;
+    }
+  });
 
   if (refreshBtn) {
     refreshBtn.addEventListener("click", function(){ pollTelemetry(true); });

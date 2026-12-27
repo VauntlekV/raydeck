@@ -13,7 +13,6 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const frontendDir = path.dirname(fileURLToPath(import.meta.url));
@@ -626,9 +625,21 @@ function getLanUrls(port) {
   return urls;
 }
 
-function startServer() {
+const PORTAL_HTML_HEADERS = {
+  "Content-Type": "text/html; charset=utf-8",
+  "Cache-Control": "no-store",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+  "Content-Security-Policy":
+    "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+};
+
+const MAX_DEV_PROXY_BODY_BYTES = 64 * 1024;
+
+function createTemplateReloader(warnOnFailure = false) {
   const sseClients = new Set();
   let reloadTimer = null;
+  let watcher = null;
 
   const broadcastReload = () => {
     clearTimeout(reloadTimer);
@@ -643,7 +654,6 @@ function startServer() {
     }, 80);
   };
 
-  let watcher = null;
   try {
     watcher = fs.watch(subDir, (_eventType, filename) => {
       if (!filename || filename === "lookup.html") {
@@ -651,8 +661,33 @@ function startServer() {
       }
     });
   } catch (err) {
-    console.warn("[sub-dev] 监听 lookup.html 失败，将仅支持手动刷新:", err?.message || err);
+    if (warnOnFailure) {
+      console.warn("[sub-dev] 监听 lookup.html 失败，将仅支持手动刷新:", err?.message || err);
+    }
   }
+
+  return {
+    handleSSE(req, res) {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-store",
+        Connection: "keep-alive",
+      });
+      res.write(": connected\n\n");
+      sseClients.add(res);
+      req.on("close", () => sseClients.delete(res));
+    },
+    close() {
+      clearTimeout(reloadTimer);
+      watcher?.close();
+      for (const res of sseClients) res.end();
+      sseClients.clear();
+    },
+  };
+}
+
+function startServer() {
+  const reloader = createTemplateReloader(true);
 
   const server = http.createServer((req, res) => {
     let reqUrl;
@@ -665,14 +700,7 @@ function startServer() {
     }
 
     if (reqUrl.pathname === "/__sub_dev_events") {
-      res.writeHead(200, {
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-store",
-        Connection: "keep-alive",
-      });
-      res.write(": connected\n\n");
-      sseClients.add(res);
-      req.on("close", () => sseClients.delete(res));
+      reloader.handleSSE(req, res);
       return;
     }
 
@@ -705,6 +733,7 @@ function startServer() {
       res.writeHead(200, {
         "Content-Type": "application/json; charset=utf-8",
         "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
       });
       res.end(JSON.stringify(buildDemoTelemetry(presetId, Date.now())));
       return;
@@ -723,10 +752,7 @@ function startServer() {
         ? html.replace("</body>", `${overlay}\n</body>`)
         : `${html}\n${overlay}`;
 
-      res.writeHead(200, {
-        "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": "no-store",
-      });
+      res.writeHead(200, PORTAL_HTML_HEADERS);
       res.end(injected);
     } catch (err) {
       res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
@@ -752,8 +778,7 @@ function startServer() {
   });
 
   const shutdown = () => {
-    watcher?.close();
-    for (const res of sseClients) res.end();
+    reloader.close();
     server.close(() => process.exit(0));
   };
   process.on("SIGINT", shutdown);
@@ -764,64 +789,34 @@ export function createDevDemoSubPlugin({
   apiTarget,
   publicTarget,
   placeholderOrigin,
-  demoDbPath,
 }) {
   return {
     name: "raydeck-dev-demo-sub-bridge",
     configureServer(server) {
-      const sseClients = new Set();
-      let reloadTimer = null;
-      let watcher = null;
-
-      const broadcastReload = () => {
-        clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(() => {
-          for (const res of sseClients) {
-            try {
-              res.write("data: reload\n\n");
-            } catch {
-              sseClients.delete(res);
-            }
-          }
-        }, 80);
-      };
-
-      try {
-        watcher = fs.watch(subDir, (_eventType, filename) => {
-          if (!filename || filename === "lookup.html") {
-            broadcastReload();
-          }
-        });
-      } catch {
-        // Ignore watch errors; manual refresh still works.
-      }
+      const reloader = createTemplateReloader(false);
 
       server.httpServer?.once("close", () => {
-        watcher?.close();
-        for (const res of sseClients) res.end();
-        sseClients.clear();
+        reloader.close();
       });
 
-      const lookupTokenForSubscription = (subToken) => {
-        if (!demoDbPath || !fs.existsSync(demoDbPath)) return null;
-        const db = new DatabaseSync(demoDbPath, { readOnly: true });
-        try {
-          const row = db
-            .prepare("SELECT lookup FROM access_links WHERE subscription = ?")
-            .get(subToken);
-          return row && typeof row.lookup === "string" ? row.lookup : null;
-        } catch {
-          return null;
-        } finally {
-          db.close();
-        }
-      };
-
-      const readReqBody = (req) =>
+      const readReqBody = (req, limitBytes) =>
         new Promise((resolve, reject) => {
           const chunks = [];
-          req.on("data", (chunk) => chunks.push(chunk));
-          req.on("end", () => resolve(Buffer.concat(chunks)));
+          let total = 0;
+          let exceeded = false;
+          req.on("data", (chunk) => {
+            if (exceeded) return;
+            total += chunk.length;
+            if (total > limitBytes) {
+              exceeded = true;
+              reject(Object.assign(new Error("payload too large"), { statusCode: 413 }));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          req.on("end", () => {
+            if (!exceeded) resolve(Buffer.concat(chunks));
+          });
           req.on("error", reject);
         });
 
@@ -838,14 +833,7 @@ export function createDevDemoSubPlugin({
         }
 
         if (reqUrl.pathname === "/__sub_dev_events") {
-          res.writeHead(200, {
-            "Content-Type": "text/event-stream; charset=utf-8",
-            "Cache-Control": "no-store",
-            Connection: "keep-alive",
-          });
-          res.write(": connected\n\n");
-          sseClients.add(res);
-          req.on("close", () => sseClients.delete(res));
+          reloader.handleSSE(req, res);
           return;
         }
 
@@ -879,7 +867,9 @@ export function createDevDemoSubPlugin({
               }
             }
             const body =
-              req.method === "POST" ? await readReqBody(req) : undefined;
+              req.method === "POST"
+                ? await readReqBody(req, MAX_DEV_PROXY_BODY_BYTES)
+                : undefined;
             const upstream = await fetch(`${apiTarget}${rawUrl}`, {
               method: req.method,
               headers,
@@ -905,8 +895,14 @@ export function createDevDemoSubPlugin({
             res.writeHead(upstream.status, outHeaders);
             res.end(text);
             return;
-          } catch {
-            next();
+          } catch (err) {
+            if (err && typeof err === "object" && err.statusCode === 413) {
+              res.writeHead(413, { "Content-Type": "text/plain; charset=utf-8" });
+              res.end("Payload Too Large");
+              return;
+            }
+            res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Bad Gateway");
             return;
           }
         }
@@ -927,61 +923,53 @@ export function createDevDemoSubPlugin({
           const portalKind = portalMatch[1];
           const token = portalMatch[2];
           try {
-            let telemetry = null;
             const teleRes = await fetch(
               `${publicTarget}/${portalKind}/${encodeURIComponent(token)}?format=telemetry`,
               { headers: { Accept: "application/json" } },
             );
-            if (teleRes.ok) {
-              telemetry = await teleRes.json();
-            } else {
-              const lookupToken = portalKind === "lookup" ? token : lookupTokenForSubscription(token);
-              if (lookupToken) {
-                const upstream = await fetch(
-                  `${publicTarget}/lookup/${encodeURIComponent(lookupToken)}`,
-                  { headers: { Accept: "application/json" } },
-                );
-                if (upstream.ok) {
-                  const rawList = await upstream.json();
-                  telemetry = {
-                    generatedAt: Date.now(),
-                    monitorAvailable: false,
-                    statements: Array.isArray(rawList) ? rawList : [],
-                  };
-                }
-              }
-            }
-            if (telemetry && Array.isArray(telemetry.statements)) {
-              const statements = toTemplateStatements(telemetry.statements);
-              const localOrigin = `http://${host}`;
-              const isUnified = portalKind === "sub";
-              const subUrl = isUnified ? `${localOrigin}/sub/${token}` : "";
-              const src = fs.readFileSync(templatePath, "utf8");
-              const html = renderLookupTemplate(src, {
-                Statements: statements,
-                Unified: isUnified,
-                SubscriptionURL: subUrl,
-                MihomoURL: isUnified ? `${localOrigin}/mihomo/${token}` : "",
-                RawURL: isUnified ? `${subUrl}?raw=1` : "",
-                VlessURL: isUnified ? `${subUrl}?format=vless` : "",
-                TelemetryURL: `?format=telemetry`,
-                TelemetryJSON: JSON.stringify(telemetry),
-                NodeCount: statements.length,
-                GeneratedAt: Number(telemetry.generatedAt || Date.now()),
-              });
-              const liveReload = buildDevOverlay("default", true);
-              const injected = html.includes("</body>")
-                ? html.replace("</body>", `${liveReload}\n</body>`)
-                : `${html}\n${liveReload}`;
-              res.writeHead(200, {
-                "Content-Type": "text/html; charset=utf-8",
+            if (!teleRes.ok) {
+              res.writeHead(teleRes.status, {
+                "Content-Type": teleRes.headers.get("content-type") || "text/plain; charset=utf-8",
                 "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
               });
-              res.end(injected);
+              res.end(await teleRes.text());
               return;
             }
+            const telemetry = await teleRes.json();
+            if (!telemetry || !Array.isArray(telemetry.statements)) {
+              res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+              res.end("Invalid telemetry payload");
+              return;
+            }
+            const statements = toTemplateStatements(telemetry.statements);
+            const localOrigin = `http://${host}`;
+            const isUnified = portalKind === "sub";
+            const subUrl = isUnified ? `${localOrigin}/sub/${token}` : "";
+            const src = fs.readFileSync(templatePath, "utf8");
+            const html = renderLookupTemplate(src, {
+              Statements: statements,
+              Unified: isUnified,
+              SubscriptionURL: subUrl,
+              MihomoURL: isUnified ? `${localOrigin}/mihomo/${token}` : "",
+              RawURL: isUnified ? `${subUrl}?raw=1` : "",
+              VlessURL: isUnified ? `${subUrl}?format=vless` : "",
+              TelemetryURL: `?format=telemetry`,
+              TelemetryJSON: JSON.stringify(telemetry),
+              NodeCount: statements.length,
+              GeneratedAt: Number(telemetry.generatedAt || Date.now()),
+            });
+            const liveReload = buildDevOverlay("default", true);
+            const injected = html.includes("</body>")
+              ? html.replace("</body>", `${liveReload}\n</body>`)
+              : `${html}\n${liveReload}`;
+            res.writeHead(200, PORTAL_HTML_HEADERS);
+            res.end(injected);
+            return;
           } catch {
-            // Fall through to standard proxy if live render fails.
+            res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Bad Gateway");
+            return;
           }
         }
 

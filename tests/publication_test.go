@@ -53,6 +53,14 @@ func checkSubscription(t *testing.T, api admin.Service, member, route string, sy
 	if page.Code != 200 || !strings.Contains(page.Body.String(), `class="valSampled">`) || strings.Contains(page.Body.String(), `class="valSampled"></span>`) || strings.Contains(page.Body.String(), "vless://") {
 		t.Fatal("invalid lookup page")
 	}
+	bill := callJSON(t, api.Public(), "GET", "/lookup/"+l.Lookup, nil, 200)
+	var rows []struct{ LastSampled, QuotaBytes int64 }
+	if json.Unmarshal([]byte(bill), &rows) != nil || len(rows) != 1 || rows[0].QuotaBytes != 150 || strings.Contains(bill, `"node"`) || strings.Contains(bill, `"exits"`) {
+		t.Fatal("invalid billing response")
+	}
+	if rows[0].LastSampled != 0 || !strings.Contains(page.Body.String(), `data-sampled="0"`) || !strings.Contains(page.Body.String(), `class="valSampled">尚无快照</span>`) || !strings.Contains(page.Body.String(), `data-quota="150"`) {
+		t.Fatal("incorrect initial snapshot")
+	}
 	if !strings.Contains(callJSON(t, adminAPI, "GET", "/members/"+member+"/preview", nil, 200), "test.invalid") || links("").Fetched != 0 {
 		t.Fatal("preview tracked")
 	}

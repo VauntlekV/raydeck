@@ -1,6 +1,7 @@
 package subscriptions
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -32,7 +33,8 @@ func TestLookupPageUnlimited(t *testing.T) {
 			t.Fatalf("missing %q in rendered lookup page", want)
 		}
 	}
-	if !strings.Contains(body, `class="warnStrip lowQuotaWarn" hidden`) {
+	warning := regexp.MustCompile(`<[^>]*\blowQuotaWarn\b[^>]*>`).FindString(body)
+	if !regexp.MustCompile(`\shidden(?:[\s=>])`).MatchString(warning) {
 		t.Fatal("unlimited seat must not trigger low quota warning")
 	}
 }
