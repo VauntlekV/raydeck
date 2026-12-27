@@ -83,6 +83,12 @@ func TestTransportProfiles(t *testing.T) {
 					if p["type"] != proto || p["tls"] != (security != "none") || (p["skip-cert-verify"] == true) != e.TLSInsecure || (p["reality-opts"] != nil) != (security == "reality") {
 						t.Fatal(p)
 					}
+					if security == "reality" {
+						opts, _ := p["reality-opts"].(map[string]any)
+						if opts["public-key"] != e.PublicKey || opts["short-id"] != e.ShortID || opts["support-x25519mlkem768"] != true {
+							t.Fatal(p)
+						}
+					}
 					net := transport
 					if net == "httpupgrade" {
 						net = "ws"

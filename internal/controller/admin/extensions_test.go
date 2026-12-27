@@ -323,7 +323,8 @@ func TestMihomoDefaultProfiles(t *testing.T) {
 	for _, p := range proxies[:2] {
 		opts, _ := p["reality-opts"].(map[string]any)
 		if p["type"] != "vless" || p["uuid"] != uuid || p["tls"] != true || p["servername"] != reality.SNI ||
-			p["client-fingerprint"] != "chrome" || opts["public-key"] != reality.PublicKey || opts["short-id"] != reality.ShortID {
+			p["client-fingerprint"] != "chrome" || opts["public-key"] != reality.PublicKey || opts["short-id"] != reality.ShortID ||
+			opts["support-x25519mlkem768"] != true {
 			t.Fatal(p)
 		}
 	}

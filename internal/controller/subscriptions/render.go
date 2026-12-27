@@ -128,7 +128,7 @@ func (c Client) render() (string, map[string]any) {
 		q.Set("sid", c.ShortID)
 		q.Set("fp", "chrome")
 		p["client-fingerprint"] = "chrome"
-		p["reality-opts"] = map[string]string{"public-key": c.PublicKey, "short-id": c.ShortID}
+		p["reality-opts"] = map[string]any{"public-key": c.PublicKey, "short-id": c.ShortID, "support-x25519mlkem768": true}
 	}
 	host, path, kind := c.XHost, c.XPath, "none"
 	switch c.Transport {
