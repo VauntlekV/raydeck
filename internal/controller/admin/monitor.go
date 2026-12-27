@@ -84,7 +84,80 @@ func (s Service) monitor(w http.ResponseWriter, r *http.Request) {
 		respond(w, 503, map[string]string{"error": "monitor_disabled"})
 		return
 	}
-	unavailable := func() { respond(w, 502, map[string]string{"error": "monitor_unavailable"}) }
+	nodes, at := s.fetchMonitorNodes(r.Context())
+	if nodes == nil {
+		respond(w, 502, map[string]string{"error": "monitor_unavailable"})
+		return
+	}
+	respond(w, 200, map[string]any{"fetchedAt": at, "nodes": nodes})
+}
+
+var monitorCache sync.Map // origin -> *monitorEntry
+
+type monitorEntry struct {
+	sync.Mutex
+	nodes     []probeNode
+	at        int64
+	attemptAt int64
+	refresh   chan struct{}
+}
+
+func (s Service) monitorEntry() *monitorEntry {
+	v, _ := monitorCache.LoadOrStore(s.MonitorOrigin, &monitorEntry{})
+	return v.(*monitorEntry)
+}
+
+// Caller holds e.Mutex. Failed refreshes must never extend the snapshot lifetime.
+func (e *monitorEntry) snapshot(now time.Time) ([]probeNode, int64) {
+	if e.nodes == nil || now.After(time.UnixMilli(e.at).Add(2*time.Minute)) {
+		return nil, 0
+	}
+	return e.nodes, e.at
+}
+
+func (s Service) cachedMonitorNodes(ctx context.Context, allowFetch bool) ([]probeNode, int64) {
+	if s.MonitorOrigin == "" {
+		return nil, 0
+	}
+	e := s.monitorEntry()
+	e.Lock()
+	now := s.Now()
+	nodes, at := e.snapshot(now)
+	if (nodes != nil || e.attemptAt != 0) && now.Before(time.UnixMilli(max(e.at, e.attemptAt)).Add(15*time.Second)) {
+		e.Unlock()
+		return nodes, at
+	}
+	const budget = 3500 * time.Millisecond
+	if e.refresh == nil {
+		e.refresh = make(chan struct{})
+		go func() {
+			refresh, cancel := context.WithTimeout(context.Background(), budget)
+			defer cancel()
+			s.fetchMonitorNodes(refresh)
+			e.Lock()
+			e.attemptAt = s.Now().UnixMilli()
+			close(e.refresh)
+			e.refresh = nil
+			e.Unlock()
+		}()
+	}
+	done := e.refresh
+	e.Unlock()
+	if !allowFetch {
+		return nodes, at
+	}
+	wait, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	select {
+	case <-done:
+	case <-wait.Done():
+	}
+	e.Lock()
+	defer e.Unlock()
+	return e.snapshot(s.Now())
+}
+
+func (s Service) fetchMonitorNodes(parent context.Context) ([]probeNode, int64) {
 	var frame struct {
 		Nodes []struct {
 			probeNode
@@ -92,16 +165,14 @@ func (s Service) monitor(w http.ResponseWriter, r *http.Request) {
 			Pings json.RawMessage `json:"pings"`
 		} `json:"nodes"`
 	}
-	if !monitorJSON(r.Context(), s.MonitorOrigin+"/api/nodes", 1<<20, &frame) || frame.Nodes == nil {
-		unavailable()
-		return
+	if !monitorJSON(parent, s.MonitorOrigin+"/api/nodes", 1<<20, &frame) || frame.Nodes == nil {
+		return nil, 0
 	}
 	nodes := make([]probeNode, len(frame.Nodes))
 	listed := make(map[int64]bool, len(nodes))
 	for i, n := range frame.Nodes {
 		if n.ID <= 0 || n.LastSeen < 0 || n.LastSeen > s.Now().Add(time.Minute).Unix() {
-			unavailable()
-			return
+			return nil, 0
 		}
 		listed[n.ID] = true
 		nodes[i] = n.probeNode
@@ -131,7 +202,7 @@ func (s Service) monitor(w http.ResponseWriter, r *http.Request) {
 			pending = append(pending, i)
 		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
 schedule:
@@ -149,7 +220,12 @@ schedule:
 		}()
 	}
 	wg.Wait()
-	respond(w, 200, map[string]any{"fetchedAt": s.Now().UnixMilli(), "nodes": nodes})
+	at := s.Now().UnixMilli()
+	e := s.monitorEntry()
+	e.Lock()
+	e.nodes, e.at = nodes, at
+	e.Unlock()
+	return nodes, at
 }
 
 func monitorJSON(ctx context.Context, url string, limit int64, dest any) bool {

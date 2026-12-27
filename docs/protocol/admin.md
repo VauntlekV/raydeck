@@ -142,9 +142,11 @@ raydeck_admin /seats
 订阅和查量路由在查询前按 IP 每分钟限 120 次，最多记录 4096 个 IP，超限返回 429，令牌格式异常返回 404。仅信任回环反代覆盖的 `X-Real-IP`，反代需关闭缓存、访问日志并删除 Cookie 和 Authorization。
 
 公开订阅端口（开发默认 `127.0.0.1:18081`）仅支持 `GET`/`HEAD`：
-- `/sub/{subscription}`：浏览器 HTML 展示流量与三类链接（不计 `fetched`）；`format=vless` 优先返回 VLESS，`format=mihomo` 或 Clash/Mihomo/Stash/FlClash/Meta UA 返回 Mihomo YAML，其余返回逐行 VLESS；响应携带 `Profile-Title`、`Profile-Web-Page-Url` 与 `Subscription-Userinfo`。
+- `/sub/{subscription}`：浏览器 HTML 展示车位流量、脱敏的所在服务器探针/三网回程、生效落地拓扑与三类订阅链接及本地二维码（不计 `fetched`）；`format=telemetry` 返回同页静默轮询用的脱敏 JSON（含共享探针缓存，不计 `fetched`）；`format=vless` 优先返回 VLESS，`format=mihomo` 或 Clash/Mihomo/Stash/FlClash/Meta UA 返回 Mihomo YAML，其余返回逐行 VLESS；订阅响应携带 `Profile-Title`、`Profile-Web-Page-Url` 与 `Subscription-Userinfo`。
 - `/mihomo/{subscription}`：固定返回 Mihomo YAML。
-- `/lookup/{lookup}`：浏览器返回 UTC+8 免登录查询页（无订阅地址），非浏览器返回 JSON。
+- `/lookup/{lookup}`：浏览器返回 UTC+8 免登录查询页（含同款脱敏探针与落地拓扑，无订阅地址），`format=telemetry` 返回轮询用脱敏 JSON，其余非浏览器请求返回 JSON 账单数组。
+
+公开页与 `format=telemetry` 仅展示服务器地区、在线态、CPU/内存/瞬时吞吐、三网延迟与回程等级，以及对当前车友生效的落地友好名、地区、链路延迟/丢包与规则名；绝不暴露节点 ID、证书 CN、真实 IP/端口、凭据、备用线路、整机月流量或他人规则。
 
 ## Xray 核心管理（`core-v1`）
 

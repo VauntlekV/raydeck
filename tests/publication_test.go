@@ -50,7 +50,7 @@ func checkSubscription(t *testing.T, api admin.Service, member, route string, sy
 	req.Header.Set("Accept", "text/html")
 	page := httptest.NewRecorder()
 	api.Public().ServeHTTP(page, req)
-	if page.Code != 200 || !strings.Contains(page.Body.String(), "统计时间") || strings.Contains(page.Body.String(), "vless://") {
+	if page.Code != 200 || !strings.Contains(page.Body.String(), `class="valSampled">`) || strings.Contains(page.Body.String(), `class="valSampled"></span>`) || strings.Contains(page.Body.String(), "vless://") {
 		t.Fatal("invalid lookup page")
 	}
 	if !strings.Contains(callJSON(t, adminAPI, "GET", "/members/"+member+"/preview", nil, 200), "test.invalid") || links("").Fetched != 0 {

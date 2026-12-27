@@ -34,6 +34,8 @@ const MONITOR_ORIGIN = `http://127.0.0.1:${MONITOR_PORT}`;
 
 const DEMO_USER = "demo";
 const DEMO_PASS = "raydeck-demo-2026";
+const DEMO_PLACEHOLDER_ORIGIN =
+  process.env.RAYDECK_DEFAULT_PUBLIC_ORIGIN || "https://sub.demo.invalid";
 const HEARTBEAT_MS = 15_000;
 const RESET = process.argv.includes("--reset");
 const GiB = 1024 ** 3;
@@ -57,10 +59,35 @@ function totp(base32Key, offset = 0) {
   return String(code).padStart(6, "0");
 }
 
+function newestMtimeMs(dir) {
+  let max = 0;
+  if (!fs.existsSync(dir)) return 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      max = Math.max(max, newestMtimeMs(full));
+    } else if (/\.(go|html|sql|yaml|yml)$/.test(entry.name)) {
+      max = Math.max(max, fs.statSync(full).mtimeMs);
+    }
+  }
+  return max;
+}
+
+function controllerBinaryStale() {
+  if (!fs.existsSync(controllerBin)) return true;
+  const binMtime = fs.statSync(controllerBin).mtimeMs;
+  const srcMtime = Math.max(
+    newestMtimeMs(path.join(repoRoot, "cmd", "controller")),
+    newestMtimeMs(path.join(repoRoot, "internal")),
+    newestMtimeMs(path.join(repoRoot, "migrations")),
+  );
+  return srcMtime > binMtime;
+}
+
 function ensureArtifacts() {
   fs.mkdirSync(demoLocal, { recursive: true });
-  if (!fs.existsSync(controllerBin)) {
-    log("bin/raydeck-controller 不存在，正在编译主控二进制…");
+  if (controllerBinaryStale()) {
+    log("bin/raydeck-controller 缺失或落后于源码，正在编译主控二进制…");
     execFileSync("go", ["build", "-o", controllerBin, "./cmd/controller"], {
       cwd: repoRoot,
       env: { ...process.env, CGO_ENABLED: "0" },
@@ -1105,8 +1132,7 @@ async function main() {
     env: {
       ...process.env,
       RAYDECK_MONITOR_ORIGIN: MONITOR_ORIGIN,
-      RAYDECK_DEFAULT_PUBLIC_ORIGIN:
-        process.env.RAYDECK_DEFAULT_PUBLIC_ORIGIN || "https://sub.demo.invalid",
+      RAYDECK_DEFAULT_PUBLIC_ORIGIN: DEMO_PLACEHOLDER_ORIGIN,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -1191,6 +1217,8 @@ async function main() {
         RAYDECK_FE_PORT: String(FE_PORT),
         RAYDECK_API_TARGET: API_ORIGIN,
         RAYDECK_PUBLIC_TARGET: PUBLIC_ORIGIN,
+        RAYDECK_DEV_DEMO_PLACEHOLDER_ORIGIN: DEMO_PLACEHOLDER_ORIGIN,
+        RAYDECK_DEV_DEMO_DB: demoDbPath,
       },
       stdio: "inherit",
     });
@@ -1199,8 +1227,29 @@ async function main() {
       if (!shuttingDown) shutdown(code ?? 0);
     });
 
+function readDemoSubscriptionLinks() {
+  if (!fs.existsSync(demoDbPath)) return [];
+  const db = new DatabaseSync(demoDbPath, { readOnly: true });
+  try {
+    return db
+      .prepare(
+        `SELECT m.nickname, a.subscription
+         FROM members m
+         JOIN access_links a ON a.member = m.id
+         ORDER BY m.rowid ASC
+         LIMIT 3`,
+      )
+      .all();
+  } catch {
+    return [];
+  } finally {
+    db.close();
+  }
+}
+
     setTimeout(() => {
       if (shuttingDown) return;
+      const demoSubs = readDemoSubscriptionLinks();
       console.log("");
       console.log("============================================================");
       console.log("  Raydeck 本地前端开发 Demo 已就绪（支持 HMR 热更新）");
@@ -1209,9 +1258,17 @@ async function main() {
       for (const u of getLanUrls(FE_PORT)) {
         console.log(`    • ${u}`);
       }
+      if (demoSubs.length > 0) {
+        console.log("------------------------------------------------------------");
+        console.log("  本地订阅面板预览（直连演示主控数据）:");
+        for (const row of demoSubs) {
+          console.log(`    • ${row.nickname}: http://127.0.0.1:${FE_PORT}/sub/${row.subscription}`);
+        }
+      }
       console.log("------------------------------------------------------------");
       console.log(`  演示账号: ${DEMO_USER}`);
       console.log(`  演示密码: ${DEMO_PASS}  (已关闭 2FA，直接登录)`);
+      console.log("  独立订阅模板热刷新预览: make sub-dev (http://127.0.0.1:5174)");
       console.log("  重置演示数据: make frontend-dev-reset");
       console.log("============================================================");
       console.log("");

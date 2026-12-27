@@ -1,12 +1,59 @@
 import { defineConfig } from "vite";
+// @ts-ignore dev-only bridge script
+import { createDevDemoSubPlugin } from "./dev-sub.mjs";
 
 const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
 const apiTarget = env.RAYDECK_API_TARGET || "http://127.0.0.1:18080";
 const publicTarget = env.RAYDECK_PUBLIC_TARGET || "http://127.0.0.1:18081";
 const devPort = Number(env.RAYDECK_FE_PORT || 5173);
 const devHost = env.RAYDECK_FE_HOST || "0.0.0.0";
+const devDemoPlaceholderOrigin = env.RAYDECK_DEV_DEMO_PLACEHOLDER_ORIGIN || "";
+const devDemoDbPath = env.RAYDECK_DEV_DEMO_DB || "";
+
+const PROXY_CLIENT_UA_RE =
+  /clash|mihomo|stash|flclash|meta|v2ray|shadowrocket|sing-box|surge|quantumult|nekobox|hiddify|loon|karing|curl|wget/i;
+
+function parseReqUrl(raw?: string): URL | null {
+  if (!raw) return null;
+  try {
+    return new URL(raw, "http://127.0.0.1");
+  } catch {
+    return null;
+  }
+}
+
+function isPortalHtmlRequest(req: { method?: string; url?: string; headers?: Record<string, string | string[] | undefined> }): boolean {
+  if (!devDemoPlaceholderOrigin || req.method !== "GET" || !req.url) return false;
+  const accept = String(req.headers?.accept || "").toLowerCase();
+  if (!accept.includes("text/html")) return false;
+  const ua = String(req.headers?.["user-agent"] || "");
+  if (PROXY_CLIENT_UA_RE.test(ua)) return false;
+  const parsed = parseReqUrl(req.url);
+  if (!parsed || parsed.searchParams.get("raw") === "1" || parsed.searchParams.get("format")) return false;
+  return /^\/(?:sub|lookup)\/[A-Za-z0-9_-]+$/.test(parsed.pathname);
+}
+
+function isOriginRewriteApiRequest(req: { method?: string; url?: string }): boolean {
+  if (!devDemoPlaceholderOrigin || !req.url) return false;
+  const parsed = parseReqUrl(req.url);
+  if (!parsed) return false;
+  return (
+    (req.method === "GET" && parsed.pathname === "/api/admin/system") ||
+    (req.method === "POST" && /^\/api\/admin\/members\/[^/]+\/links$/.test(parsed.pathname))
+  );
+}
 
 export default defineConfig({
+  plugins: devDemoPlaceholderOrigin
+    ? [
+        createDevDemoSubPlugin({
+          apiTarget,
+          publicTarget,
+          placeholderOrigin: devDemoPlaceholderOrigin,
+          demoDbPath: devDemoDbPath,
+        }),
+      ]
+    : [],
   server: {
     host: devHost,
     port: devPort,
@@ -15,6 +62,9 @@ export default defineConfig({
       "/api": {
         target: apiTarget,
         changeOrigin: true,
+        bypass(req) {
+          if (isOriginRewriteApiRequest(req)) return req.url || "/api";
+        },
         configure(proxy) {
           proxy.on("proxyReq", (proxyReq) => {
             if (proxyReq.getHeader("origin")) {
@@ -23,9 +73,21 @@ export default defineConfig({
           });
         },
       },
-      "/sub": { target: publicTarget, changeOrigin: true },
+      "/sub": {
+        target: publicTarget,
+        changeOrigin: true,
+        bypass(req) {
+          if (isPortalHtmlRequest(req)) return req.url || "/sub";
+        },
+      },
       "/mihomo": { target: publicTarget, changeOrigin: true },
-      "/lookup": { target: publicTarget, changeOrigin: true },
+      "/lookup": {
+        target: publicTarget,
+        changeOrigin: true,
+        bypass(req) {
+          if (isPortalHtmlRequest(req)) return req.url || "/lookup";
+        },
+      },
     },
   },
   build: {

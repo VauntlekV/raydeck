@@ -1,0 +1,415 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"html"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"raydeck/internal/controller/subscriptions"
+)
+
+const portalSub = "/sub/ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+const portalLookup = "/lookup/BCDEFGHIJKLMNOPQRSTUVWXYZA"
+
+func portalFixture(t *testing.T) Service {
+	t.Helper()
+	now := time.Unix(1800000000, 0)
+	s, _ := extensionService(t, &now)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.DB.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO members VALUES('m','private-member'),('other','private-other');
+ INSERT INTO member_meta(member_id,note) VALUES('m','private-note');
+ INSERT INTO access_links VALUES('m','ABCDEFGHIJKLMNOPQRSTUVWXYZ','BCDEFGHIJKLMNOPQRSTUVWXYZA',123);
+ INSERT INTO nodes(id,major,minor,last_seen) VALUES('private-edge',1,4,1800000000000),('private-exit',1,4,1800000000000),('private-backup',0,0,0);
+ INSERT INTO node_certificates VALUES('private-edge','private-cn');
+ INSERT INTO node_meta(node_id,region) VALUES('private-edge','HK'),('private-exit','JP'),('private-backup','private-region');
+ INSERT INTO routes VALUES('private-route','basic','private-edge','private-inbound'),('private-spare','basic','private-backup','private-tag');
+ INSERT INTO node_carrier_routes(node_id,probed_at,payload_json) VALUES('private-edge',111,'{"routes":[{"slot":"ct4","line":"CN2 GIA","tier":"premium","asn":"AS99999","detail":"192.0.2.5"},{"slot":"cm6","line":"未知"}]}');
+ INSERT INTO managed_exits(id,node_id,name,tag,protocol,listen_port,address,credential) VALUES('me','private-exit','Tokyo','private-managed','socks',59876,'192.0.2.1','private-password');
+ INSERT INTO outbounds(id,tag,name,protocol,address,port,config_json,created_at,updated_at) VALUES
+ ('a','private-managed','Tokyo','socks','192.0.2.1',59876,'{"secret":"private-value"}',1,1),
+ ('b','private-external','External','socks','192.0.2.2',59877,'{}',1,1),
+ ('c','private-hidden','private-forbidden','socks','192.0.2.3',59878,'{}',1,1);
+ INSERT INTO outbound_meta(outbound_id,source,managed_exit_id,sort_order) VALUES('a','managed','me',1),('b','external',NULL,2);
+ INSERT INTO outbound_nodes VALUES('a','private-edge'),('b','private-edge'),('c','private-edge');
+ INSERT INTO routing_rules(id,name,priority,outbound_tag,created_at,updated_at) VALUES
+ ('x','Video',5,'private-managed',1,1),('y','Apps',2,'private-managed',1,1),('z','Video',6,'private-managed',1,1),('hidden','private-rule',3,'private-hidden',1,1),('hidden2','private-rule2',4,'private-managed',1,1);
+ INSERT INTO routing_rule_nodes SELECT id,'private-edge' FROM routing_rules WHERE id IN ('x','y','z','hidden','hidden2');
+ INSERT INTO routing_rule_members VALUES('x','m'),('hidden','other'),('hidden2','other');
+ INSERT INTO node_routing_status(node_id,payload_json) VALUES('private-edge','{"rules":[{"ruleTag":"raydeck:x","outboundTag":"private-managed"},{"ruleTag":"y"},{"ruleTag":"z"},{"ruleTag":"hidden"},{"ruleTag":"hidden2"}],"outbounds":[{"tag":"private-managed","address":"192.0.2.1","reachable":true,"latencyMs":65,"loss":0.1,"txBps":22,"rxBps":33,"checkedAt":1234}]}')`)
+	seat, err := s.Open(t.Context(), Opening{MemberID: "m", GroupID: "basic", Quota: 100, Expires: now.AddDate(0, 1, 0).UnixMilli()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO assignments(id,seat_id,group_id,route_id,backup_route_id,exit_policy,started_at) VALUES('private-assignment',?,'basic','private-route','private-spare','private-external',1)`, seat)
+	exec(`INSERT INTO pending_assignments(id,seat_id,group_id,route_id,exit_policy,created_at) VALUES('private-pending',?,'basic','private-spare','direct',2)`, seat)
+	exec(`INSERT INTO policies(assignment,seat_id,route_id,exit_policy,state,payload) VALUES('private-assignment',?,'private-route','private-external','applied','{}')`, seat)
+	return s
+}
+
+func portalGet(h http.Handler, path string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", path, nil)
+	r.Header.Set("Accept", "text/html")
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestPortalPrivacy(t *testing.T) {
+	s := portalFixture(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/nodes":
+			fmt.Fprint(w, `{"nodes":[{"id":1,"name":"PRIVATE-CN secret-probe","online":true,"month_rx":987654321,"total_tx":987654322,"metrics":{"cpu":10.16,"mem_used":1,"mem_total":3,"disk_used":987654323,"net_rx":11}},{"id":2,"name":"private-exit","online":true,"metrics":{"cpu":33}}]}`)
+		case "/api/nodes/1/metrics":
+			fmt.Fprint(w, `{"probes":{"1":"电信 secret-probe","2":"unicom6"},"ping":[{"ts":10,"task_id":1,"latency":30},{"ts":11,"task_id":2,"latency":41}]}`)
+		default:
+			fmt.Fprint(w, `{"probes":{"3":"private-edge"},"ping":[{"ts":10,"task_id":3,"latency":89.6}],"loss":{"3":0.2}}`)
+		}
+	}))
+	defer upstream.Close()
+	s.MonitorOrigin = upstream.URL
+	h := s.Public()
+	check := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code != 200 {
+			t.Fatal(w.Code)
+		}
+		body := strings.ToLower(html.UnescapeString(w.Body.String()))
+		for _, secret := range []string{"private-", "secret-probe", "192.0.2.", "59876", "59877", "98765432", "as99999", "month_rx", "total_tx", "disk_used", upstream.URL} {
+			if strings.Contains(body, secret) {
+				t.Fatalf("leaked %s", secret)
+			}
+		}
+	}
+	poll := func(path string) subscriptions.Statement {
+		t.Helper()
+		w := portalGet(h, path+"?format=telemetry&raw=1")
+		check(w)
+		var data subscriptions.PortalTelemetry
+		if w.Header().Get("Content-Type") != "application/json" || json.Unmarshal(w.Body.Bytes(), &data) != nil || !data.MonitorAvailable || len(data.Statements) != 1 {
+			t.Fatal(w.Body.String())
+		}
+		return data.Statements[0]
+	}
+	for _, path := range []string{portalSub, portalLookup} {
+		st := poll(path)
+		n := st.Node
+		if n == nil || n.Region != "HK" || n.Status != "online" || n.Metrics == nil || n.Metrics.CPU != 10.2 || n.Metrics.MemoryPct != 33.3 || n.Metrics.NetRxBps != 11 || n.CarrierProbedAt != 111 || len(n.Carriers) != 3 {
+			t.Fatalf("node %+v", n)
+		}
+		c := n.Carriers
+		if c[0].Line != "CN2 GIA" || len(c[0].History) != 1 || c[0].History[0].TS != 10000 || c[1].Slot != "cu6" || !c[1].IPv6 || c[2].Slot != "cm6" || c[2].Line != "" {
+			t.Fatal(c)
+		}
+		if len(st.Exits) != 2 || st.Exits[1].Name != "External" || st.Exits[1].Managed || st.Exits[1].Probed {
+			t.Fatal(st.Exits)
+		}
+		e := st.Exits[0]
+		if !e.Managed || !e.Online || e.Region != "JP" || e.ExitMetrics == nil || e.ExitMetrics.CPU != 33 || !e.Probed || !e.Reachable || e.LatencyMs != 65 || e.TxBps == nil || *e.TxBps != 22 || !slices.Equal(e.Rules, []string{"Apps", "Video"}) {
+			t.Fatal(e)
+		}
+		w := portalGet(h, path)
+		check(w)
+		if !strings.Contains(w.Header().Get("Content-Security-Policy"), "connect-src 'self'") {
+			t.Fatal(w.Header())
+		}
+		_, rest, found := strings.Cut(w.Body.String(), `data-telemetry="`)
+		raw, _, closed := strings.Cut(rest, `"`)
+		var embedded subscriptions.PortalTelemetry
+		if !found || !closed || json.Unmarshal([]byte(html.UnescapeString(raw)), &embedded) != nil || !embedded.MonitorAvailable || len(embedded.Statements) != 1 || len(embedded.Statements[0].Exits) != 2 || !strings.Contains(html.UnescapeString(w.Body.String()), `data-telemetry-url="?format=telemetry"`) {
+			t.Fatal("missing embedded snapshot or polling URL")
+		}
+	}
+	for _, path := range []string{"/lookup/ABCDEFGHIJKLMNOPQRSTUVWXYZ", "/sub/BCDEFGHIJKLMNOPQRSTUVWXYZA"} {
+		if portalGet(h, path+"?format=telemetry").Code != 404 {
+			t.Fatal("wrong token scope")
+		}
+	}
+	var fetched int64
+	if err := s.DB.QueryRow(`SELECT fetched FROM access_links`).Scan(&fetched); err != nil || fetched != 123 {
+		t.Fatal(fetched, err)
+	}
+	if _, err := s.DB.Exec(`UPDATE node_routing_status SET payload_json=json_remove(payload_json,'$.outbounds')`); err != nil {
+		t.Fatal(err)
+	}
+	if e := poll(portalSub).Exits[0]; e.LatencyMs != 90 || e.Loss == nil || *e.Loss != 0.2 {
+		t.Fatal(e)
+	}
+	for _, q := range []string{`UPDATE managed_exits SET enabled=0`, `UPDATE managed_exits SET enabled=1,node_id='private-edge'`, `DELETE FROM outbound_nodes WHERE outbound_id='a'`} {
+		if _, err := s.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+		if exits := poll(portalLookup).Exits; len(exits) != 1 || exits[0].Name != "External" {
+			t.Fatal(exits)
+		}
+	}
+	if _, err := s.DB.Exec(`UPDATE assignments SET exit_policy='direct'`); err != nil {
+		t.Fatal(err)
+	}
+	if st := poll(portalSub); st.Exits != nil {
+		t.Fatal(st.Exits)
+	}
+}
+
+func portalExec(t *testing.T, s Service, q string, args ...any) {
+	t.Helper()
+	if _, err := s.DB.Exec(q, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func portalPoll(t *testing.T, s Service) subscriptions.PortalTelemetry {
+	t.Helper()
+	w := portalGet(s.Public(), portalSub+"?format=telemetry")
+	var data subscriptions.PortalTelemetry
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &data) != nil {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	return data
+}
+
+func TestPortalSensitiveLabels(t *testing.T) {
+	s := portalFixture(t)
+	portalExec(t, s, `UPDATE outbounds SET name=upper(tag) WHERE id='a';
+ UPDATE outbounds SET address='host.example',name='HOST.example:59877' WHERE id='b';
+ UPDATE node_meta SET region='HK 192.0.2.4' WHERE node_id='private-edge';
+ UPDATE routing_rules SET name=CASE id WHEN 'x' THEN 'PRIVATE-CN Stream' WHEN 'y' THEN 'Route [2001:db8::2]' ELSE 'private-exit traffic' END;
+ UPDATE node_carrier_routes SET payload_json='{"routes":[{"slot":"ct4","line":"CN2 192.0.2.9"},{"slot":"cu4","line":"AS9929 private-backup"},{"slot":"cm4","line":"123456789012345678901234567890123"}]}'`)
+	st := portalPoll(t, s).Statements[0]
+	if st.Node.Region != "" || len(st.Node.Carriers) != 3 || len(st.Exits) != 2 || st.Exits[0].Name != "JP" || len(st.Exits[0].Rules) != 0 || st.Exits[1].Name != "自定义出口" {
+		t.Fatal(st.Node, st.Exits)
+	}
+	for _, c := range st.Node.Carriers {
+		if c.Line != "" {
+			t.Fatal(c)
+		}
+	}
+	portalExec(t, s, `UPDATE node_meta SET region='via PRIVATE-CN' WHERE node_id='private-exit'`)
+	for _, name := range []string{"", "host.example", "gateway 192.0.2.2:59877", "[2001:db8::1]:123", "0:0:0:0:0:0:0:1", "via PRIVATE-EDGE", "private-cn proxy", "PRIVATE-EXIT US"} {
+		portalExec(t, s, "UPDATE outbounds SET name=? WHERE id='b'", name)
+		exits := portalPoll(t, s).Statements[0].Exits
+		if exits[0].Name != "托管落地" || exits[0].Region != "" || exits[1].Name != "自定义出口" {
+			t.Fatal(name, exits)
+		}
+	}
+}
+
+func TestPortalAppliedTopology(t *testing.T) {
+	s := portalFixture(t)
+	read := func() subscriptions.Statement { return portalPoll(t, s).Statements[0] }
+	portalExec(t, s, `UPDATE policies SET state='pending';
+ UPDATE routing_rules SET inbound_tags_json='["elsewhere"]' WHERE id IN ('y','z');
+ UPDATE routing_rules SET inbound_tags_json='["private-inbound"]' WHERE id='x';
+ UPDATE node_routing_status SET applied_hash='old',payload_json='{"rules":[{"ruleTag":"raydeck:y"},{"ruleTag":"raydeck:z"}]}'`)
+	if exits := read().Exits; exits != nil {
+		t.Fatal("draft, wrong inbound or pending policy", exits)
+	}
+	for _, rule := range []string{`{"ruleTag":"raydeck:x","inboundTag":["other"]}`, `{"ruleTag":"x","user":["other"]}`, `{"ruleTag":"x","outboundTag":"block"}`} {
+		portalExec(t, s, "UPDATE node_routing_status SET payload_json=?", `{"rules":[`+rule+`]}`)
+		if exits := read().Exits; exits != nil {
+			t.Fatal(rule, exits)
+		}
+	}
+	portalExec(t, s, `UPDATE node_routing_status SET payload_json='{"rules":[{"ruleTag":"raydeck:x","outboundTag":"private-managed"}],"liveOutbounds":[{"tag":"private-managed","latencyMs":42}]}'`)
+	if exits := read().Exits; len(exits) != 1 || !slices.Equal(exits[0].Rules, []string{"Video"}) || exits[0].LatencyMs != 42 {
+		t.Fatal(exits)
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, _, err := compileRouting(t.Context(), tx, "private-edge", s.Now().UnixMilli())
+	tx.Rollback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	portalExec(t, s, `UPDATE node_routing_status SET applied_hash=?,payload_json='{}'`, view.DesiredHash)
+	if exits := read().Exits; len(exits) != 2 || !slices.Equal(exits[0].Rules, []string{"Video"}) {
+		t.Fatal(exits)
+	}
+	portalExec(t, s, "UPDATE seats SET manual_pause=1")
+	if st := read(); st.Node == nil || st.Exits != nil || !slices.Contains(st.Reasons, "paused") {
+		t.Fatal(st)
+	}
+	portalExec(t, s, "UPDATE seats SET manual_pause=0")
+	later := s.Now().AddDate(0, 2, 0)
+	s.Now = func() time.Time { return later }
+	if st := read(); st.Node == nil || st.Exits != nil || !slices.Contains(st.Reasons, "expired") {
+		t.Fatal(st)
+	}
+}
+
+func TestPortalIdentityMatch(t *testing.T) {
+	s := portalFixture(t)
+	portalExec(t, s, `INSERT INTO nodes(id,major,minor,last_seen) VALUES('hk1',1,4,1); INSERT INTO node_certificates VALUES('hk1','alias')`)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, tc := range []struct {
+		names []string
+		want  string
+	}{
+		{[]string{"hk10", "other hk1", "hk1.example"}, ""},
+		{[]string{"hk1-one", "hk1_two"}, ""},
+		{[]string{"hk1 one", "alias-two"}, ""},
+		{[]string{"hk1 one", "ALIAS"}, "ALIAS"},
+		{[]string{"hk1-one", "alias_two", "HK1"}, "HK1"},
+		{[]string{"hk10", "HK1_US"}, "HK1_US"},
+	} {
+		var probes []probeNode
+		source := portalNode{probe: &probeNode{Online: true}}
+		for _, name := range tc.names {
+			probes = append(probes, probeNode{Name: name})
+			source.probe.Pings = append(source.probe.Pings, probePing{Name: name, CheckedAt: 1})
+		}
+		n, err := loadPortalNode(t.Context(), tx, "hk1", s.Now().UnixMilli(), probes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var probe, ping string
+		if n.probe != nil {
+			probe = n.probe.Name
+		}
+		if p := source.pingTo(portalNode{id: n.id, cn: n.cn}); p != nil {
+			ping = p.Name
+		}
+		if probe != tc.want || ping != tc.want {
+			t.Fatal(tc, probe, ping)
+		}
+	}
+}
+
+func TestPortalMonitorCooldownAndExpiry(t *testing.T) {
+	s := portalFixture(t)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 2 {
+			fmt.Fprint(w, `{"nodes":[{"id":1,"name":"private-edge","online":false}]}`)
+			return
+		}
+		w.WriteHeader(503)
+	}))
+	defer upstream.Close()
+	s.MonitorOrigin = upstream.URL
+	now := s.Now()
+	s.Now = func() time.Time { return now }
+	for range 3 {
+		if portalPoll(t, s).MonitorAvailable {
+			t.Fatal("failed monitor available")
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatal(calls.Load())
+	}
+	now = now.Add(15 * time.Second)
+	if !portalPoll(t, s).MonitorAvailable || calls.Load() != 2 {
+		t.Fatal("no retry")
+	}
+	now = now.Add(2 * time.Minute)
+	if !portalPoll(t, s).MonitorAvailable || calls.Load() != 3 {
+		t.Fatal("missing last usable snapshot")
+	}
+	now = now.Add(time.Millisecond)
+	if d := portalPoll(t, s); d.MonitorAvailable || d.Statements[0].Node.Metrics != nil || calls.Load() != 3 {
+		t.Fatal("expired data during cooldown", d)
+	}
+	if nodes, at := s.cachedMonitorNodes(t.Context(), false); nodes != nil || at != 0 {
+		t.Fatal(nodes, at)
+	}
+	w := httptest.NewRecorder()
+	s.monitor(w, httptest.NewRequest("GET", "/monitor", nil))
+	if w.Code != 502 || calls.Load() != 4 {
+		t.Fatal("admin request suppressed")
+	}
+}
+
+func TestPortalNoAssignedSeat(t *testing.T) {
+	s := portalFixture(t)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(503) }))
+	defer upstream.Close()
+	s.MonitorOrigin = upstream.URL
+	portalExec(t, s, "UPDATE assignments SET ended_at=2")
+	if st := portalPoll(t, s).Statements[0]; st.Node != nil || st.Exits != nil {
+		t.Fatal(st)
+	}
+	portalExec(t, s, "UPDATE access_links SET member='other'")
+	if d := portalPoll(t, s); len(d.Statements) != 0 || calls.Load() != 0 {
+		t.Fatal(d, calls.Load())
+	}
+	if w := portalGet(s.Public(), portalLookup); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	if _, ok := monitorCache.Load(upstream.URL); ok {
+		t.Fatal("unexpected background refresh")
+	}
+}
+
+func TestPortalNonblocking(t *testing.T) {
+	s := portalFixture(t)
+	if body := portalGet(s.Public(), portalLookup+"?format=telemetry").Body.String(); !strings.Contains(body, `"monitorAvailable":false`) {
+		t.Fatal(body)
+	}
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			fmt.Fprint(w, `{"nodes":[{"id":1,"name":"private-edge","online":false}]}`)
+			return
+		}
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+	s.MonitorOrigin = upstream.URL
+	h := s.Public()
+	start := time.Now()
+	w := portalGet(h, portalSub)
+	if w.Code != 200 || time.Since(start) > time.Second {
+		t.Fatal(w.Code, time.Since(start))
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("no warmup")
+	}
+	for range 5 {
+		s.cachedMonitorNodes(t.Context(), false)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if nodes, _ := s.cachedMonitorNodes(ctx, true); nodes != nil {
+		t.Fatal(nodes)
+	}
+	close(release)
+	if body := portalGet(h, portalLookup+"?format=telemetry").Body.String(); !strings.Contains(body, `"metrics":{"online":false`) || calls.Load() != 1 {
+		t.Fatal(body, calls.Load())
+	}
+	s.Now = func() time.Time { return time.Unix(1800000015, 0) }
+	start = time.Now()
+	nodes, at := s.cachedMonitorNodes(t.Context(), true)
+	if len(nodes) != 1 || at != 1800000000000 || calls.Load() != 2 || time.Since(start) > 3500*time.Millisecond {
+		t.Fatal(nodes, at, calls.Load(), time.Since(start))
+	}
+}

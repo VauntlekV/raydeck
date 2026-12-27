@@ -141,15 +141,7 @@ func (s Service) nodeDetail(w http.ResponseWriter, r *http.Request) {
 	result(w, d, err)
 }
 
-func (d *nodeDetail) load(ctx context.Context, tx *sql.Tx, id string, now time.Time) error {
-	err := tx.QueryRowContext(ctx, `SELECT nodes.id,nodes.major,nodes.minor,nodes.last_seen,coalesce(m.ready,0),
- EXISTS(SELECT 1 FROM publishers WHERE node=nodes.id),EXISTS(SELECT 1 FROM core_publishers WHERE node=nodes.id),
- coalesce(meta.region,''),coalesce(meta.region_manual,0),coalesce(meta.role,'edge'),coalesce(c.cn,''),`+AgentStatusSQL+`,`+FirewallSQL+`,`+NodeNetworkSQL+`,CAST(coalesce(json_extract(f.payload_json,'$.whitelistedPorts'),'[]') AS BLOB),coalesce(f.reported_at,0),coalesce(f.error,''),CAST(coalesce(json_extract(f.payload_json,'$.managedPorts'),'[]') AS BLOB)
- FROM nodes LEFT JOIN node_firewall_status f ON f.node_id=nodes.id LEFT JOIN node_agent_updates u ON u.node_id=nodes.id LEFT JOIN managed_nodes m ON m.node_id=nodes.id LEFT JOIN node_meta meta ON meta.node_id=nodes.id
- LEFT JOIN node_certificates c ON c.node_id=nodes.id WHERE nodes.id=?`, id).Scan(&d.ID, &d.Major, &d.Minor, &d.LastSeen, &d.Managed, &d.Publisher, &d.CoreCapable, &d.Region, &d.RegionManual, &d.Role, &d.CertificateID, &d.TelemetryCapable, &d.AgentUpdateCapable, &d.AgentVersion, &d.AgentUpdateState, &d.AgentUpdateTarget, &d.AgentUpdateError, &d.AgentUpdateAt, &d.Firewall.Capable, &d.Firewall.State, &d.Firewall.Conflicts, &d.PublicIPs, &d.LocalIPs, &d.InboundV2Capable, &d.ExitCapable, &d.FirewallWhitelistCapable, &d.Firewall.WhitelistedPorts, &d.Firewall.ReportedAt, &d.Firewall.Error, &d.Firewall.ManagedPorts)
-	if err != nil {
-		return err
-	}
+func (d *nodeDetail) setStatus(now time.Time) {
 	// Keep precedence and timeouts aligned with nodes.Service.List.
 	timeout := protocol.Timeout
 	if d.Managed && d.Minor >= 2 {
@@ -165,6 +157,18 @@ func (d *nodeDetail) load(ctx context.Context, tx *sql.Tx, id string, now time.T
 	default:
 		d.Status = "online"
 	}
+}
+
+func (d *nodeDetail) load(ctx context.Context, tx *sql.Tx, id string, now time.Time) error {
+	err := tx.QueryRowContext(ctx, `SELECT nodes.id,nodes.major,nodes.minor,nodes.last_seen,coalesce(m.ready,0),
+ EXISTS(SELECT 1 FROM publishers WHERE node=nodes.id),EXISTS(SELECT 1 FROM core_publishers WHERE node=nodes.id),
+ coalesce(meta.region,''),coalesce(meta.region_manual,0),coalesce(meta.role,'edge'),coalesce(c.cn,''),`+AgentStatusSQL+`,`+FirewallSQL+`,`+NodeNetworkSQL+`,CAST(coalesce(json_extract(f.payload_json,'$.whitelistedPorts'),'[]') AS BLOB),coalesce(f.reported_at,0),coalesce(f.error,''),CAST(coalesce(json_extract(f.payload_json,'$.managedPorts'),'[]') AS BLOB)
+ FROM nodes LEFT JOIN node_firewall_status f ON f.node_id=nodes.id LEFT JOIN node_agent_updates u ON u.node_id=nodes.id LEFT JOIN managed_nodes m ON m.node_id=nodes.id LEFT JOIN node_meta meta ON meta.node_id=nodes.id
+ LEFT JOIN node_certificates c ON c.node_id=nodes.id WHERE nodes.id=?`, id).Scan(&d.ID, &d.Major, &d.Minor, &d.LastSeen, &d.Managed, &d.Publisher, &d.CoreCapable, &d.Region, &d.RegionManual, &d.Role, &d.CertificateID, &d.TelemetryCapable, &d.AgentUpdateCapable, &d.AgentVersion, &d.AgentUpdateState, &d.AgentUpdateTarget, &d.AgentUpdateError, &d.AgentUpdateAt, &d.Firewall.Capable, &d.Firewall.State, &d.Firewall.Conflicts, &d.PublicIPs, &d.LocalIPs, &d.InboundV2Capable, &d.ExitCapable, &d.FirewallWhitelistCapable, &d.Firewall.WhitelistedPorts, &d.Firewall.ReportedAt, &d.Firewall.Error, &d.Firewall.ManagedPorts)
+	if err != nil {
+		return err
+	}
+	d.setStatus(now)
 	v, _, err := compileRouting(ctx, tx, id, now.UnixMilli())
 	if err != nil {
 		return err

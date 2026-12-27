@@ -355,9 +355,15 @@ func compileRouting(ctx context.Context, tx *sql.Tx, node string, now int64) (ro
 	if err != nil {
 		return v, spec, err
 	}
-	var live protocol.RoutingStatusReport
+	var live struct {
+		protocol.RoutingStatusReport
+		LiveOutbounds []protocol.OutboundProbe `json:"liveOutbounds"`
+	}
 	if err = json.Unmarshal([]byte(payload), &live); err != nil {
 		return v, spec, err
+	}
+	if live.LiveOutbounds != nil {
+		live.Outbounds = live.LiveOutbounds
 	}
 	v.LiveOutbounds = append([]protocol.OutboundProbe{}, live.Outbounds...)
 	v.LiveRules = append([]protocol.ActiveRuleReport{}, live.Rules...)

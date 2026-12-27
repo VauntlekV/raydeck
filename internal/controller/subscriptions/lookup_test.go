@@ -32,7 +32,7 @@ func TestLookupPageUnlimited(t *testing.T) {
 			t.Fatalf("missing %q in rendered lookup page", want)
 		}
 	}
-	if strings.Contains(body, "剩余额度不超过 10%") {
+	if !strings.Contains(body, `class="warnStrip lowQuotaWarn" hidden`) {
 		t.Fatal("unlimited seat must not trigger low quota warning")
 	}
 }

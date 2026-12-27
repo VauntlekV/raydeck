@@ -71,6 +71,10 @@ func (s Service) publicationRoutes(m *http.ServeMux) {
 }
 
 func publicKind(r *http.Request, path string) string {
+	q := r.URL.Query()
+	if (path == "sub" || path == "lookup") && q.Get("format") == "telemetry" {
+		return path + "_telemetry"
+	}
 	html := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html")
 	if path == "lookup" && html {
 		return "html"
@@ -82,7 +86,6 @@ func publicKind(r *http.Request, path string) string {
 	match := func(clients ...string) bool {
 		return slices.ContainsFunc(clients, func(c string) bool { return strings.Contains(ua, c) })
 	}
-	q := r.URL.Query()
 	switch {
 	case q.Get("format") == "vless":
 		return "vless"
@@ -162,7 +165,10 @@ func (s Service) Public() http.Handler {
 			}
 			if kind == "html" || kind == "unified" {
 				kind = "html"
-				w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+				w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+			}
+			if kind == "sub_telemetry" || kind == "lookup_telemetry" {
+				kind = "lookup"
 			}
 			media := map[string]string{"sub": "text/plain; charset=utf-8", "vless": "text/plain; charset=utf-8", "mihomo": "application/yaml", "lookup": "application/json", "html": "text/html; charset=utf-8"}[kind]
 			w.Header().Set("Content-Type", media)
@@ -179,15 +185,29 @@ func (s Service) Public() http.Handler {
 }
 
 func (s Service) publicData(ctx context.Context, kind, token string, track bool, header http.Header) ([]byte, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	q := "SELECT member FROM access_links WHERE subscription=?"
+	if kind == "lookup" || kind == "html" || kind == "lookup_telemetry" {
+		q = "SELECT member FROM access_links WHERE lookup=?"
+	}
+	telemetry := kind == "sub_telemetry" || kind == "lookup_telemetry"
+	portal := telemetry || kind == "html" || kind == "unified" || kind == "lookup"
+	var probes []probeNode
+	if telemetry {
+		// Authenticate before refreshing, then revalidate in the snapshot after the network wait.
+		var assigned bool
+		if err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM active_seats s JOIN assignments a ON a.seat_id=s.id
+ WHERE a.ended_at IS NULL AND s.member_id=(`+q+`))`, token).Scan(&assigned); err != nil {
+			return nil, err
+		}
+		if assigned {
+			probes, _ = s.cachedMonitorNodes(ctx, true)
+		}
+	}
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: portal})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	q := "SELECT member FROM access_links WHERE subscription=?"
-	if kind == "lookup" || kind == "html" {
-		q = "SELECT member FROM access_links WHERE lookup=?"
-	}
 	var member string
 	if err = tx.QueryRowContext(ctx, q, token).Scan(&member); err != nil {
 		return nil, err
@@ -199,22 +219,29 @@ func (s Service) publicData(ctx context.Context, kind, token string, track bool,
 	}
 	origin := s.origin().Origin
 	subURL := origin + "/sub/" + token
-	if kind == "lookup" || kind == "html" || kind == "unified" {
-		out := []subscriptions.Statement{}
-		for _, v := range seats {
-			out = append(out, subscriptions.Statement{Group: v.GroupID, Quota: v.Quota, Upload: v.Upload, Download: v.Download, Remaining: v.Remaining, Carried: v.Carried, Expires: v.Expires, Reset: v.Reset, Sampled: v.LastSampled, Reasons: v.Reasons})
+	if portal {
+		if !telemetry && slices.ContainsFunc(seats, func(v Seat) bool { return v.Current != nil }) {
+			probes, _ = s.cachedMonitorNodes(ctx, false)
 		}
-		if kind != "lookup" {
-			page := subscriptions.LookupData{Statements: out, GeneratedAt: now, NodeCount: len(out), Unified: kind == "unified"}
-			if page.Unified {
-				page.SubscriptionURL = subURL
-				page.MihomoURL = origin + "/mihomo/" + token
-				page.RawURL = subURL + "?raw=1"
-				page.VlessURL = subURL + "?format=vless"
-			}
-			return subscriptions.LookupPage(page)
+		out, err := portalStatements(ctx, tx, member, seats, now, probes)
+		if err != nil {
+			return nil, err
 		}
-		return json.Marshal(out)
+		if kind == "lookup" {
+			return json.Marshal(out)
+		}
+		data, err := json.Marshal(subscriptions.PortalTelemetry{GeneratedAt: now, MonitorAvailable: probes != nil, Statements: out})
+		if err != nil || telemetry {
+			return data, err
+		}
+		page := subscriptions.LookupData{Statements: out, GeneratedAt: now, NodeCount: len(out), Unified: kind == "unified", TelemetryJSON: string(data), TelemetryURL: "?format=telemetry"}
+		if page.Unified {
+			page.SubscriptionURL = subURL
+			page.MihomoURL = origin + "/mihomo/" + token
+			page.RawURL = subURL + "?raw=1"
+			page.VlessURL = subURL + "?format=vless"
+		}
+		return subscriptions.LookupPage(page)
 	}
 	list := []subscriptions.Client{}
 	for _, v := range seats {
