@@ -33,7 +33,7 @@ raydeck_admin /seats
 | `PUT /seats/{id}/pause` | `{"paused": true|false}` |
 | `PUT /seats/{id}/quota` | `startsAt`、`expectedBytes`、`quotaBytes`（仅调整当期额度，`0` 表示当期不限） |
 | `PUT /seats/{id}/default-quota` | `{"quotaBytes": ...}`（仅影响未来重置周期，`0` 表示不限） |
-| `PUT /seats/{id}/reset-day` | `{"resetDay": 1..31}` 或 `null` 恢复按开通日重置 |
+| `PUT /seats/{id}/reset-day` | `{"dayOfMonth": 1..31}`（设置每月 UTC+8 流量重置日，短月取月末） |
 | `PUT /seats/{id}/ip-limit` | `{"ipLimit": 3}` 或 `null` 清除，同步下发托管策略 |
 | `POST /seats/{id}/assignments` / `PUT /assignments/{id}/backup` | 创建待生效分配（`routeId`、`exitPolicy`、可选 `backupRouteId`）；单独修改或清除备用线路不触发切换 |
 | `DELETE /proposals/{id}` / `POST /proposals/{id}/simulate-confirm` / `DELETE /assignments/{id}` | 取消待确认项；仅本地演示节点可模拟确认；结束当前分配并保留历史 |
@@ -113,11 +113,13 @@ raydeck_admin /seats
 公开订阅端口（开发默认 `127.0.0.1:18081`）仅支持 `GET`/`HEAD`；查库前按 IP 每分钟限流 120 次（最多追踪 4096 IP，超限 429，无效令牌 404），仅信任回环反代覆盖的 `X-Real-IP`：
 
 - **`/sub/{subscription}`**：
-  - 浏览器 HTML：展示宽屏硬件质感车友门户（车位流量、脱敏探针/三网回程、生效落地拓扑、订阅链接/二维码与按需单节点导出，不计 `fetched`）。
+  - 浏览器 HTML：展示宽屏硬件质感车友门户（车位流量、脱敏探针/三网回程、生效落地拓扑、车位自由搭配订阅链接/二维码与按需单节点导出，不计 `fetched`）。
   - `format=telemetry`：门户静默轮询用脱敏 JSON（仅含 `nodeExportable`/`nodeProtocol`，不含凭据；共享探针 15 秒冷却 / 2 分钟快照上限 / 5 分钟 Ping 回退上限，不计 `fetched`）。
-  - `format=node&group=<group>`：按需校验当前生效分配并返回单个节点导出 JSON（`{"group","protocol","uri"}`，失效/撤权返回 404，不计 `fetched`）。
-  - `format=vless`（仅 VLESS）、`format=mihomo`（或 Clash/Mihomo/Stash/FlClash/Meta UA 返回 Mihomo YAML）、`raw=1` 或其余非浏览器客户端返回逐行通用多协议 URI，附 `Profile-Title`、`Profile-Web-Page-Url` 与 `Subscription-Userinfo`。
-- **`/mihomo/{subscription}`**：固定返回 Mihomo YAML。
+  - `format=node&group=<group>`：按需校验当前生效分配并返回单个节点导出 JSON（`{"group","protocol","uri"}`，失效/撤权或参数无效返回 404，不计 `fetched`）。
+  - `format=vless`（仅 VLESS）、`format=base64`（Base64 通用订阅）、`format=mihomo`（或 Clash/Mihomo/Stash/FlClash/Meta UA 返回 Mihomo YAML）、`raw=1` 或其余非浏览器客户端返回逐行通用多协议 URI，附 `Profile-Title`、`Profile-Web-Page-Url` 与 `Subscription-Userinfo`。
+  - **自由搭配车位（可选 `group` 重复参数）**：任意订阅输出格式及 `/mihomo/{subscription}` 均可追加一个或多个 `group=<车位组>`（如 `?group=HK-PRO&group=US-UNLIMITED`）仅订阅当前车友名下选定车位；`Subscription-Userinfo` 同步按所选车位汇总；显式传空 `?group=` 返回 404。
+  - **订阅节点名称**：默认格式为 `<国旗> | <线路入站标识>`（按服务器地区识别国旗，未配置或无法识别地区时仅保留 `<线路入站标识>`；同订阅存在重名入站时自动追加车位组名消歧）。
+- **`/mihomo/{subscription}`**：固定返回 Mihomo YAML（同样支持重复 `group=<车位组>` 参数筛选车位）。
 - **`/lookup/{lookup}`**：浏览器返回无订阅地址与无单节点导出的免登录查询页；`format=telemetry` 返回同款脱敏 JSON；`format=node` 固定返回 404；其余非浏览器请求仅返回轻量 JSON 账单数组（不含探针与拓扑）。
 
 > 脱敏边界：公开页与 `format=telemetry` 仅展示地区、在线态、CPU/内存/瞬时吞吐、三网延迟与回程等级、已确认对当前车友生效的落地友好名/地区/链路延迟与丢包及已发布规则名；屏蔽节点 ID、证书 CN、出口标签、域名/真实 IP/端口、凭据、备用线路、未发布草稿、整机月流量及他人规则。
