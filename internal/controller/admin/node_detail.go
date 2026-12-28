@@ -99,6 +99,7 @@ type nodeDetailHostedExit struct {
 }
 
 type nodeDetailRouting struct {
+	DefaultOutboundCapable    bool          `json:"defaultOutboundCapable"`
 	DefaultOutbound           string        `json:"defaultOutbound"`
 	DefaultOutboundActive     bool          `json:"defaultOutboundActive"`
 	DefaultOutboundSkipReason string        `json:"defaultOutboundSkipReason,omitempty"`
@@ -178,7 +179,7 @@ func (d *nodeDetail) load(ctx context.Context, tx *sql.Tx, id string, now time.T
 	}
 	d.RoutingCapable = v.RoutingCapable
 	d.Routing = nodeDetailRouting{
-		DefaultOutbound: v.DefaultOutbound, DefaultOutboundActive: v.DefaultOutboundActive, DefaultOutboundSkipReason: v.DefaultOutboundSkipReason,
+		DefaultOutboundCapable: v.DefaultOutboundCapable, DefaultOutbound: v.DefaultOutbound, DefaultOutboundActive: v.DefaultOutboundActive, DefaultOutboundSkipReason: v.DefaultOutboundSkipReason,
 		RoutingCapable: v.RoutingCapable, SyncState: v.SyncState, ReleaseVersion: v.ReleaseVersion, ReportedAt: v.ReportedAt, ProbePending: v.ProbePending, LastError: v.LastError, Rules: v.DesiredRules}
 	if err = d.loadOutbounds(ctx, tx, v); err != nil {
 		return err

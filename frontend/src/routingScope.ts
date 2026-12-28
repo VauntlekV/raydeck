@@ -18,11 +18,11 @@ export function sortRulesByPriority<T extends { id: string; priority: number }>(
 
 export function filterRulesForScope<T extends ScopedRuleLike>(
   rules: readonly T[],
-  scopeNodeId: string,
+  scopeNodeId: string | null,
   allNodeIds?: readonly string[],
 ): T[] {
   const sorted = sortRulesByPriority(rules);
-  if (scopeNodeId === "all") {
+  if (scopeNodeId === null) {
     if (!allNodeIds || allNodeIds.length === 0) return sorted;
     return sorted.filter((rule) =>
       allNodeIds.every((id) => rule.nodeIds.includes(id)),
@@ -33,9 +33,9 @@ export function filterRulesForScope<T extends ScopedRuleLike>(
 
 export function isSharedRuleOnNode(
   rule: Pick<ScopedRuleLike, "nodeIds">,
-  nodeId: string,
+  nodeId: string | null,
 ): boolean {
-  if (!nodeId || nodeId === "all") return false;
+  if (!nodeId) return false;
   return rule.nodeIds.includes(nodeId) && rule.nodeIds.length > 1;
 }
 
@@ -164,25 +164,77 @@ export function summarizeRuleNodes(
   };
 }
 
+export type DefaultOutboundViewLike = {
+  defaultOutbound?: string;
+  defaultOutboundActive?: boolean;
+  defaultOutboundSkipReason?: string;
+  defaultOutboundCapable?: boolean;
+  syncState?: string;
+};
+
 export type DefaultOutboundSummary = {
-  kind: "empty" | "uniform" | "mixed";
+  kind: "empty" | "uniform" | "mixed" | "unknown";
   tag: string;
+  allActive: boolean;
+  skippedCount: number;
+  unsupportedCount: number;
+  unknownCount: number;
   counts: Array<{ tag: string; count: number }>;
   label: string;
 };
 
 export function summarizeDefaultOutbounds(
   nodeIds: readonly string[],
-  routingByNode: ReadonlyMap<string, { defaultOutbound?: string }>,
+  routingByNode: ReadonlyMap<string, DefaultOutboundViewLike>,
 ): DefaultOutboundSummary {
   const unique = Array.from(new Set(nodeIds.filter(Boolean)));
   if (unique.length === 0) {
-    return { kind: "empty", tag: "direct", counts: [], label: "direct" };
+    return {
+      kind: "empty",
+      tag: "direct",
+      allActive: true,
+      skippedCount: 0,
+      unsupportedCount: 0,
+      unknownCount: 0,
+      counts: [],
+      label: "direct",
+    };
   }
   const map = new Map<string, number>();
+  let skippedCount = 0;
+  let unsupportedCount = 0;
+  let unknownCount = 0;
   for (const id of unique) {
-    const tag = routingByNode.get(id)?.defaultOutbound || "direct";
-    map.set(tag, (map.get(tag) ?? 0) + 1);
+    const view = routingByNode.get(id);
+    if (!view) {
+      unknownCount += 1;
+      continue;
+    }
+    const configured = view.defaultOutbound || "direct";
+    const skipped = view.defaultOutboundActive === false;
+    const unsupported =
+      !skipped &&
+      configured !== "direct" &&
+      view.defaultOutboundCapable === false;
+    if (skipped) {
+      skippedCount += 1;
+    } else if (unsupported) {
+      unsupportedCount += 1;
+    }
+    const effective = skipped || unsupported ? "direct" : configured;
+    map.set(effective, (map.get(effective) ?? 0) + 1);
+  }
+  if (unknownCount === unique.length) {
+    return {
+      kind: "unknown",
+      tag: "",
+      allActive: false,
+      skippedCount: 0,
+      unsupportedCount: 0,
+      unknownCount,
+      counts: [],
+      label: "路由状态未就绪",
+    };
   }
   const counts = Array.from(map.entries())
     .map(([tag, count]) => ({ tag, count }))
@@ -192,23 +244,56 @@ export function summarizeDefaultOutbounds(
       if (b.tag === "direct") return -1;
       return a.tag.localeCompare(b.tag);
     });
-  if (counts.length === 1) {
+  if (
+    unknownCount === 0 &&
+    skippedCount === 0 &&
+    unsupportedCount === 0 &&
+    counts.length === 1
+  ) {
     return {
       kind: "uniform",
       tag: counts[0].tag,
+      allActive: true,
+      skippedCount: 0,
+      unsupportedCount: 0,
+      unknownCount: 0,
       counts,
       label: counts[0].tag,
     };
   }
-  const preview = counts
-    .slice(0, 2)
-    .map((item) => `${item.count} 台走 ${item.tag}`)
-    .join(" · ");
-  const extra = counts.length > 2 ? ` 等 ${counts.length} 种` : "";
+  const parts: string[] = [];
+  if (
+    counts.length === 1 &&
+    skippedCount === unique.length &&
+    unsupportedCount === 0 &&
+    unknownCount === 0
+  ) {
+    parts.push(`${skippedCount} 台未部署（同步后回退 direct）`);
+  } else {
+    const preview = counts
+      .slice(0, 2)
+      .map((item) => `${item.count} 台走 ${item.tag}`)
+      .join(" · ");
+    const extra = counts.length > 2 ? ` 等 ${counts.length} 种` : "";
+    if (preview) parts.push(`${preview}${extra}`);
+    if (skippedCount > 0) {
+      parts.push(`${skippedCount} 台未部署已跳过`);
+    }
+    if (unsupportedCount > 0) {
+      parts.push(`${unsupportedCount} 台需升级 Agent`);
+    }
+  }
+  if (unknownCount > 0) {
+    parts.push(`${unknownCount} 台状态未知`);
+  }
   return {
     kind: "mixed",
     tag: "",
+    allActive: false,
+    skippedCount,
+    unsupportedCount,
+    unknownCount,
     counts,
-    label: `${preview}${extra}`,
+    label: parts.join(" · "),
   };
 }

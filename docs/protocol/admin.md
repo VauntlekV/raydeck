@@ -69,7 +69,7 @@ raydeck_admin /seats
   - `inbounds`：按 `groupId`、`inboundTag` 排序，含端点参数、`activeSeats`、`backupSeats`（去重计入待生效）、最新 `publishState`/`publishVersion`/`portError` 与最近已应用的 `listen`/`serverPort`。
   - `outbounds`：期望出口（`source` 为 `builtin`/`managed`/`external`），关联实时探测 `probed`、`reachable`、`latencyMs`、`checkedAt`、`error` 及可选统计（`loss`、`samples`、`txBps`、`rxBps`）。
   - `hostedExits`：本机托管落地列表，含多 IP、白名单配置、`effectiveWhitelistIps`、`syncState` 与 `deployedEdgeIds`。
-  - `routing`：`routingCapable`、`syncState`、`releaseVersion`、`reportedAt`、`probePending`、`lastError`、`defaultOutbound`、`defaultOutboundActive`、`defaultOutboundSkipReason` 与期望 `rules`。
+  - `routing`：`routingCapable`、`defaultOutboundCapable`、`syncState`、`releaseVersion`、`reportedAt`、`probePending`、`lastError`、`defaultOutbound`、`defaultOutboundActive`、`defaultOutboundSkipReason` 与期望 `rules`。
   - `firewall`：`capable`、`state`、`reportedAt`、`error`、`managedPorts`、`whitelistedPorts` 与 `conflicts`（含 `takeoverPending`）。
   - `members`：按 `main`/`pending`/`backup`、昵称、组、标签排序的绑定车位摘要（与主绑/待生效重合的备用项省略）。
 
@@ -95,6 +95,7 @@ raydeck_admin /seats
 | `GET`、`POST /outbounds` / `PUT`、`DELETE /outbounds/{id}` | 全局出口增删改（`tag` 匹配 `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$`，保留 `direct`/`block`/`api`；`configJson` 按 Xray 26.12 扁平格式保存）；托管出口禁止直接改本体或删除 |
 | `PUT /outbounds/{id}/nodes` / `POST /outbounds/reorder` | 更新指定出口的部署线路机列表（托管与外部出口通用，自动唤醒同步）；按 `outboundIds` 重排展示与生成顺序 |
 | `GET`、`POST /routing-rules` / `PUT`、`DELETE /routing-rules/{id}` / `POST /routing-rules/reorder` | 按 `(priority, id)` 管理有序分流规则（支持 `domains`/`ips`/`ports`/`network`/`protocols`/`inboundTags`/`nodeIds`/`memberIds`/`autoAttachOutbound`）及按 `ruleIds` 重排 |
+| 节点路由能力 | `defaultOutboundCapable` 表示节点已协商 `routing-default-outbound-v1`。编译结果含 `default-outbound` 且节点缺少该能力时，`syncState` 为 `unsupported`，单机同步返回 `409 routing_default_outbound_unsupported`，全量同步将节点列入 `skipped`。默认出口为 `direct` 时只需原有路由发布能力。 |
 | `GET /routing/nodes` / `GET /nodes/{id}/routing` / `PUT /nodes/{id}/routing/default-outbound` / `POST /nodes/{id}/routing/sync` / `POST /routing/sync-all` / `POST /nodes/{id}/routing/probe` | 查询节点路由同步与探测状态（含 `defaultOutbound`/`defaultOutboundActive`/`defaultOutboundSkipReason`）、设置节点默认兜底出口（`outboundTag` 为 `direct`/`block` 或已存在出口标签，可选 `autoAttachOutbound` 自动部署到本机，删除对应出口时自动回退为 `block`）、单机/全量同步空闲变更节点，或唤醒节点立即探测外部出口 TCP 连通性（返回 204） |
 
 ## 手动迁移

@@ -154,6 +154,7 @@ func (s Service) Register(w http.ResponseWriter, r *http.Request) {
 		{pub && h.Minor >= 4 && slices.Contains(h.Capabilities, protocol.InboundPublisher) && slices.Contains(h.Capabilities, protocol.InboundV2Publisher), "inbound_v2_publishers", protocol.InboundV2Publisher},
 		{pub && h.Minor >= 4 && slices.Contains(h.Capabilities, protocol.InboundPublisher) && slices.Contains(h.Capabilities, protocol.InboundRemover), "inbound_removers", protocol.InboundRemover},
 		{pub && slices.Contains(h.Capabilities, protocol.RoutingPublisher), "routing_publishers", protocol.RoutingPublisher},
+		{pub && slices.Contains(h.Capabilities, protocol.RoutingPublisher) && slices.Contains(h.Capabilities, protocol.RoutingDefaultOutboundPublisher), "routing_default_outbound_publishers", protocol.RoutingDefaultOutboundPublisher},
 		{managed && slices.Contains(h.Capabilities, protocol.CoreManager), "core_publishers", protocol.CoreManager},
 	} {
 		if err != nil {

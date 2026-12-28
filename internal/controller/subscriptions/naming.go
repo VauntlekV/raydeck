@@ -162,10 +162,6 @@ func NodeNameVariables() []NodeNameVariable {
 	}
 }
 
-func NodeDisplayName(region, inboundTag, fallback string) string {
-	return FormatNodeName(DefaultNodeNameTemplate, NodeNameContext{Region: region, InboundTag: inboundTag, GroupID: fallback})
-}
-
 func nameControl(r rune) bool { return r < 0x20 || r == 0x7f }
 
 // Even positions are literals, odd positions are variable names.

@@ -14,6 +14,7 @@ import (
 	"time"
 )
 
+var unsupportedDefaultOutbound = errors.New("default outbound unavailable")
 var unsupportedRouting = errors.New("routing publisher unavailable")
 
 type outbound struct {
@@ -73,6 +74,7 @@ type routingView struct {
 	DefaultOutboundSkipReason string                      `json:"defaultOutboundSkipReason,omitempty"`
 	NodeID                    string                      `json:"nodeId"`
 	RoutingCapable            bool                        `json:"routingCapable"`
+	DefaultOutboundCapable    bool                        `json:"defaultOutboundCapable"`
 	SyncState                 string                      `json:"syncState"`
 	DesiredHash               string                      `json:"desiredHash"`
 	AppliedHash               string                      `json:"appliedHash"`
@@ -394,12 +396,12 @@ func compileRouting(ctx context.Context, tx *sql.Tx, node string, now int64) (ro
 	}}
 	spec := protocol.RoutingSync{Outbounds: []protocol.OutboundSpec{}, Rules: []protocol.RoutingRuleSpec{}}
 	var payload, state, lastHash string
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM routing_publishers WHERE node=?1),coalesce(s.reported_at,0),
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM routing_publishers WHERE node=?1),EXISTS(SELECT 1 FROM routing_default_outbound_publishers WHERE node=?1),coalesce(s.reported_at,0),
  coalesce(s.probe_requested_at>s.reported_at,0),coalesce(s.applied_hash,''),coalesce(s.payload_json,'{}'),
  coalesce(e.version,0),coalesce(r.state,''),coalesce(e.hash,''),coalesce(nullif(meta.default_outbound,''),'direct')
  FROM nodes n LEFT JOIN node_meta meta ON meta.node_id=n.id LEFT JOIN node_routing_status s ON s.node_id=n.id
  LEFT JOIN routing_edits e ON e.node=n.id AND e.version=(SELECT max(version) FROM routing_edits WHERE node=?1)
- LEFT JOIN releases r ON r.node=e.node AND r.version=e.version WHERE n.id=?1`, node).Scan(&v.RoutingCapable, &v.ReportedAt, &v.ProbePending, &v.AppliedHash, &payload, &v.ReleaseVersion, &state, &lastHash, &v.DefaultOutbound)
+ LEFT JOIN releases r ON r.node=e.node AND r.version=e.version WHERE n.id=?1`, node).Scan(&v.RoutingCapable, &v.DefaultOutboundCapable, &v.ReportedAt, &v.ProbePending, &v.AppliedHash, &payload, &v.ReleaseVersion, &state, &lastHash, &v.DefaultOutbound)
 	if err != nil {
 		return v, spec, err
 	}
@@ -488,7 +490,7 @@ func compileRouting(ctx context.Context, tx *sql.Tx, node string, now int64) (ro
 	spec.Hash = fmt.Sprintf("%x", sha256.Sum256(raw))
 	v.DesiredHash = spec.Hash
 	switch {
-	case !v.RoutingCapable:
+	case !v.RoutingCapable || (!v.DefaultOutboundCapable && spec.RequiresDefaultOutbound()):
 		v.SyncState = "unsupported"
 	case state == "pending":
 		v.SyncState = "pending"
@@ -660,6 +662,9 @@ func (s Service) routingNodeRoutes(m *http.ServeMux) {
 			if !v.RoutingCapable {
 				return unsupportedRouting
 			}
+			if spec.RequiresDefaultOutbound() && !v.DefaultOutboundCapable {
+				return unsupportedDefaultOutbound
+			}
 			hash = spec.Hash
 			version, err = queueRouting(ctx, tx, node, spec)
 			return err
@@ -687,7 +692,7 @@ func (s Service) routingNodeRoutes(m *http.ServeMux) {
 				if err != nil {
 					return err
 				}
-				if v.AppliedHash == spec.Hash {
+				if v.AppliedHash == spec.Hash || (spec.RequiresDefaultOutbound() && !v.DefaultOutboundCapable) {
 					skipped = append(skipped, id)
 					continue
 				}

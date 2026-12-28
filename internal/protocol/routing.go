@@ -6,6 +6,7 @@ import (
 )
 
 const RoutingPublisher = "routing-v1"
+const RoutingDefaultOutboundPublisher = "routing-default-outbound-v1"
 const RoutingStatusPath = "/v1/routing-status"
 
 var outboundTag = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
@@ -39,6 +40,15 @@ type RoutingSync struct {
 	Hash      string            `json:"hash"`
 	Outbounds []OutboundSpec    `json:"outbounds"`
 	Rules     []RoutingRuleSpec `json:"rules"`
+}
+
+func (s RoutingSync) RequiresDefaultOutbound() bool {
+	for _, rule := range s.Rules {
+		if rule.RuleID == "default-outbound" {
+			return true
+		}
+	}
+	return false
 }
 
 type OutboundProbe struct {

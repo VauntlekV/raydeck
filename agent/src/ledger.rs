@@ -101,7 +101,7 @@ pub struct Sample {
     pub counts: Option<(i64, i64)>,
     pub ips: Vec<IpAddr>,
 }
-const SQL: [&str; 8] = [
+const SQL: [&str; 9] = [
     include_str!("../../migrations/agent/001.sql"),
     include_str!("../../migrations/agent/002.sql"),
     include_str!("../../migrations/agent/003.sql"),
@@ -110,6 +110,7 @@ const SQL: [&str; 8] = [
     include_str!("../../migrations/agent/006.sql"),
     include_str!("../../migrations/agent/007.sql"),
     include_str!("../../migrations/agent/008.sql"),
+    include_str!("../../migrations/agent/009.sql"),
 ];
 #[test]
 fn upgrade_v7() -> Result<()> {
@@ -129,10 +130,25 @@ fn upgrade_v7() -> Result<()> {
     )?;
     drop(db);
     let db = open(path.to_str().unwrap())?;
-    assert!(db.query_row("SELECT foreign_keys=1 AND user_version=8 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)
+    assert!(db.query_row("SELECT foreign_keys=1 AND user_version=9 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)
         FROM pragma_foreign_keys,pragma_user_version", [], |r| r.get::<_,bool>(0))?);
     assert!(db.query_row("SELECT blocked_until=400 AND override_bytes=110 AND counters.upload=10 AND totals.download=20 AND seen=11 AND uuid='u'
         FROM grants JOIN counters USING(assignment) JOIN totals USING(assignment) JOIN sources USING(assignment) JOIN managed_clients USING(assignment)", [], |r| r.get::<_, bool>(0))?);
+    Ok(())
+}
+
+#[test]
+fn upgrade_v8() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("v8.db");
+    let db = Connection::open(&path)?;
+    for sql in &SQL[..8] {
+        db.execute_batch(sql)?;
+    }
+    db.execute_batch("PRAGMA user_version=8; INSERT INTO managed_routing VALUES(1,'[]','hash');")?;
+    drop(db);
+    let db = open(path.to_str().unwrap())?;
+    assert!(db.query_row("SELECT applied_hash='hash' AND prev_domain_strategy IS NULL FROM managed_routing WHERE id=1", [], |r| r.get::<_,bool>(0))?);
     Ok(())
 }
 

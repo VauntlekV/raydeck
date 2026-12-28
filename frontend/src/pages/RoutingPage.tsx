@@ -353,7 +353,7 @@ export function RoutingPage({
   onSyncAllDirty: () => Promise<void>;
   onToast: (msg: string, tone?: ToastItem["tone"]) => void;
 }) {
-  const [activeScope, setActiveScope] = useState<string>("all");
+  const [activeScope, setActiveScope] = useState<string | null>(null);
 
   const outbounds = useMemo(
     () => [...BUILTIN_OUTBOUNDS, ...customOutbounds],
@@ -465,25 +465,35 @@ export function RoutingPage({
 
   useEffect(() => {
     if (
-      activeScope !== "all" &&
+      activeScope !== null &&
       !tabNodes.some((node) => node.id === activeScope)
     ) {
-      setActiveScope("all");
+      setActiveScope(null);
     }
   }, [activeScope, tabNodes]);
 
-  const selectedNodeId = activeScope === "all" ? null : activeScope;
+  const selectedNodeId = activeScope;
   const selectedRoutingView = selectedNodeId
     ? nodeRoutingMap.get(selectedNodeId) ?? null
     : null;
 
-  const selectedDefaultOutbound =
-    selectedRoutingView?.defaultOutbound || "direct";
+  const selectedDefaultOutbound = selectedRoutingView
+    ? selectedRoutingView.defaultOutbound || "direct"
+    : "";
   const selectedDefaultOutboundSkipped = Boolean(
     selectedNodeId &&
       selectedRoutingView &&
       selectedRoutingView.defaultOutboundActive === false &&
       selectedRoutingView.defaultOutboundSkipReason,
+  );
+  const selectedDefaultOutboundUnsupported = Boolean(
+    selectedNodeId &&
+      selectedRoutingView &&
+      selectedRoutingView.routingCapable &&
+      selectedRoutingView.defaultOutboundCapable === false &&
+      selectedRoutingView.defaultOutboundActive !== false &&
+      selectedDefaultOutbound &&
+      selectedDefaultOutbound !== "direct",
   );
   const batchDefaultNodeIds = useMemo(
     () => (edgeOnlyIds.length > 0 ? edgeOnlyIds : tabNodeIds),
@@ -496,7 +506,12 @@ export function RoutingPage({
   const defaultNodeCountByTag = useMemo(() => {
     const counts = new Map<string, number>();
     for (const id of tabNodeIds) {
-      const tag = nodeRoutingMap.get(id)?.defaultOutbound || "direct";
+      const view = nodeRoutingMap.get(id);
+      if (!view) continue;
+      const tag =
+        view.defaultOutboundActive === false
+          ? "direct"
+          : view.defaultOutbound || "direct";
       counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
     return counts;
@@ -514,13 +529,13 @@ export function RoutingPage({
   const dirtyCount = nodeRouting.filter((n) => n.syncState === "dirty").length;
 
   const globalRules = useMemo(
-    () => filterRulesForScope(rules, "all", tabNodeIds),
+    () => filterRulesForScope(rules, null, tabNodeIds),
     [rules, tabNodeIds],
   );
 
   const visibleRules = useMemo(
     () =>
-      activeScope === "all"
+      activeScope === null
         ? globalRules
         : filterRulesForScope(rules, activeScope, tabNodeIds),
     [rules, activeScope, globalRules, tabNodeIds],
@@ -856,12 +871,14 @@ export function RoutingPage({
   const handleChangeDefaultOutbound = async (nextTag: string) => {
     if (!nextTag || savingDefaultOutbound) return;
     if (selectedNodeId) {
-      if (nextTag === selectedDefaultOutbound) {
-        const ob = customOutboundByTag.get(nextTag);
-        if (ob && !ob.nodeIds.includes(selectedNodeId)) {
-          await handleQuickAttachOutboundToNode(ob, selectedNodeId);
-          return;
-        }
+      const ob = customOutboundByTag.get(nextTag);
+      const needsAttach = Boolean(ob && !ob.nodeIds.includes(selectedNodeId));
+      if (
+        selectedRoutingView &&
+        nextTag === selectedDefaultOutbound &&
+        !selectedDefaultOutboundSkipped &&
+        !needsAttach
+      ) {
         onToast(`${selectedNodeId} 当前默认出口已是 ${nextTag}`, "info");
         return;
       }
@@ -879,6 +896,7 @@ export function RoutingPage({
     if (batchDefaultNodeIds.length === 0) return;
     if (
       globalDefaultSummary.kind === "uniform" &&
+      globalDefaultSummary.allActive &&
       globalDefaultSummary.tag === nextTag
     ) {
       onToast(`当前全部服务器默认出口已是 ${nextTag}`, "info");
@@ -1237,15 +1255,19 @@ export function RoutingPage({
                   }`}
                   disabled={
                     !selectedRoutingView.routingCapable ||
+                    selectedDefaultOutboundUnsupported ||
                     selectedRoutingView.syncState === "pending" ||
+                    savingDefaultOutbound ||
                     syncingNodeId === selectedNodeId
                   }
                   title={
                     !selectedRoutingView.routingCapable
                       ? "该服务器 Agent 暂不支持路由同步"
-                      : selectedRoutingView.syncState === "pending"
-                        ? "当前同步任务执行中"
-                        : `立即将分流配置同步到 ${selectedNodeId}`
+                      : selectedDefaultOutboundUnsupported
+                        ? "该节点 Agent 版本过旧，请先升级 Agent 后再同步自定义默认出口"
+                        : selectedRoutingView.syncState === "pending"
+                          ? "当前同步任务执行中"
+                          : `立即将分流配置同步到 ${selectedNodeId}`
                   }
                   onClick={() => void handleSyncSingleNode(selectedNodeId)}
                 >
@@ -1259,7 +1281,7 @@ export function RoutingPage({
 
             <button
               className={`key key-sm${!selectedNodeId ? " key-signal" : ""}`}
-              disabled={dirtyCount === 0}
+              disabled={dirtyCount === 0 || savingDefaultOutbound}
               onClick={() => void onSyncAllDirty()}
             >
               <RefreshCw size={14} />{" "}
@@ -1271,14 +1293,17 @@ export function RoutingPage({
         {/* Server scope switcher tabs */}
         {tabNodes.length > 0 && (
           <div className="routing-scope-strip">
-            <NavStrip activeKey={activeScope} className="routing-node-tabs">
+            <NavStrip
+              activeKey={activeScope === null ? "__all__" : `node:${activeScope}`}
+              className="routing-node-tabs"
+            >
               <button
                 type="button"
-                className={`hw-nav-key${activeScope === "all" ? " active" : ""}`}
-                onClick={() => setActiveScope("all")}
+                className={`hw-nav-key${activeScope === null ? " active" : ""}`}
+                onClick={() => setActiveScope(null)}
                 title="仅显示全部服务器共有的分流规则"
               >
-                {activeScope === "all" && <span className="nav-dot" />}
+                {activeScope === null && <span className="nav-dot" />}
                 <span>全部</span>
                 <span className="routing-tab-count mono">
                   {globalRules.length}
@@ -1431,7 +1456,11 @@ export function RoutingPage({
                   </div>
                   <div style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
                     {selectedNodeId
-                      ? `当前服务器所有流量将直接走下方默认出口 (${selectedDefaultOutbound})。可点击上方「添加规则」为本机单独配置，或切到「全部」复用现有共享规则。`
+                      ? !selectedRoutingView
+                        ? "当前服务器路由状态尚未加载，暂无法确认默认出口生效情况。可点击上方「添加规则」或下方选择默认出口。"
+                        : selectedDefaultOutboundSkipped
+                          ? `当前服务器已设默认出口 ${selectedDefaultOutbound} 未参与编译（${selectedRoutingView.defaultOutboundSkipReason}），${selectedRoutingView.syncState === "applied" ? "当前已回退直连 (direct)" : "同步后将回退直连 (direct)"}。可点击下方「部署该出口」或添加分流规则。`
+                          : `当前服务器所有流量将按下方默认出口 (${selectedDefaultOutbound}) 处理${selectedRoutingView.syncState === "applied" ? "" : "（同步后生效）"}。可点击上方「添加规则」为本机单独配置，或切到「全部」复用现有共享规则。`
                       : rules.length > 0
                         ? `当前有 ${rules.length} 条仅对部分服务器生效的规则，请切换上方对应服务器标签查看，或点击「添加规则」新增全局规则。`
                         : "点击上方「添加规则」开始配置域名、IP、端口或协议分流。"}
@@ -1878,12 +1907,17 @@ export function RoutingPage({
                       <span className="spec-tag mono">默认</span>
                       <span>其余流量走</span>
                       {!selectedNodeId &&
-                        globalDefaultSummary.kind === "mixed" && (
+                        (globalDefaultSummary.kind === "mixed" ||
+                          globalDefaultSummary.kind === "unknown") && (
                           <span
                             className="spec-tag spec-tag-signal"
-                            title={globalDefaultSummary.counts
-                              .map((c) => `${c.tag}: ${c.count} 台`)
-                              .join("，")}
+                            title={
+                              globalDefaultSummary.counts.length > 0
+                                ? globalDefaultSummary.counts
+                                    .map((c) => `${c.tag}: ${c.count} 台`)
+                                    .join("，")
+                                : globalDefaultSummary.label
+                            }
                           >
                             {globalDefaultSummary.label}
                           </span>
@@ -1898,14 +1932,30 @@ export function RoutingPage({
                               : `全部 ${batchDefaultNodeIds.length} 台`}
                           </span>
                         )}
+                      {selectedNodeId && !selectedRoutingView && (
+                        <span className="spec-tag spec-tag-signal">
+                          路由状态未就绪
+                        </span>
+                      )}
+                      {selectedDefaultOutboundUnsupported && (
+                        <span
+                          className="spec-tag spec-tag-fault rule-skip-tag"
+                          title="该节点 Agent 尚未支持自定义默认出口，请升级 Agent 后再同步"
+                        >
+                          <AlertTriangle size={11} /> 需升级 Agent 才能同步
+                        </span>
+                      )}
                       {selectedDefaultOutboundSkipped &&
                         selectedRoutingView?.defaultOutboundSkipReason && (
                           <span
                             className="spec-tag spec-tag-fault rule-skip-tag"
-                            title={`本机编译已跳过：${selectedRoutingView.defaultOutboundSkipReason}`}
+                            title={`本机编译已跳过：${selectedRoutingView.defaultOutboundSkipReason}，${selectedRoutingView.syncState === "applied" ? "当前回退 direct" : "同步后回退 direct"}`}
                           >
-                            <AlertTriangle size={11} /> 已跳过 ·{" "}
-                            {selectedRoutingView.defaultOutboundSkipReason}
+                            <AlertTriangle size={11} /> 已跳过（
+                            {selectedRoutingView.syncState === "applied"
+                              ? "当前回退 direct"
+                              : "同步后回退 direct"}
+                            ） · {selectedRoutingView.defaultOutboundSkipReason}
                           </span>
                         )}
                       {missingDefaultOutboundForNode && selectedNodeId && (
@@ -1917,14 +1967,10 @@ export function RoutingPage({
                             padding: "0 8px",
                             fontSize: 11.5,
                           }}
-                          disabled={
-                            quickAttachingTag ===
-                            missingDefaultOutboundForNode.tag
-                          }
+                          disabled={savingDefaultOutbound}
                           onClick={() =>
-                            void handleQuickAttachOutboundToNode(
-                              missingDefaultOutboundForNode,
-                              selectedNodeId,
+                            void handleChangeDefaultOutbound(
+                              missingDefaultOutboundForNode.tag,
                             )
                           }
                         >
@@ -2042,7 +2088,9 @@ export function RoutingPage({
                         </select>
                       </div>
 
-                      {selectedNodeId && selectedDefaultOutbound !== "direct" && (
+                      {selectedNodeId &&
+                        selectedDefaultOutbound &&
+                        selectedDefaultOutbound !== "direct" && (
                         <button
                           type="button"
                           className="key key-sm"

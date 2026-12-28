@@ -884,11 +884,29 @@ export function NodeDetailModal({
               <div className="node-detail-empty">
                 <Shield size={16} />
                 <span>
-                  当前服务器未配置分流规则（其余流量默认走{" "}
-                  <strong className="mono">
-                    {detail.routing.defaultOutbound || "direct"}
-                  </strong>
-                  ）
+                  {detail.routing.defaultOutboundActive === false &&
+                  detail.routing.defaultOutboundSkipReason ? (
+                    <>
+                      当前服务器未配置分流规则（已设默认出口{" "}
+                      <strong className="mono">
+                        {detail.routing.defaultOutbound || "direct"}
+                      </strong>{" "}
+                      未参与编译，
+                      {detail.routing.syncState === "applied"
+                        ? "当前回退"
+                        : "同步后回退"}{" "}
+                      <strong className="mono">direct</strong>）
+                    </>
+                  ) : (
+                    <>
+                      当前服务器未配置分流规则（其余流量默认走{" "}
+                      <strong className="mono">
+                        {detail.routing.defaultOutbound || "direct"}
+                      </strong>
+                      {detail.routing.syncState === "applied" ? "" : "，同步后生效"}
+                      ）
+                    </>
+                  )}
                 </span>
               </div>
             ) : (
@@ -943,6 +961,11 @@ export function NodeDetailModal({
               const defSkipped =
                 detail.routing.defaultOutboundActive === false &&
                 Boolean(detail.routing.defaultOutboundSkipReason);
+              const defUnsupported =
+                detail.routing.routingCapable &&
+                detail.routing.defaultOutboundCapable === false &&
+                detail.routing.defaultOutboundActive !== false &&
+                defTag !== "direct";
               return (
                 <div className="node-detail-routing-bar">
                   <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
@@ -950,9 +973,18 @@ export function NodeDetailModal({
                     <span style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
                       其余流量走
                     </span>
+                    {defUnsupported && (
+                      <span className="spec-tag spec-tag-fault">
+                        需升级 Agent 才能同步
+                      </span>
+                    )}
                     {defSkipped && (
                       <span className="spec-tag spec-tag-fault">
-                        已跳过 · {detail.routing.defaultOutboundSkipReason}
+                        已跳过（
+                        {detail.routing.syncState === "applied"
+                          ? "当前回退 direct"
+                          : "同步后回退 direct"}
+                        ） · {detail.routing.defaultOutboundSkipReason}
                       </span>
                     )}
                   </div>

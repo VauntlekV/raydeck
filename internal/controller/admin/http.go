@@ -60,6 +60,8 @@ func fail(w http.ResponseWriter, err error) {
 		status, code = 409, credentialErr.Error()
 	case errors.Is(err, unsupportedExit):
 		status, code = 409, "exit_unsupported"
+	case errors.Is(err, unsupportedDefaultOutbound):
+		status, code = 409, "routing_default_outbound_unsupported"
 	case errors.Is(err, unsupportedRouting):
 		status, code = 409, "routing_unsupported"
 	case errors.Is(err, ErrInput), errors.Is(err, seats.ErrDates):

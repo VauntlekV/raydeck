@@ -8,3 +8,5 @@ BEGIN
  WHERE outbound_tag=OLD.tag;
  UPDATE node_meta SET default_outbound='block' WHERE default_outbound=OLD.tag;
 END;
+
+CREATE TABLE routing_default_outbound_publishers(node TEXT PRIMARY KEY REFERENCES routing_publishers ON DELETE CASCADE) STRICT;

@@ -96,21 +96,30 @@ export function SubscriptionsPage({
     });
   };
 
+  const applyNameTemplateResponse = (res: {
+    template: string;
+    defaultTemplate: string;
+    isDefault: boolean;
+    variables?: NodeNameVariable[];
+  }) => {
+    const def = res.defaultTemplate || DEFAULT_NODE_NAME_TEMPLATE;
+    const tpl = res.template || def;
+    setNameTplDefault(def);
+    setNameTplSaved(tpl);
+    setNameTplSavedIsDefault(res.isDefault);
+    setNameTplMode(res.isDefault ? "default" : "custom");
+    setNameTplDraft(tpl);
+    if (Array.isArray(res.variables) && res.variables.length > 0) {
+      setNameTplVars(res.variables);
+    }
+  };
+
   useEffect(() => {
     let live = true;
     loadSubscriptionNodeNameTemplate()
       .then((res) => {
         if (!live) return;
-        const def = res.defaultTemplate || DEFAULT_NODE_NAME_TEMPLATE;
-        const tpl = res.template || def;
-        setNameTplDefault(def);
-        setNameTplSaved(tpl);
-        setNameTplSavedIsDefault(res.isDefault);
-        setNameTplMode(res.isDefault ? "default" : "custom");
-        setNameTplDraft(tpl);
-        if (Array.isArray(res.variables) && res.variables.length > 0) {
-          setNameTplVars(res.variables);
-        }
+        applyNameTemplateResponse(res);
         setNameTplLoaded(true);
       })
       .catch(() => {
@@ -143,7 +152,7 @@ export function SubscriptionsPage({
   const canResetNameTpl =
     nameTplLoaded &&
     (!nameTplSavedIsDefault ||
-      (nameTplMode === "custom" && nameTplDraft.trim() !== nameTplDefault));
+      (nameTplMode === "custom" && nameValidation.normalized !== nameTplDefault));
   const previewTemplate =
     nameTplMode === "default"
       ? nameTplDefault
@@ -165,7 +174,7 @@ export function SubscriptionsPage({
   const handleSwitchNameMode = (nextMode: "default" | "custom") => {
     setNameTplMode(nextMode);
     if (nextMode === "custom") {
-      if (!nameTplDraft.trim()) {
+      if (!nameValidation.normalized) {
         setNameTplDraft(nameTplDefault);
       }
       requestAnimationFrame(() => {
@@ -195,33 +204,42 @@ export function SubscriptionsPage({
     });
   };
 
+  const resetNameTemplateToDefault = async (
+    toastTone: ToastItem["tone"],
+    errorFallback: string,
+  ) => {
+    setSavingNameTpl(true);
+    try {
+      await resetSubscriptionNodeNameTemplate();
+      applyNameTemplateResponse({
+        template: nameTplDefault,
+        defaultTemplate: nameTplDefault,
+        isDefault: true,
+      });
+      onToast("已恢复默认节点名称格式：<国旗> <线路入站标识>", toastTone);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : errorFallback, "error");
+    } finally {
+      setSavingNameTpl(false);
+    }
+  };
+
   const handleSaveNameTemplate = async () => {
     if (nameTplInvalid) {
       onToast(nameValidation.error || "模板格式不正确", "warning");
       return;
     }
+    if (nameTplMode === "default" || effectiveNameDraft === nameTplDefault) {
+      await resetNameTemplateToDefault("success", "保存节点名称模板失败");
+      return;
+    }
     setSavingNameTpl(true);
     try {
-      if (nameTplMode === "default" || effectiveNameDraft === nameTplDefault) {
-        await resetSubscriptionNodeNameTemplate();
-        setNameTplSaved(nameTplDefault);
-        setNameTplSavedIsDefault(true);
-        setNameTplMode("default");
-        setNameTplDraft(nameTplDefault);
-        onToast("已恢复默认节点名称格式：<国旗> <线路入站标识>", "success");
-      } else {
-        const res = await saveSubscriptionNodeNameTemplate(
-          nameValidation.normalized,
-        );
-        const def = res.defaultTemplate || DEFAULT_NODE_NAME_TEMPLATE;
-        const tpl = res.template || def;
-        setNameTplDefault(def);
-        setNameTplSaved(tpl);
-        setNameTplSavedIsDefault(res.isDefault);
-        setNameTplMode(res.isDefault ? "default" : "custom");
-        setNameTplDraft(tpl);
-        onToast("节点名称模板已保存，车友拉取订阅后立即生效", "success");
-      }
+      const res = await saveSubscriptionNodeNameTemplate(
+        nameValidation.normalized,
+      );
+      applyNameTemplateResponse(res);
+      onToast("节点名称模板已保存，车友拉取订阅后立即生效", "success");
     } catch (e) {
       onToast(
         e instanceof Error ? e.message : "保存节点名称模板失败",
@@ -238,22 +256,7 @@ export function SubscriptionsPage({
       setNameTplMode("default");
       return;
     }
-    setSavingNameTpl(true);
-    try {
-      await resetSubscriptionNodeNameTemplate();
-      setNameTplSaved(nameTplDefault);
-      setNameTplSavedIsDefault(true);
-      setNameTplMode("default");
-      setNameTplDraft(nameTplDefault);
-      onToast("已恢复默认节点名称格式：<国旗> <线路入站标识>", "info");
-    } catch (e) {
-      onToast(
-        e instanceof Error ? e.message : "恢复默认节点名称模板失败",
-        "error",
-      );
-    } finally {
-      setSavingNameTpl(false);
-    }
+    await resetNameTemplateToDefault("info", "恢复默认节点名称模板失败");
   };
 
   const handleSaveTemplate = async () => {
@@ -475,7 +478,7 @@ export function SubscriptionsPage({
                   <div className="node-name-input-label">
                     <label htmlFor="node-name-template-input">自定义名称模板</label>
                     <span className="mono" style={{ color: "var(--ink-3)" }}>
-                      {Array.from(nameTplDraft.trim()).length} / 128
+                      {Array.from(nameValidation.normalized).length} / 128
                     </span>
                   </div>
                   <input
@@ -494,7 +497,7 @@ export function SubscriptionsPage({
                     <div className="node-name-input-error" role="alert">
                       {nameValidation.error}
                     </div>
-                  ) : !nameTplDraft.trim() ? (
+                  ) : !nameValidation.normalized ? (
                     <div className="route-field-hint">
                       留空保存将恢复默认格式：&lt;国旗&gt; &lt;线路入站标识&gt;（{nameTplDefault}）
                     </div>

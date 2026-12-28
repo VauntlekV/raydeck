@@ -92,10 +92,46 @@ test("formatNodeName supports all 7 variables and cleans empty separators/bracke
     "{group}",
   );
 
-  // Completely empty result falls back to inbound / group
+  // Completely empty result falls back to cleaned inbound / group
   assert.equal(
     formatNodeName("{region}", { ...hkSample, region: "", flag: "" }),
     "hk-reality",
+  );
+  assert.equal(
+    formatNodeName("{region}", {
+      ...hkSample,
+      region: "",
+      flag: "",
+      inboundTag: "hk\x00  reality",
+    }),
+    "hk reality",
+  );
+});
+
+test("formatNodeName matches Go FormatNodeName edge cases", () => {
+  const noRegionSample = {
+    flag: "",
+    region: "",
+    inboundTag: "jp-ws-443",
+    groupId: "JP-LITE",
+    nodeId: "jp-edge-02",
+    protocol: "trojan",
+    transport: "ws",
+  };
+  assert.equal(formatNodeName("| {flag} {inbound}", noRegionSample), "| jp-ws-443");
+  assert.equal(formatNodeName("{inbound} - {region} |", noRegionSample), "jp-ws-443 -");
+  assert.equal(
+    formatNodeName("{inbound} {flag} {region} | {protocol}", noRegionSample),
+    "jp-ws-443 | Trojan",
+  );
+  // Default template returns empty string when inbound and group are both empty even if flag is set
+  assert.equal(
+    formatNodeName(DEFAULT_NODE_NAME_TEMPLATE, {
+      ...hkSample,
+      inboundTag: "",
+      groupId: "",
+    }),
+    "",
   );
 });
 

@@ -111,11 +111,6 @@ export const NODE_NAME_PREVIEW_SAMPLES: ReadonlyArray<{
   },
 ];
 
-type TemplateToken = {
-  isVar: boolean;
-  text: string;
-};
-
 type TemplateValidation = {
   valid: boolean;
   normalized: string;
@@ -143,65 +138,126 @@ const BRACKET_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ["【", "】"],
 ];
 
+function isGoSpace(ch: string): boolean {
+  const cp = ch.codePointAt(0) ?? 0;
+  if (
+    cp === 0x20 ||
+    (cp >= 0x09 && cp <= 0x0d) ||
+    cp === 0x85 ||
+    cp === 0xa0
+  ) {
+    return true;
+  }
+  return (
+    cp === 0x1680 ||
+    (cp >= 0x2000 && cp <= 0x200a) ||
+    cp === 0x2028 ||
+    cp === 0x2029 ||
+    cp === 0x202f ||
+    cp === 0x205f ||
+    cp === 0x3000
+  );
+}
+
+function trimGoSpaceLeft(value: string): string {
+  const chars = Array.from(value);
+  let start = 0;
+  while (start < chars.length && isGoSpace(chars[start])) start += 1;
+  return chars.slice(start).join("");
+}
+
+function trimGoSpaceRight(value: string): string {
+  const chars = Array.from(value);
+  let end = chars.length;
+  while (end > 0 && isGoSpace(chars[end - 1])) end -= 1;
+  return chars.slice(0, end).join("");
+}
+
+function trimGoSpace(value: string): string {
+  return trimGoSpaceRight(trimGoSpaceLeft(value));
+}
+
 function isSeparatorOnly(value: string): boolean {
   if (!value) return false;
   for (const ch of value) {
-    if (!/\s/.test(ch) && !SEPARATOR_CHARS.has(ch)) {
+    if (!isGoSpace(ch) && !SEPARATOR_CHARS.has(ch)) {
       return false;
     }
   }
   return true;
 }
 
-function isSpaceOnly(value: string): boolean {
-  return value.length > 0 && /^\s+$/.test(value);
+function stripEmptyBrackets(left: string, right: string): [string, string] {
+  const l = trimGoSpaceRight(left);
+  const r = trimGoSpaceLeft(right);
+  for (const [open, close] of BRACKET_PAIRS) {
+    if (l.endsWith(open) && r.startsWith(close)) {
+      return [l.slice(0, -open.length), r.slice(close.length)];
+    }
+  }
+  return [left, right];
 }
 
-function parseTemplateTokens(tpl: string): {
-  tokens: TemplateToken[];
+function cleanNodeName(value: string): string {
+  let stripped = "";
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) continue;
+    stripped += ch;
+  }
+  const fields: string[] = [];
+  let cur = "";
+  for (const ch of stripped) {
+    if (isGoSpace(ch)) {
+      if (cur) {
+        fields.push(cur);
+        cur = "";
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) fields.push(cur);
+  return fields.join(" ");
+}
+
+// Even positions are literals, odd positions are variable names (mirrors Go parseNodeName).
+function parseTemplateParts(tpl: string): {
+  parts: string[];
   unbalanced: boolean;
   unknownTokens: string[];
 } {
-  const tokens: TemplateToken[] = [];
+  const parts: string[] = [];
   const unknownTokens: string[] = [];
-  let literal = "";
-  let i = 0;
+  let rest = tpl;
 
-  while (i < tpl.length) {
-    const ch = tpl[i];
-    if (ch === "{") {
-      const close = tpl.indexOf("}", i + 1);
-      const nestedOpen = tpl.indexOf("{", i + 1);
-      if (close === -1 || (nestedOpen !== -1 && nestedOpen < close)) {
-        return { tokens: [], unbalanced: true, unknownTokens };
-      }
-      if (literal) {
-        tokens.push({ isVar: false, text: literal });
-        literal = "";
-      }
-      const name = tpl.slice(i + 1, close);
-      if (!KNOWN_VARIABLE_NAMES.has(name)) {
-        unknownTokens.push(`{${name}}`);
-      }
-      tokens.push({ isVar: true, text: name });
-      i = close + 1;
-      continue;
+  while (true) {
+    const open = rest.indexOf("{");
+    const literal = open === -1 ? rest : rest.slice(0, open);
+    if (literal.includes("}")) {
+      return { parts: [], unbalanced: true, unknownTokens };
     }
-    if (ch === "}") {
-      return { tokens: [], unbalanced: true, unknownTokens };
+    parts.push(literal);
+    if (open === -1) {
+      return { parts, unbalanced: false, unknownTokens };
     }
-    literal += ch;
-    i += 1;
+    const afterOpen = rest.slice(open + 1);
+    const close = afterOpen.indexOf("}");
+    const nestedOpen = afterOpen.indexOf("{");
+    if (close === -1 || (nestedOpen !== -1 && nestedOpen < close)) {
+      return { parts: [], unbalanced: true, unknownTokens };
+    }
+    const name = afterOpen.slice(0, close);
+    if (!KNOWN_VARIABLE_NAMES.has(name)) {
+      unknownTokens.push(`{${name}}`);
+    }
+    parts.push(name);
+    rest = afterOpen.slice(close + 1);
   }
-
-  if (literal) {
-    tokens.push({ isVar: false, text: literal });
-  }
-  return { tokens, unbalanced: false, unknownTokens };
 }
 
 export function validateNodeNameTemplate(raw: string): TemplateValidation {
-  const normalized = raw.trim();
+  const normalized = trimGoSpace(raw);
   if (!normalized) {
     return { valid: true, normalized: "", unknownTokens: [] };
   }
@@ -225,7 +281,7 @@ export function validateNodeNameTemplate(raw: string): TemplateValidation {
       };
     }
   }
-  const parsed = parseTemplateTokens(normalized);
+  const parsed = parseTemplateParts(normalized);
   if (parsed.unbalanced) {
     return {
       valid: false,
@@ -246,7 +302,7 @@ export function validateNodeNameTemplate(raw: string): TemplateValidation {
 }
 
 function normalizeProtocolDisplay(protocol: string): string {
-  const raw = protocol.trim();
+  const raw = trimGoSpace(protocol);
   switch (raw.toLowerCase()) {
     case "":
     case "vless":
@@ -271,7 +327,7 @@ function normalizeTransportDisplay(protocolLabel: string, transport: string): st
   if (protocolLabel === "SS" || protocolLabel === "Hysteria2") {
     return "";
   }
-  const raw = transport.trim();
+  const raw = trimGoSpace(transport);
   switch (raw.toLowerCase()) {
     case "":
     case "tcp":
@@ -289,22 +345,20 @@ function normalizeTransportDisplay(protocolLabel: string, transport: string): st
   }
 }
 
-type RenderItem =
-  | { kind: "nonEmpty"; text: string }
-  | { kind: "sep"; text: string }
-  | { kind: "emptyVar" };
-
 export function formatNodeName(tpl: string, sample: NodeNameSample): string {
   const checked = validateNodeNameTemplate(tpl);
   const effectiveTpl =
     checked.valid && checked.normalized ? checked.normalized : DEFAULT_NODE_NAME_TEMPLATE;
-  const { tokens } = parseTemplateTokens(effectiveTpl);
+  const { parts } = parseTemplateParts(effectiveTpl);
 
-  const inbound = sample.inboundTag.trim() || sample.groupId.trim();
-  const region = sample.region.trim();
-  const flag = sample.flag.trim();
-  const group = sample.groupId.trim();
-  const node = sample.nodeId.trim();
+  const group = trimGoSpace(sample.groupId);
+  const inbound = trimGoSpace(sample.inboundTag) || group;
+  if (effectiveTpl === DEFAULT_NODE_NAME_TEMPLATE && inbound === "") {
+    return "";
+  }
+  const region = trimGoSpace(sample.region);
+  const flag = trimGoSpace(sample.flag);
+  const node = trimGoSpace(sample.nodeId);
   const protocol = normalizeProtocolDisplay(sample.protocol);
   const transport = normalizeTransportDisplay(protocol, sample.transport);
 
@@ -318,115 +372,52 @@ export function formatNodeName(tpl: string, sample: NodeNameSample): string {
     transport,
   };
 
-  const resolved: { isVar: boolean; text: string }[] = tokens.map((tok, idx) => {
-    if (!tok.isVar) {
-      return { isVar: false, text: tok.text };
+  for (let i = 1; i < parts.length; i += 2) {
+    const name = parts[i];
+    let value = values[name] ?? "";
+    if (
+      name === "flag" &&
+      flag !== "" &&
+      i + 2 < parts.length &&
+      trimGoSpace(parts[i + 1]) === "" &&
+      parts[i + 2] === "inbound" &&
+      (inbound === flag || inbound.startsWith(`${flag} `))
+    ) {
+      value = "";
     }
-    let val = values[tok.text] ?? "";
-    if (tok.text === "flag" && val) {
-      let nextIdx = idx + 1;
-      if (
-        nextIdx < tokens.length &&
-        !tokens[nextIdx].isVar &&
-        isSpaceOnly(tokens[nextIdx].text)
-      ) {
-        nextIdx += 1;
-      }
-      if (
-        nextIdx < tokens.length &&
-        tokens[nextIdx].isVar &&
-        tokens[nextIdx].text === "inbound" &&
-        (inbound === val ||
-          inbound.startsWith(`${val} `) ||
-          inbound.startsWith(`${val} | `))
-      ) {
-        val = "";
-      }
-    }
-    return { isVar: true, text: val };
-  });
-
-  // Strip empty bracket pairs immediately wrapping an empty variable, e.g. "({transport})".
-  for (let i = 1; i + 1 < resolved.length; i += 1) {
-    if (!resolved[i].isVar || resolved[i].text !== "") continue;
-    if (resolved[i - 1].isVar || resolved[i + 1].isVar) continue;
-    const left = resolved[i - 1].text;
-    const right = resolved[i + 1].text;
-    for (const [open, close] of BRACKET_PAIRS) {
-      const leftTrim = left.trimEnd();
-      const rightTrim = right.trimStart();
-      if (leftTrim.endsWith(open) && rightTrim.startsWith(close)) {
-        resolved[i - 1].text = leftTrim.slice(0, -open.length);
-        resolved[i + 1].text = rightTrim.slice(close.length);
-        break;
-      }
+    parts[i] = value;
+    if (value === "") {
+      [parts[i - 1], parts[i + 1]] = stripEmptyBrackets(
+        parts[i - 1],
+        parts[i + 1],
+      );
     }
   }
 
-  const items: RenderItem[] = [];
-  for (const tok of resolved) {
-    if (tok.isVar) {
-      if (tok.text === "") {
-        items.push({ kind: "emptyVar" });
-      } else {
-        items.push({ kind: "nonEmpty", text: tok.text });
+  // Hold separators across empty variables until the next non-empty fragment (matches Go FormatNodeName).
+  let out = "";
+  let sep = "";
+  for (let i = 0; i < parts.length; i += 1) {
+    const p = parts[i];
+    if (p === "") continue;
+    if (i % 2 === 0 && i > 0 && isSeparatorOnly(p)) {
+      if (
+        out.length > 0 &&
+        (sep === "" || (trimGoSpace(sep) === "" && trimGoSpace(p) !== ""))
+      ) {
+        sep = p;
       }
-    } else if (tok.text !== "") {
-      if (isSeparatorOnly(tok.text)) {
-        items.push({ kind: "sep", text: tok.text });
-      } else {
-        items.push({ kind: "nonEmpty", text: tok.text });
-      }
-    }
-  }
-
-  // Collapse adjacent emptyVar / separator items cleanly.
-  const out: string[] = [];
-  let idx = 0;
-  let hasContent = false;
-  while (idx < items.length) {
-    const cur = items[idx];
-    if (cur.kind === "nonEmpty") {
-      out.push(cur.text);
-      hasContent = true;
-      idx += 1;
       continue;
     }
-    // Gather contiguous run of sep / emptyVar.
-    let end = idx;
-    let sawEmptyVar = false;
-    const seps: string[] = [];
-    while (end < items.length && items[end].kind !== "nonEmpty") {
-      const item = items[end];
-      if (item.kind === "emptyVar") {
-        sawEmptyVar = true;
-      } else if (item.kind === "sep") {
-        seps.push(item.text);
-      }
-      end += 1;
-    }
-    const hasAfter = end < items.length;
-    if (!sawEmptyVar) {
-      out.push(...seps);
-    } else if (!hasContent || !hasAfter) {
-      // Drop leading/trailing separators attached to empty variables.
-    } else if (seps.length > 0) {
-      const chosen =
-        seps.length >= 2 && isSpaceOnly(seps[0]) && !isSpaceOnly(seps[1])
-          ? seps[1]
-          : seps[0];
-      out.push(chosen);
-    }
-    idx = end;
+    out += sep;
+    sep = "";
+    out += p;
+  }
+  if (parts[parts.length - 1] !== "") {
+    out += sep;
   }
 
-  const cleaned = out
-    .join("")
-    .replace(/[\x00-\x1f\x7f]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  return cleaned || inbound;
+  return cleanNodeName(out) || cleanNodeName(inbound);
 }
 
 export function insertVariableToken(
@@ -445,8 +436,8 @@ export function insertVariableToken(
       : start;
   const before = value.slice(0, start);
   const after = value.slice(end);
-  const needLeadingSpace = before.endsWith("}") && !before.endsWith(" ");
-  const needTrailingSpace = after.startsWith("{") && !after.startsWith(" ");
+  const needLeadingSpace = before.endsWith("}");
+  const needTrailingSpace = after.startsWith("{");
   const inserted = `${needLeadingSpace ? " " : ""}${token}${needTrailingSpace ? " " : ""}`;
   const nextValue = `${before}${inserted}${after}`;
   const cursor = before.length + (needLeadingSpace ? 1 : 0) + token.length;

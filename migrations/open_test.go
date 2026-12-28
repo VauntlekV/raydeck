@@ -7,8 +7,20 @@ import (
 	"testing/fstest"
 
 	"raydeck/migrations"
+	"raydeck/migrations/agent"
 	"raydeck/migrations/controller"
 )
+
+func TestAgentRoutingStrategy(t *testing.T) {
+	db, err := migrations.Open(":memory:", agent.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("INSERT INTO managed_routing(id,prev_domain_strategy) VALUES(1,'AsIs')"); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestForeignKeyFailureRollsBackBatch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rollback.db")

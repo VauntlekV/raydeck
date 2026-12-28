@@ -97,6 +97,8 @@ Agent 主动连接主控，采用 TLS 1.3 双向认证。主控按验证通过�
 ## 全局出口、有序路由与遥测（`routing-v1` / `telemetry-v1`）
 
 - **路由发布（`routing-v1`）**：配置 `RAYDECK_CONFIG_DIR` 时声明，实际发布与探测随 `-config-publisher` 装配。`GET /v1/config` 返回互斥的 `routing` 对象（含 SHA-256 `hash`、`outbounds` 与按 `(priority, id)` 排序的 `rules`，车友条件在主控解析为 `raydeck-<assignment_id>@local.invalid`；当节点默认兜底出口非 `direct` 且本机可用时，主控在末尾追加 `ruleId: "default-outbound"`、`network: "tcp,udp"` 兜底规则）。Agent 合并时保持 `direct` 居首，保留 `block` 与本地出口，规则顺序为 **API → 默认拦截（`raydeck:default-block-*`）→ 落地专属（`raydeck-exit:*`）→ 普通线路分流（其余 `raydeck:*`）→ 其他本地规则 → 节点默认兜底（`raydeck:default-outbound`）**，并兼容展开旧版单服务器/单用户嵌套出口。
+- **默认出口（`routing-default-outbound-v1`）** 与 `config-v1`、`routing-v1` 一同协商。只有声明三项能力的节点才能接收含 `default-outbound` 的发布。重连降级后，主控保留待发布任务，GET 返回 `version = 0` 并省略路由载荷，POST 回执返回 409。重新协商成功后可继续领取。普通路由仍兼容旧节点。
+- 为避免兜底规则提前匹配、跳过域名解析后的 IP 分流，Agent 在启用默认兜底或双栈落地分流时将 `routing.domainStrategy` 设为 `IPOnDemand`。两者分别记录首次启用前的策略，最后一方停用时仅在当前值仍为 `IPOnDemand` 时恢复原值，空值按 `IPIfNonMatch` 处理。
 - **出口探测与遥测（`telemetry-v1`）**：`probeRequested` 独立于版本号，于首次建连、重连、发布成功或手动探测时上报 `POST /v1/routing-status`（外部出口并发 TCP 探测，3 秒超时，仅测连通性；内置出口返回 `0`，失败或纯 UDP 返回 `-1`）。
   - 协商 `telemetry-v1` 后，有非内置出口的在线节点默认每 30 秒自动探测上报（`RAYDECK_ROUTING_PROBE_SECS` 可调，1–4 按 5 秒计，0 关闭定时任务但保留事件触发）。
   - 协议 1.4 的 `outbounds[]`（`OutboundProbe`）支持四个可选统计字段：最近 20 次 TCP 探测窗口的 `samples`（1–20）与 `loss`（0–100，保留一位小数，内置/WireGuard/无 TCP 目标省略），以及由本机 Xray 出站统计（合并路由时自动开启 `statsOutboundUplink`/`Downlink`）算得的 `txBps`（前置→落地）与 `rxBps`（落地→前置），单位 B/s。非法或越界值返回 400，旧时间戳返回 204 保留原记录。

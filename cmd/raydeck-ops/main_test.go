@@ -70,6 +70,40 @@ func TestRecovery(t *testing.T) {
 		})
 	}
 }
+func TestAgentHistoricalRecovery(t *testing.T) {
+	names, err := fs.Glob(agent.Files, "*.sql")
+	must(t, err)
+	files := fstest.MapFS{}
+	for i, name := range names[:len(names)-1] {
+		data, err := agent.Files.ReadFile(name)
+		must(t, err)
+		files[name] = &fstest.MapFile{Data: data}
+		version := i + 1
+		if version < 5 {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "live.db")
+			db, err := migrations.Open(path, files)
+			must(t, err)
+			exec(t, db, "INSERT INTO grants VALUES('a',1,1,999,100,0,0,0,0,0)")
+			must(t, db.Close())
+			backup, restore := filepath.Join(dir, "backup"), filepath.Join(dir, "restore")
+			must(t, run([]string{"backup", "agent", path, backup}))
+			must(t, run([]string{"restore", "agent", backup, restore}))
+			db, err = standalone(filepath.Join(restore, "agent.db"))
+			must(t, err)
+			defer db.Close()
+			var schema, quota int
+			must(t, db.QueryRow("SELECT user_version, quota FROM pragma_user_version, grants WHERE assignment='a'").Scan(&schema, &quota))
+			if schema != version || quota != 100 {
+				t.Fatalf("restored schema=%d quota=%d", schema, quota)
+			}
+		})
+	}
+}
+
 func TestUpgradeRollback(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "old.db")

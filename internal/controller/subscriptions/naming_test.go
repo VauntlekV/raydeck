@@ -54,7 +54,7 @@ func TestRegionFlag(t *testing.T) {
 	}
 }
 
-func TestNodeDisplayName(t *testing.T) {
+func TestDefaultNodeName(t *testing.T) {
 	for _, tc := range []struct{ region, tag, fallback, want string }{
 		{"HK", " foo ", "group", "🇭🇰 foo"},
 		{"HK", "  ", " group ", "🇭🇰 group"},
@@ -62,9 +62,23 @@ func TestNodeDisplayName(t *testing.T) {
 		{"", " tag ", "group", "tag"},
 		{"unknown", "", " group ", "group"},
 		{"JP", "", " ", ""},
+		{"JP", "", "", ""},
 	} {
-		if got := NodeDisplayName(tc.region, tc.tag, tc.fallback); got != tc.want {
+		if got := FormatNodeName(DefaultNodeNameTemplate, NodeNameContext{Region: tc.region, InboundTag: tc.tag, GroupID: tc.fallback}); got != tc.want {
 			t.Errorf("%+v got %q", tc, got)
+		}
+	}
+}
+
+func TestNodeNameWithoutRegion(t *testing.T) {
+	ctx := NodeNameContext{InboundTag: "jp-ws-443", Protocol: "trojan"}
+	for tpl, want := range map[string]string{
+		"| {flag} {inbound}":                     "| jp-ws-443",
+		"{inbound} - {region} |":                 "jp-ws-443 -",
+		"{inbound} {flag} {region} | {protocol}": "jp-ws-443 | Trojan",
+	} {
+		if got := FormatNodeName(tpl, ctx); got != want {
+			t.Errorf("%q got %q want %q", tpl, got, want)
 		}
 	}
 }

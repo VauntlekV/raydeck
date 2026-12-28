@@ -597,6 +597,7 @@ export type NodeDetailHostedExit = {
 
 export type NodeDetailRouting = {
   routingCapable: boolean;
+  defaultOutboundCapable?: boolean;
   syncState: "applied" | "pending" | "failed" | "dirty" | "unsupported";
   releaseVersion: number;
   reportedAt: number;
@@ -839,6 +840,7 @@ export type DesiredRuleView = {
 export type NodeRoutingView = {
   nodeId: string;
   routingCapable: boolean;
+  defaultOutboundCapable?: boolean;
   syncState: "applied" | "pending" | "failed" | "dirty" | "unsupported";
   desiredHash: string;
   appliedHash: string;

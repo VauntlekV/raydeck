@@ -61,6 +61,8 @@ const errorMessages: Record<string, string> = {
     "该服务器 Agent 版本过旧，暂不支持不限量流量或长期有效车位，请先升级该节点 Agent。",
   routing_unsupported:
     "服务器未启用出口路由同步。请升级 Agent 并启用本机配置发布。",
+  routing_default_outbound_unsupported:
+    "该服务器 Agent 版本过旧，暂不支持自定义默认出口，请先升级该节点 Agent。",
   core_unsupported:
     "服务器 Agent 暂未支持 Xray 核心管理（core-v1）。请升级该服务器 Agent。",
   telemetry_unsupported:

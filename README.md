@@ -72,7 +72,7 @@ Go 主控内嵌 React 管理台，通过 Protocol v1.4 与线路机上的 [Rust 
 | `internal/controller` | 主控业务模块（管理 API、节点调度、接入鉴权、订阅渲染、账本入账与配置校验） |
 | `internal/protocol` · `internal/shared` | Protocol v1.4 的 Go 类型定义与 UTC+8 自然月计费纯规则 |
 | `frontend` | 正式管理台（React 19 + TypeScript + Vite），构建产物直接嵌入主控二进制 |
-| `migrations/controller` · `migrations/agent` | 两端独立 SQLite 迁移历史（当前基线：主控 `030`、Agent `008`） |
+| `migrations/controller` · `migrations/agent` | 两端独立 SQLite 迁移历史（当前基线：主控 `032`、Agent `009`） |
 | `configs` · `deploy` | 脱敏配置示例、主控/Agent 安装脚本、Xray 原子发布脚本与更新服务 |
 | `assets` · `tests` | 品牌图标与双主题 SVG、集成测试、端到端场景与通信开销复验脚本 |
 

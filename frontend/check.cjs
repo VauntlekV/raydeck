@@ -618,6 +618,33 @@ function totp(key, offset = 0) {
     const allLandingRows = page.locator(".rule-drop-row").filter({ hasText: "geosite:category-ai-!cn" });
     if ((await allLandingRows.count()) !== 0)
       throw Error(`expected 0 global rules for split landing rule, got ${await allLandingRows.count()}`);
+
+    // Default fallback outbound: single-node set, unattached skip + quick re-attach, batch set, and reset to direct
+    await page.locator(".routing-node-tabs").getByRole("button", { name: /demo/ }).click();
+    const demoFallbackSelect = page.getByLabel("demo 默认出口");
+    await demoFallbackSelect.selectOption("us-test");
+    await wait("已将 demo 默认出口改为 us-test（同步后生效）");
+    await page.locator(".fallback-bar .fallback-slot-select > span.mono").getByText("us-test", { exact: false }).waitFor();
+    // Detach us-test from demo so default outbound becomes skipped, then re-attach atomically via 部署该出口
+    await page.locator(".outbound-unit").filter({ hasText: "美国测试落地" }).first().click();
+    await page.locator(".modal-box").getByRole("button", { name: /demo/ }).click();
+    await click("保存并部署");
+    await click("关闭");
+    await page.locator(".fallback-bar").getByText("已跳过（同步后回退 direct）", { exact: false }).waitFor();
+    await page.locator(".fallback-bar").getByRole("button", { name: "部署该出口" }).click();
+    await wait("已将 demo 默认出口改为 us-test（同步后生效）");
+    await page.locator(".fallback-bar").getByText("已跳过（同步后回退 direct）", { exact: false }).waitFor({ state: "detached" });
+    await page.locator(".fallback-bar").getByRole("button", { name: "恢复直连" }).click();
+    await wait("已将 demo 默认出口恢复为 direct（同步后生效）");
+    // Batch update default outbound from global tab, then restore direct
+    await page.locator(".routing-node-tabs").getByRole("button", { name: /全部/ }).click();
+    const globalFallbackSelect = page.getByLabel("统一修改默认出口");
+    page.once("dialog", (d) => d.accept());
+    await globalFallbackSelect.selectOption("block");
+    await page.getByText(/已将 \d+ 台服务器默认出口改为 block（同步后生效）/).first().waitFor();
+    page.once("dialog", (d) => d.accept());
+    await globalFallbackSelect.selectOption("direct");
+    await page.getByText(/已将 \d+ 台服务器默认出口恢复为 direct（同步后生效）/).first().waitFor();
     await page.locator(".rule-drop-row").filter({ hasText: "禁止 BT 下载" }).first().waitFor();
 
     // 8. Members & Seats: full lifecycle

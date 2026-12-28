@@ -513,15 +513,7 @@ impl Agent {
         self.recover_rollback().await?;
         let db = &self.db;
         let mut root = reconcile_specs(db, &mut m.cfg)?;
-        let previous: String = if v.routing.is_some() {
-            db.query_row(
-                "SELECT coalesce((SELECT outbound_tags FROM managed_routing WHERE id=1),'[]')",
-                [],
-                |r| r.get(0),
-            )?
-        } else {
-            String::new()
-        };
+        let mut routing_prev = None;
         let full = v.routing.is_none()
             && v.inbound.is_none()
             && v.remove_inbound.is_none()
@@ -548,23 +540,33 @@ impl Agent {
             ensure!(v.body.is_empty());
             if let Some(sync) = &v.exit_sync {
                 ensure!(v.routing.is_none() && v.inbound.is_none() && v.remove_inbound.is_none());
-                let (ins, outs, prev): (String, String, Option<String>) = db.query_row(
-                    "SELECT coalesce(inbound_tags,'[]'),coalesce(outbound_tags,'[]'),prev_domain_strategy FROM (SELECT 1) LEFT JOIN managed_exits_state ON id=1",
-                    [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+                let (ins, outs, prev, routing): (String, String, Option<String>, Option<String>) = db.query_row(
+                    "SELECT coalesce(inbound_tags,'[]'),coalesce(outbound_tags,'[]'),prev_domain_strategy,(SELECT prev_domain_strategy FROM managed_routing WHERE id=1) FROM (SELECT 1) LEFT JOIN managed_exits_state ON id=1",
+                    [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
                 )?;
                 exit_tags = Some(sync.patch(
                     &mut root,
                     &serde_json::from_str::<Vec<String>>(&ins)?,
                     &serde_json::from_str::<Vec<String>>(&outs)?,
                     prev.as_deref(),
+                    routing.as_deref(),
                 )?);
             } else if let Some(tag) = &v.remove_inbound {
                 ensure!(v.routing.is_none() && v.inbound.is_none());
                 absent = !inbound::remove(&mut root, tag, &m.cfg.inbounds)?;
             } else if let Some(spec) = &v.routing {
                 ensure!(v.inbound.is_none());
+                let (previous, prev, exits): (String, Option<String>, Option<String>) = db.query_row(
+                    "SELECT coalesce(outbound_tags,'[]'),prev_domain_strategy,(SELECT prev_domain_strategy FROM managed_exits_state WHERE id=1) FROM (SELECT 1) LEFT JOIN managed_routing ON id=1",
+                    [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+                )?;
                 let tags: Option<Vec<String>> = serde_json::from_str(&previous)?;
-                spec.patch(&mut root, &tags.unwrap_or_default())?;
+                routing_prev = spec.patch(
+                    &mut root,
+                    &tags.unwrap_or_default(),
+                    prev.as_deref(),
+                    exits.as_deref(),
+                )?;
             } else if let Some(edit) = &v.inbound {
                 let (index, allowed) = approved_inbound(
                     &m.cfg,
@@ -662,8 +664,12 @@ impl Agent {
         }
         if let Some(spec) = &v.routing {
             db.execute(
-                "INSERT OR REPLACE INTO managed_routing VALUES(1,?,?)",
-                (serde_json::to_string(&spec.tags())?, &spec.hash),
+                "INSERT OR REPLACE INTO managed_routing VALUES(1,?,?,?)",
+                (
+                    serde_json::to_string(&spec.tags())?,
+                    &spec.hash,
+                    routing_prev,
+                ),
             )?;
         } else if let (Some(sync), Some((ins, outs, prev))) = (&v.exit_sync, exit_tags) {
             db.execute(

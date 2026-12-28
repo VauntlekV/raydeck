@@ -1,6 +1,6 @@
 # Raydeck Rust Agent
 
-`raydeck-agent` 在 Linux 线路机或落地机上托管专用原版 Xray，通过 [Protocol v1.4](../docs/protocol/README.md) 主动连接 Go 主控。它使用 `rustls` 建立 mTLS 连接，使用 `rusqlite` 维护本机原始账本；编译时内置 SQLite 与 [Agent 迁移](../migrations/agent)（当前基线 `008`），musl 静态产物无需系统动态库。Xray 独立安装，标准[安装器](../deploy/install-agent.sh)使用 Xray `26.12.22`。
+`raydeck-agent` 在 Linux 线路机或落地机上托管专用原版 Xray，通过 [Protocol v1.4](../docs/protocol/README.md) 主动连接 Go 主控。它使用 `rustls` 建立 mTLS 连接，使用 `rusqlite` 维护本机原始账本；编译时内置 SQLite 与 [Agent 迁移](../migrations/agent)（当前基线 `009`），musl 静态产物无需系统动态库。Xray 独立安装，标准[安装器](../deploy/install-agent.sh)使用 Xray `26.12.22`。
 
 ## 本地构建
 

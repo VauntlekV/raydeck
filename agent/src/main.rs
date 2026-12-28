@@ -248,6 +248,7 @@ impl Agent {
         if self.runtime.is_some() {
             if !self.dir.as_os_str().is_empty() {
                 caps.push("routing-v1");
+                caps.push("routing-default-outbound-v1");
                 if !self.publisher.is_empty() {
                     caps.push("exit-v1");
                     caps.extend(["inbound-v1", "inbound-v2"]);

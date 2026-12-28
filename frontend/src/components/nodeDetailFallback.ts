@@ -262,13 +262,15 @@ export function buildFallbackDetail(
     hostedExits,
     routing: {
       routingCapable: Boolean(routingView?.routingCapable ?? node.routingCapable),
-      syncState: routingView?.syncState ?? (node.routingCapable ? "applied" : "unsupported"),
+      defaultOutboundCapable: routingView?.defaultOutboundCapable,
+      syncState:
+        routingView?.syncState ?? (node.routingCapable ? "dirty" : "unsupported"),
       releaseVersion: routingView?.releaseVersion ?? 0,
       reportedAt: routingView?.reportedAt ?? 0,
       probePending: Boolean(routingView?.probePending),
       lastError: routingView?.lastError ?? "",
-      defaultOutbound: routingView?.defaultOutbound || "direct",
-      defaultOutboundActive: routingView?.defaultOutboundActive ?? true,
+      defaultOutbound: routingView?.defaultOutbound,
+      defaultOutboundActive: routingView?.defaultOutboundActive,
       defaultOutboundSkipReason: routingView?.defaultOutboundSkipReason || "",
       rules: fallbackRules,
     },

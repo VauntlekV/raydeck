@@ -112,7 +112,9 @@ func TestRoutingDefaultsUpgrade(t *testing.T) {
 func TestDefaultOutbound(t *testing.T) {
 	now := time.Now()
 	s, h := extensionService(t, &now)
-	portalExec(t, s, "INSERT INTO nodes(id,major,minor,last_seen) VALUES('n',1,4,1)")
+	portalExec(t, s, `INSERT INTO nodes(id,major,minor,last_seen) VALUES('n',1,4,1);
+ INSERT INTO routing_publishers VALUES('n');
+ INSERT INTO routing_default_outbound_publishers VALUES('n')`)
 	node := "n"
 	put := func(body string, status int) {
 		t.Helper()
@@ -128,7 +130,7 @@ func TestDefaultOutbound(t *testing.T) {
 			}
 		}
 		d := detail.Routing
-		if view.DefaultOutbound != tag || view.DefaultOutboundActive != (reason == "") || view.DefaultOutboundSkipReason != reason ||
+		if !view.DefaultOutboundCapable || !d.DefaultOutboundCapable || view.DefaultOutbound != tag || view.DefaultOutboundActive != (reason == "") || view.DefaultOutboundSkipReason != reason ||
 			d.DefaultOutbound != tag || d.DefaultOutboundActive != view.DefaultOutboundActive || d.DefaultOutboundSkipReason != reason {
 			t.Fatal(view, d)
 		}

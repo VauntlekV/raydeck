@@ -109,11 +109,11 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 		firewallStatus(w, tx, node, firewall, bodySize, valid)
 		return
 	}
-	var capable, probe, carrier bool
+	var capable, defaultOutbound, probe, carrier bool
 	var sni int64
-	if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM routing_publishers WHERE node=?1),EXISTS(SELECT 1 FROM node_routing_status WHERE node_id=?1 AND probe_requested_at>reported_at),
+	if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM routing_publishers WHERE node=?1),EXISTS(SELECT 1 FROM routing_default_outbound_publishers WHERE node=?1),EXISTS(SELECT 1 FROM node_routing_status WHERE node_id=?1 AND probe_requested_at>reported_at),
  EXISTS(SELECT 1 FROM node_carrier_routes WHERE node_id=?1 AND probe_requested_at>probed_at AND EXISTS(SELECT 1 FROM telemetry_publishers WHERE node=?1)),
- coalesce((SELECT probe_requested_at FROM node_sni_probes JOIN sni_probe_publishers ON node=node_id WHERE node_id=?1 AND probe_requested_at>probed_at),0)`, node).Scan(&capable, &probe, &carrier, &sni) != nil {
+ coalesce((SELECT probe_requested_at FROM node_sni_probes JOIN sni_probe_publishers ON node=node_id WHERE node_id=?1 AND probe_requested_at>probed_at),0)`, node).Scan(&capable, &defaultOutbound, &probe, &carrier, &sni) != nil {
 		w.WriteHeader(500)
 		return
 	}
@@ -167,6 +167,10 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 		}
 		if e == nil && routing != "" {
 			e = json.Unmarshal([]byte(routing), &v.Routing)
+			if e == nil && !defaultOutbound && v.Routing != nil && v.Routing.RequiresDefaultOutbound() {
+				v.Version = 0
+				v.Routing = nil
+			}
 		}
 		if e == nil && data != "" {
 			e = json.Unmarshal([]byte(data), &v.Inbound)
@@ -227,6 +231,25 @@ func (s Service) configuration(w http.ResponseWriter, r *http.Request) {
 		if edit.RequiresV2() {
 			w.WriteHeader(409)
 			return
+		}
+	}
+	if !defaultOutbound {
+		e = tx.QueryRowContext(ctx, `SELECT payload FROM routing_edits JOIN releases USING(node,version)
+ WHERE node=? AND version=? AND state='pending'`, node, v.Version).Scan(&payload)
+		if e != nil && e != sql.ErrNoRows {
+			w.WriteHeader(500)
+			return
+		}
+		if e == nil {
+			var edit protocol.RoutingSync
+			if json.Unmarshal([]byte(payload), &edit) != nil {
+				w.WriteHeader(500)
+				return
+			}
+			if edit.RequiresDefaultOutbound() {
+				w.WriteHeader(409)
+				return
+			}
 		}
 	}
 	state := "failed"

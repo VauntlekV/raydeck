@@ -68,7 +68,8 @@ impl Sync {
         root: &mut Value,
         prev_inbounds: &[String],
         prev_outbounds: &[String],
-        prev_domain_strategy: Option<&str>,
+        own_prev: Option<&str>,
+        other_prev: Option<&str>,
     ) -> Result<(Vec<String>, Vec<String>, Option<String>)> {
         ensure!(root.is_object() && (root["routing"].is_null() || root["routing"].is_object()));
         let mut ins = rows(&root["inbounds"])?.to_vec();
@@ -165,25 +166,8 @@ impl Sync {
         }
         root["inbounds"] = Value::Array(ins);
         root["outbounds"] = Value::Array(outs);
-        let current = string(&root["routing"]["domainStrategy"]);
-        let previous = if dual {
-            let original = prev_domain_strategy.unwrap_or(current).to_owned();
-            root["routing"]["domainStrategy"] = json!("IPOnDemand");
-            Some(original)
-        } else {
-            if let Some(original) = prev_domain_strategy {
-                if current == "IPOnDemand" {
-                    root["routing"]["domainStrategy"] = json!(if original.is_empty() {
-                        "IPIfNonMatch"
-                    } else {
-                        original
-                    });
-                }
-            } else if current.is_empty() {
-                root["routing"]["domainStrategy"] = json!("IPIfNonMatch");
-            }
-            None
-        };
+        let previous =
+            crate::routing::domain_strategy(&mut root["routing"], dual, own_prev, other_prev);
         crate::routing::order_rules(&mut rules, string(&root["api"]["tag"]));
         root["routing"]["rules"] = Value::Array(rules);
         Ok((itags, otags, previous))

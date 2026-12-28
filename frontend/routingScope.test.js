@@ -17,22 +17,22 @@ const sampleRules = [
   { id: "r4", priority: 4, nodeIds: ["hk-1", "jp-1", "sg-1"] },
 ];
 
-test("filterRulesForScope returns global shared-by-all or single-node rules", () => {
+test("filterRulesForScope returns global shared-by-all or single-node rules (including node literally named 'all')", () => {
   const allNodes = ["hk-1", "jp-1", "sg-1"];
   assert.deepEqual(
-    filterRulesForScope(sampleRules, "all", allNodes).map((r) => r.id),
+    filterRulesForScope(sampleRules, null, allNodes).map((r) => r.id),
     ["r4"],
   );
   assert.deepEqual(
-    filterRulesForScope(sampleRules, "all", ["hk-1", "jp-1"]).map((r) => r.id),
+    filterRulesForScope(sampleRules, null, ["hk-1", "jp-1"]).map((r) => r.id),
     ["r1", "r4"],
   );
   assert.deepEqual(
-    filterRulesForScope(sampleRules, "all", ["hk-1", "jp-1", "sg-1", "us-1"]),
+    filterRulesForScope(sampleRules, null, ["hk-1", "jp-1", "sg-1", "us-1"]),
     [],
   );
   assert.deepEqual(
-    filterRulesForScope(sampleRules, "all", []).map((r) => r.id),
+    filterRulesForScope(sampleRules, null, []).map((r) => r.id),
     ["r1", "r2", "r3", "r4"],
   );
   assert.deepEqual(
@@ -44,13 +44,23 @@ test("filterRulesForScope returns global shared-by-all or single-node rules", ()
     ["r1", "r3", "r4"],
   );
   assert.deepEqual(filterRulesForScope(sampleRules, "us-1", allNodes), []);
+  // Real node named "all" must not be confused with global scope (null)
+  const rulesWithAllNode = [
+    { id: "only-all", priority: 1, nodeIds: ["all"] },
+    { id: "only-hk", priority: 2, nodeIds: ["hk-1"] },
+  ];
+  assert.deepEqual(
+    filterRulesForScope(rulesWithAllNode, "all", ["all", "hk-1"]).map((r) => r.id),
+    ["only-all"],
+  );
 });
 
 test("isSharedRuleOnNode detects shared vs node-only rules", () => {
   assert.equal(isSharedRuleOnNode({ nodeIds: ["hk-1", "jp-1"] }, "hk-1"), true);
   assert.equal(isSharedRuleOnNode({ nodeIds: ["hk-1"] }, "hk-1"), false);
   assert.equal(isSharedRuleOnNode({ nodeIds: ["hk-1", "jp-1"] }, "us-1"), false);
-  assert.equal(isSharedRuleOnNode({ nodeIds: ["hk-1", "jp-1"] }, "all"), false);
+  assert.equal(isSharedRuleOnNode({ nodeIds: ["hk-1", "jp-1"] }, null), false);
+  assert.equal(isSharedRuleOnNode({ nodeIds: ["all", "hk-1"] }, "all"), true);
 });
 
 test("buildReorderedRuleIds moves narrower rules without disturbing other nodes", () => {
@@ -171,17 +181,23 @@ test("summarizeRuleNodes formats empty, single, all-edges, and subset scopes", (
   );
 });
 
-test("summarizeDefaultOutbounds handles empty, uniform, and mixed defaults", () => {
+test("summarizeDefaultOutbounds handles empty, uniform, skipped, unsupported, unknown, and mixed defaults", () => {
   const map = new Map([
-    ["hk-1", { defaultOutbound: "jp-exit" }],
-    ["jp-1", { defaultOutbound: "direct" }],
-    ["sg-1", { defaultOutbound: "direct" }],
-    ["us-1", { defaultOutbound: "block" }],
+    ["hk-1", { defaultOutbound: "jp-exit", defaultOutboundActive: true, defaultOutboundCapable: true }],
+    ["jp-1", { defaultOutbound: "direct", defaultOutboundActive: true, defaultOutboundCapable: true }],
+    ["sg-1", { defaultOutbound: "direct", defaultOutboundActive: true, defaultOutboundCapable: true }],
+    ["us-1", { defaultOutbound: "block", defaultOutboundActive: true, defaultOutboundCapable: true }],
+    ["skip-1", { defaultOutbound: "jp-exit", defaultOutboundActive: false, defaultOutboundSkipReason: "本机未分配该出口", defaultOutboundCapable: true }],
+    ["old-1", { defaultOutbound: "jp-exit", defaultOutboundActive: true, defaultOutboundCapable: false }],
   ]);
 
   assert.deepEqual(summarizeDefaultOutbounds([], map), {
     kind: "empty",
     tag: "direct",
+    allActive: true,
+    skippedCount: 0,
+    unsupportedCount: 0,
+    unknownCount: 0,
     counts: [],
     label: "direct",
   });
@@ -189,13 +205,63 @@ test("summarizeDefaultOutbounds handles empty, uniform, and mixed defaults", () 
   assert.deepEqual(summarizeDefaultOutbounds(["jp-1", "sg-1"], map), {
     kind: "uniform",
     tag: "direct",
+    allActive: true,
+    skippedCount: 0,
+    unsupportedCount: 0,
+    unknownCount: 0,
     counts: [{ tag: "direct", count: 2 }],
     label: "direct",
+  });
+
+  // Unattached default outbound must not be treated as uniform active "jp-exit"
+  assert.deepEqual(summarizeDefaultOutbounds(["hk-1", "skip-1"], map), {
+    kind: "mixed",
+    tag: "",
+    allActive: false,
+    skippedCount: 1,
+    unsupportedCount: 0,
+    unknownCount: 0,
+    counts: [
+      { tag: "jp-exit", count: 1 },
+      { tag: "direct", count: 1 },
+    ],
+    label: "1 台走 jp-exit · 1 台走 direct · 1 台未部署已跳过",
+  });
+
+  // Old agent without defaultOutboundCapable must not be treated as uniform active
+  assert.deepEqual(summarizeDefaultOutbounds(["hk-1", "old-1"], map), {
+    kind: "mixed",
+    tag: "",
+    allActive: false,
+    skippedCount: 0,
+    unsupportedCount: 1,
+    unknownCount: 0,
+    counts: [
+      { tag: "jp-exit", count: 1 },
+      { tag: "direct", count: 1 },
+    ],
+    label: "1 台走 jp-exit · 1 台走 direct · 1 台需升级 Agent",
+  });
+
+  // Missing routing view must not be misreported as confirmed direct
+  assert.deepEqual(summarizeDefaultOutbounds(["missing-1"], map), {
+    kind: "unknown",
+    tag: "",
+    allActive: false,
+    skippedCount: 0,
+    unsupportedCount: 0,
+    unknownCount: 1,
+    counts: [],
+    label: "路由状态未就绪",
   });
 
   assert.deepEqual(summarizeDefaultOutbounds(["hk-1", "jp-1", "sg-1"], map), {
     kind: "mixed",
     tag: "",
+    allActive: false,
+    skippedCount: 0,
+    unsupportedCount: 0,
+    unknownCount: 0,
     counts: [
       { tag: "direct", count: 2 },
       { tag: "jp-exit", count: 1 },
@@ -208,6 +274,10 @@ test("summarizeDefaultOutbounds handles empty, uniform, and mixed defaults", () 
     {
       kind: "mixed",
       tag: "",
+      allActive: false,
+      skippedCount: 0,
+      unsupportedCount: 0,
+      unknownCount: 0,
       counts: [
         { tag: "direct", count: 2 },
         { tag: "block", count: 1 },

@@ -133,6 +133,34 @@ fn rule_fields(v: &Value, report: bool) -> Result<Value> {
     }
     Ok(out)
 }
+pub(crate) fn domain_strategy(
+    routing: &mut Value,
+    needed: bool,
+    own_prev: Option<&str>,
+    other_prev: Option<&str>,
+) -> Option<String> {
+    let current = string(&routing["domainStrategy"]);
+    if needed {
+        let original = own_prev.or(other_prev).unwrap_or(current).to_owned();
+        routing["domainStrategy"] = json!("IPOnDemand");
+        return Some(original);
+    }
+    if other_prev.is_none() {
+        if current == "IPOnDemand"
+            && let Some(original) = own_prev
+        {
+            routing["domainStrategy"] = json!(if original.is_empty() {
+                "IPIfNonMatch"
+            } else {
+                original
+            });
+        } else if current.is_empty() {
+            routing["domainStrategy"] = json!("IPIfNonMatch");
+        }
+    }
+    None
+}
+
 impl Sync {
     pub fn tags(&self) -> Vec<&str> {
         self.outbounds
@@ -141,7 +169,13 @@ impl Sync {
             .map(|o| o.tag.as_str())
             .collect()
     }
-    pub fn patch(&self, root: &mut Value, previous: &[String]) -> Result<()> {
+    pub fn patch(
+        &self,
+        root: &mut Value,
+        previous: &[String],
+        own_prev: Option<&str>,
+        other_prev: Option<&str>,
+    ) -> Result<Option<String>> {
         ensure!(root.is_object());
         let mut custom = HashMap::new();
         for o in self.outbounds.iter().flatten() {
@@ -191,9 +225,12 @@ impl Sync {
         let is_api = |v: &Value| v == "api" || !api.is_empty() && *v == api;
         let routing = &mut root["routing"];
         ensure!(routing.is_null() || routing.is_object());
-        if routing["domainStrategy"].is_null() {
-            routing["domainStrategy"] = json!("IPIfNonMatch");
-        }
+        let fallback = self
+            .rules
+            .iter()
+            .flatten()
+            .any(|r| r["ruleId"] == "default-outbound");
+        let previous = domain_strategy(routing, fallback, own_prev, other_prev);
         let mut rules: Vec<_> = rows(&routing["rules"])?
             .iter()
             .filter(|r| is_api(&r["outboundTag"]) || !string(&r["ruleTag"]).starts_with("raydeck:"))
@@ -230,7 +267,7 @@ impl Sync {
                 }
             }
         }
-        Ok(())
+        Ok(previous)
     }
 }
 fn destination(v: &Value) -> (&str, i64) {
@@ -401,7 +438,7 @@ mod tests {
     #[test]
     fn policy_and_periodic_targets() -> Result<()> {
         let mut root = json!({"policy":{"levels":{"0":{"statsUserUplink":true}},"system":{"statsOutboundUplink":false,"statsInboundDownlink":true}},"outbounds":[{"tag":"api"}]});
-        Sync::default().patch(&mut root, &[])?;
+        Sync::default().patch(&mut root, &[], None, None)?;
         assert_eq!(
             root["policy"],
             json!({"levels":{"0":{"statsUserUplink":true}},"system":{"statsOutboundUplink":true,"statsOutboundDownlink":true,"statsInboundDownlink":true}})
@@ -412,7 +449,11 @@ mod tests {
             &json!({"outbounds":[{"tag":"custom","protocol":"wireguard"}]})
         )?);
         for mut invalid in [json!({"policy":1}), json!({"policy":{"system":[]}})] {
-            assert!(Sync::default().patch(&mut invalid, &[]).is_err());
+            assert!(
+                Sync::default()
+                    .patch(&mut invalid, &[], None, None)
+                    .is_err()
+            );
         }
         Ok(())
     }
@@ -507,25 +548,57 @@ mod tests {
         }
     }
     #[test]
+    fn default_outbound_strategy() -> Result<()> {
+        let fallback: Sync = serde_json::from_value(
+            json!({"rules":[{"ruleId":"default-outbound","outboundTag":"block","network":"tcp,udp"}]}),
+        )?;
+        for original in ["IPIfNonMatch", "AsIs", ""] {
+            let mut root = json!({"routing":{"domainStrategy":original}});
+            let prev = fallback.patch(&mut root, &[], None, None)?;
+            assert_eq!(prev.as_deref(), Some(original));
+            assert_eq!(root["routing"]["domainStrategy"], "IPOnDemand");
+            assert_eq!(fallback.patch(&mut root, &[], prev.as_deref(), None)?, prev);
+            assert_eq!(
+                Sync::default().patch(&mut root, &[], prev.as_deref(), None)?,
+                None
+            );
+            assert_eq!(
+                root["routing"]["domainStrategy"],
+                if original.is_empty() {
+                    "IPIfNonMatch"
+                } else {
+                    original
+                }
+            );
+        }
+        let mut root = json!({});
+        let prev = fallback.patch(&mut root, &[], None, None)?;
+        root["routing"]["domainStrategy"] = json!("AsIs");
+        Sync::default().patch(&mut root, &[], prev.as_deref(), None)?;
+        assert_eq!(root["routing"]["domainStrategy"], "AsIs");
+        Ok(())
+    }
+
+    #[test]
     fn default_outbound_last() -> Result<()> {
         let fallback: Sync = serde_json::from_value(
             json!({"rules":[{"ruleId":"default-outbound","outboundTag":"block","network":"tcp,udp"},{"ruleId":"a","outboundTag":"direct"}]}),
         )?;
         for local in [json!([]), json!([{"outboundTag":"local"}])] {
             let mut root = json!({"routing":{"rules":local}});
-            fallback.patch(&mut root, &[])?;
+            fallback.patch(&mut root, &[], None, None)?;
             let first = root.clone();
-            fallback.patch(&mut root, &[])?;
+            fallback.patch(&mut root, &[], None, None)?;
             assert_eq!(root, first);
             assert_eq!(root["outbounds"][0]["tag"], "direct");
             let rules = rows(&root["routing"]["rules"])?;
             assert_eq!(rules[0]["ruleTag"], "raydeck:a");
             assert_eq!(&rules[1..rules.len() - 1], rows(&local)?);
             assert_eq!(rules.last().unwrap()["ruleTag"], "raydeck:default-outbound");
-            Sync::default().patch(&mut root, &[])?;
+            Sync::default().patch(&mut root, &[], None, None)?;
             assert_eq!(root["routing"]["rules"], local);
             let direct = root.clone();
-            Sync::default().patch(&mut root, &[])?;
+            Sync::default().patch(&mut root, &[], None, None)?;
             assert_eq!(root, direct);
         }
         Ok(())
@@ -538,11 +611,11 @@ mod tests {
         let spec: Sync = serde_json::from_value(
             json!({"outbounds":[{"tag":"proxy","protocol":"socks","raw":{"tag":"proxy","protocol":"socks","settings":{"servers":[{"address":"127.0.0.1","port":l.local_addr()?.port()}]}}}],"rules":[{"ruleId":"default-block-private","outboundTag":"block","ip":["geoip:private"],"domain":["localhost"]},{"ruleId":"a","name":"hidden","outboundTag":"proxy","protocol":["tls"]}]}),
         )?;
-        spec.patch(&mut root, &[])?;
+        spec.patch(&mut root, &[], None, None)?;
         let first = root.clone();
-        spec.patch(&mut root, &[])?;
+        spec.patch(&mut root, &[], None, None)?;
         assert_eq!(root, first);
-        spec.patch(&mut root, &["proxy".into()])?;
+        spec.patch(&mut root, &["proxy".into()], None, None)?;
         assert_eq!(root, first);
         assert_eq!(root["outbounds"][0]["settings"]["domainStrategy"], "UseIP");
         assert!(root["inbounds"][0].get("sniffing").is_none());
@@ -580,11 +653,11 @@ mod tests {
         assert_eq!(report["outbounds"][3]["reachable"], true);
         assert_eq!(report["outbounds"][1]["latencyMs"], 0);
         root["outbounds"][3]["settings"]["port"] = json!(1);
-        assert!(spec.patch(&mut root, &[]).is_err());
-        Sync::default().patch(&mut root, &["proxy".into()])?;
+        assert!(spec.patch(&mut root, &[], None, None).is_err());
+        Sync::default().patch(&mut root, &["proxy".into()], None, None)?;
         assert_eq!(root["outbounds"].as_array().unwrap().len(), 3);
         assert_eq!(root["routing"]["rules"].as_array().unwrap().len(), 3);
-        spec.patch(&mut root, &[])?;
+        spec.patch(&mut root, &[], None, None)?;
         assert_eq!(
             root["routing"]["rules"][1]["ruleTag"],
             "raydeck:default-block-private:domain"
@@ -610,7 +683,7 @@ fn rejects_invalid_routing_and_preserves_local_values() {
     ];
     for v in invalid {
         let spec: Sync = serde_json::from_value(v).unwrap();
-        assert!(spec.patch(&mut json!({}), &[]).is_err());
+        assert!(spec.patch(&mut json!({}), &[], None, None).is_err());
     }
     for mut root in [
         json!({"outbounds":[{"tag":"direct","protocol":"blackhole"}]}),
@@ -618,13 +691,13 @@ fn rejects_invalid_routing_and_preserves_local_values() {
         json!({"outbounds":[1]}),
         json!(null),
     ] {
-        assert!(Sync::default().patch(&mut root, &[]).is_err());
+        assert!(Sync::default().patch(&mut root, &[], None, None).is_err());
     }
     let mut root: Value = serde_json::from_str(
         r#"{"routing":{"domainStrategy":"AsIs"},"local":12345678901234567890123456789}"#,
     )
     .unwrap();
-    Sync::default().patch(&mut root, &[]).unwrap();
+    Sync::default().patch(&mut root, &[], None, None).unwrap();
     assert_eq!(root["routing"]["domainStrategy"], "AsIs");
     assert_eq!(root["local"].to_string(), "12345678901234567890123456789");
 }

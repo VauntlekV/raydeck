@@ -1499,12 +1499,33 @@ export function App() {
   ) => {
     const targets = Array.from(new Set(nodeIds.filter(Boolean)));
     if (targets.length === 0) return false;
-    try {
-      const autoAttach = options?.autoAttachOutbound ?? true;
-      for (const nodeId of targets) {
+    const autoAttach = options?.autoAttachOutbound ?? true;
+    const succeeded: string[] = [];
+    const failed: Array<{ nodeId: string; error: unknown }> = [];
+    for (const nodeId of targets) {
+      try {
         await setNodeDefaultOutbound(nodeId, outboundTag, autoAttach);
+        succeeded.push(nodeId);
+      } catch (err) {
+        if (err instanceof Unauthorized) {
+          handleApiError(err);
+          return false;
+        }
+        failed.push({ nodeId, error: err });
       }
-      await refreshAll();
+    }
+    const refreshed = await loadAndApplyAll();
+    const routingRefreshed = Boolean(refreshed && refreshed.nodeRouting);
+    if (failed.length === 0) {
+      if (!routingRefreshed) {
+        toast(
+          targets.length === 1
+            ? `已提交 ${targets[0]} 默认出口修改，但刷新路由状态失败，请手动刷新确认`
+            : `已提交 ${targets.length} 台服务器默认出口修改，但刷新路由状态失败，请手动刷新确认`,
+          "warning",
+        );
+        return false;
+      }
       if (targets.length === 1) {
         toast(
           outboundTag === "direct"
@@ -1521,10 +1542,18 @@ export function App() {
         );
       }
       return true;
-    } catch (err) {
-      handleApiError(err);
+    }
+    if (succeeded.length > 0) {
+      const failedNodes = failed.map((item) => item.nodeId).join("、");
+      const refreshNote = routingRefreshed ? "" : "（状态刷新失败，请手动刷新）";
+      toast(
+        `已更新 ${succeeded.length}/${targets.length} 台服务器默认出口，以下节点失败：${failedNodes}${refreshNote}`,
+        "warning",
+      );
       return false;
     }
+    handleApiError(failed[0].error);
+    return false;
   };
 
   const handleSyncRoutingNode = async (nodeId: string) => {

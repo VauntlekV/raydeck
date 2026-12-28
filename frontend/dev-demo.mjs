@@ -941,9 +941,64 @@ function buildSniFixtures(probedAt, requestedAt = 0) {
   };
 }
 
-// Track per-node applied routing hash & firewall whitelist across ticks.
+// Track per-node applied routing spec & firewall whitelist across ticks.
 const appliedHashByNode = new Map();
+const appliedRoutingByNode = new Map();
 const whitelistByNode = new Map();
+
+function buildAppliedLiveRules(specRules) {
+  if (!Array.isArray(specRules)) return [];
+  const ordered = [...specRules].sort((a, b) => {
+    const rank = (r) => {
+      if (r.ruleId === "default-outbound") return 2;
+      if (String(r.ruleId || "").startsWith("default-block-")) return 0;
+      return 1;
+    };
+    return rank(a) - rank(b);
+  });
+  return ordered.map((r, index) => ({
+    index,
+    ruleTag: `raydeck:${r.ruleId || index}`,
+    outboundTag: r.outboundTag || "direct",
+    ...(Array.isArray(r.domain) && r.domain.length > 0 ? { domain: r.domain } : {}),
+    ...(Array.isArray(r.ip) && r.ip.length > 0 ? { ip: r.ip } : {}),
+    ...(r.port ? { port: String(r.port) } : {}),
+    ...(r.network ? { network: String(r.network) } : {}),
+    ...(Array.isArray(r.protocol) && r.protocol.length > 0 ? { protocol: r.protocol } : {}),
+    ...(Array.isArray(r.inboundTag) && r.inboundTag.length > 0 ? { inboundTag: r.inboundTag } : {}),
+    ...(Array.isArray(r.user) && r.user.length > 0 ? { user: r.user } : {}),
+  }));
+}
+
+function buildAppliedLiveOutbounds(nodeId, now, specOutbounds) {
+  const fixtures = buildDemoLiveOutbounds(now, now / 12_000)[nodeId] || [];
+  if (!Array.isArray(specOutbounds)) return fixtures;
+  const fixtureByTag = new Map(fixtures.map((item) => [item.tag, item]));
+  return specOutbounds.map((o, idx) => {
+    const existing = fixtureByTag.get(o.tag);
+    if (existing) {
+      return {
+        ...existing,
+        protocol: o.protocol || existing.protocol,
+        address: o.address || existing.address,
+        port: o.port || existing.port,
+      };
+    }
+    return {
+      tag: o.tag,
+      protocol: o.protocol || "freedom",
+      address: o.address || "",
+      port: o.port || 0,
+      reachable: true,
+      latencyMs: 42 + ((idx * 17) % 90),
+      loss: 0,
+      samples: 20,
+      txBps: 0,
+      rxBps: 0,
+      checkedAt: now - 5_000,
+    };
+  });
+}
 
 function readDesiredRoutingHashes() {
   const map = new Map();
@@ -1087,6 +1142,15 @@ async function syncSingleOnlineNode(node, spec, now, { includeInitialTelemetry =
     if (release.version > 0) {
       if (release.routing?.hash) {
         appliedHashByNode.set(node.id, release.routing.hash);
+        appliedRoutingByNode.set(node.id, {
+          hash: release.routing.hash,
+          outbounds: Array.isArray(release.routing.outbounds)
+            ? release.routing.outbounds
+            : [],
+          rules: Array.isArray(release.routing.rules)
+            ? release.routing.rules
+            : [],
+        });
       }
       await agentRequest(node.id, "POST", "/v1/config", {
         version: release.version,
@@ -1116,14 +1180,23 @@ async function syncSingleOnlineNode(node, spec, now, { includeInitialTelemetry =
   }
 
   // 3. Report live outbound routing telemetry via real mTLS /v1/routing-status
-  const liveOutbounds = buildDemoLiveOutbounds(now, now / 12_000)[node.id];
-  if (liveOutbounds) {
-    const hash = appliedHashByNode.get(node.id) || desiredHashes?.get(node.id) || "";
+  const appliedRouting = appliedRoutingByNode.get(node.id);
+  const liveOutbounds = buildAppliedLiveOutbounds(
+    node.id,
+    now,
+    appliedRouting?.outbounds,
+  );
+  if (appliedRouting || liveOutbounds.length > 0) {
+    const hash =
+      appliedRouting?.hash ||
+      appliedHashByNode.get(node.id) ||
+      desiredHashes?.get(node.id) ||
+      "";
     await agentRequest(node.id, "POST", "/v1/routing-status", {
       reportedAt: now,
       appliedHash: hash,
       outbounds: liveOutbounds,
-      rules: [],
+      rules: buildAppliedLiveRules(appliedRouting?.rules),
     });
   }
 }
@@ -1653,11 +1726,6 @@ async function seedDemoData(token) {
   }
 
   // 7. Sync routing & managed-exit desired state through real admin API + virtual agent ACK
-  const routingViews = await adminApi(token, "admin/routing/nodes");
-  for (const view of routingViews) {
-    if (view.nodeId === "us-exit-01") continue;
-    if (view.desiredHash) appliedHashByNode.set(view.nodeId, view.desiredHash);
-  }
   await adminApi(token, "admin/routing/sync-all", "POST").catch(() => {});
   for (const exitNode of ["sg-dual-01", "us-att-exit"]) {
     await adminApi(token, `admin/nodes/${exitNode}/exits/sync`, "POST").catch(() => {});

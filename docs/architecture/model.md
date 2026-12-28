@@ -1,6 +1,6 @@
 # 数据模型与迁移演进
 
-主控与 Agent 维护各自独立的 SQLite 数据库，启动时启用外键并按三位编号顺序执行迁移，以 `PRAGMA user_version` 记录版本。当前基线为 **主控 `030`**（[migrations/controller](../../migrations/controller)）与 **Agent `008`**（[migrations/agent](../../migrations/agent)）。已发布迁移严格只追加，禁止改写或删除历史 SQL。
+主控与 Agent 维护各自独立的 SQLite 数据库，启动时启用外键并按三位编号顺序执行迁移，以 `PRAGMA user_version` 记录版本。当前基线为 **主控 `032`**（[migrations/controller](../../migrations/controller)）与 **Agent `009`**（[migrations/agent](../../migrations/agent)）。已发布迁移严格只追加，禁止改写或删除历史 SQL。
 
 ## 1. 权益、周期与使用量
 
@@ -73,7 +73,8 @@ erDiagram
 | `021`～`023` | 托管入站删除（`inbound_removals` 与保留标签触发器）、地区手动锁定（`region_manual`）、三网回程结果表（`node_carrier_routes`） |
 | `024`～`027` | Agent 版本与自更新队列、`telemetry-v1` 与系统配置表、UFW 状态与接管授权、Reality SNI 筛选缓存、可编辑公开源表（`public_settings`） |
 | `028`～`030` | 多 IP 上报（`node_ips`）、托管落地同步与白名单策略（`exit-v1` / `firewall-whitelist-v1`）；`inbound-v2` 多协议端点与 `unlimited-v1` 不限流量/无限期车位约束；`030` 清理无异常证据的历史 `review` 标记以实现常态无感续算 |
+| `031`～`032` | 按线路优化待确认策略索引（`policies_pending_by_route`）；每节点可配置默认兜底出口（`node_meta.default_outbound`、删除出口回退 `block` 触发器）与默认出口能力表（`routing_default_outbound_publishers`） |
 
-### Agent 迁移基线（`001`～`008`）
+### Agent 迁移基线（`001`～`009`）
 
-Rust Agent 编译时嵌入 [migrations/agent](../../migrations/agent)：`001`～`006` 依次记录本机策略、计量周期与来源窗口、历史绑定、托管客户端凭据与配置发布/路由状态；`007` 增加托管落地已应用状态（`managed_exits_state`）；`008` 增加多协议入站规格缓存（`inbound_specs`）并放宽 `grants` 表约束以支持不限流量（`quota = 0`、`override_bytes = -1`）与无限期（`expires = 0`）。
+Rust Agent 编译时嵌入 [migrations/agent](../../migrations/agent)：`001`～`006` 依次记录本机策略、计量周期与来源窗口、历史绑定、托管客户端凭据与配置发布/路由状态；`007` 增加托管落地已应用状态（`managed_exits_state`）；`008` 增加多协议入站规格缓存（`inbound_specs`）并放宽 `grants` 表约束以支持不限流量（`quota = 0`、`override_bytes = -1`）与无限期（`expires = 0`）；`009` 为 `managed_routing` 增加 `prev_domain_strategy` 以协同双栈落地与默认兜底出口对 Xray `domainStrategy`（`IPOnDemand`）的切换与恢复。

@@ -15,7 +15,7 @@ fn multi_ip_and_routing() -> Result<()> {
     {"tag":"v4","protocol":"socks","credential":"user:password","listenPort":40003,"ipStrategy":"ipv4_only","outboundIpv4":"8.8.8.8"}
     ]));
     let mut root = json!({"api":{"tag":"rpc"},"inbounds":[{"tag":"rpc"},{"tag":"edge"}],"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"block","protocol":"blackhole"}],"routing":{"rules":[{"outboundTag":"rpc"},{"ruleTag":"raydeck:default-block-private","outboundTag":"block"},{"outboundTag":"direct"}]}});
-    let (ins, outs, prev) = sync.patch(&mut root, &[], &[], None)?;
+    let (ins, outs, prev) = sync.patch(&mut root, &[], &[], None, None)?;
     assert_eq!(ins.len(), 5);
     assert_eq!(outs.len(), 6);
     assert!(!routing::has_custom(&root)?);
@@ -60,28 +60,31 @@ fn multi_ip_and_routing() -> Result<()> {
     assert_eq!(rules[9]["outboundTag"], "direct");
     let first = root.clone();
     assert_eq!(prev.as_deref(), Some(""));
-    assert_eq!(sync.patch(&mut root, &ins, &outs, prev.as_deref())?.2, prev);
+    assert_eq!(
+        sync.patch(&mut root, &ins, &outs, prev.as_deref(), None)?.2,
+        prev
+    );
     assert_eq!(root, first);
     let route: routing::Sync = serde_json::from_value(
         json!({"rules":[{"ruleId":"new","outboundTag":"block","port":"25"}]}),
     )?;
-    route.patch(&mut root, &outs)?;
+    route.patch(&mut root, &outs, None, prev.as_deref())?;
     assert_eq!(root["outbounds"], first["outbounds"]);
     assert_eq!(root["routing"]["rules"][8]["ruleTag"], "raydeck:new");
     assert_eq!(root["routing"]["rules"][1]["ruleTag"], "raydeck-exit:ss");
     assert_eq!(root["routing"]["rules"][9]["outboundTag"], "direct");
-    spec(json!([])).patch(&mut root, &ins, &outs, prev.as_deref())?;
+    spec(json!([])).patch(&mut root, &ins, &outs, prev.as_deref(), None)?;
     assert_eq!(root["routing"]["domainStrategy"], "IPIfNonMatch");
     for manual in [false, true] {
         let mut config = json!({"routing":{"domainStrategy":"AsIs"}});
-        let (ins, outs, prev) = sync.patch(&mut config, &[], &[], None)?;
+        let (ins, outs, prev) = sync.patch(&mut config, &[], &[], None, None)?;
         assert_eq!(prev.as_deref(), Some("AsIs"));
         if manual {
             config["routing"]["domainStrategy"] = json!("IPIfNonMatch");
         }
         assert!(
             spec(json!([]))
-                .patch(&mut config, &ins, &outs, prev.as_deref())?
+                .patch(&mut config, &ins, &outs, prev.as_deref(), None)?
                 .2
                 .is_none()
         );
@@ -111,7 +114,7 @@ fn invalid_credentials() {
         let x = spec(
             json!([{"tag":"a","protocol":"socks","credential":credential,"listenPort":1080,"ipStrategy":"auto"}]),
         );
-        assert!(x.patch(&mut json!({}), &[], &[], None).is_err());
+        assert!(x.patch(&mut json!({}), &[], &[], None, None).is_err());
     }
 }
 
@@ -124,19 +127,22 @@ fn both_roles_rule_order() -> Result<()> {
         json!([{"tag":"a","protocol":"vless","credential":"id","listenPort":443,"ipStrategy":"auto","outboundIpv4":"8.8.8.8","outboundIpv6":"2600::1"}]),
     );
     for (first, local) in [(true, true), (false, true), (true, false), (false, false)] {
-        let mut root =
-            json!({"routing":{"domainStrategy":"IPIfNonMatch","rules":[{"outboundTag":"api"}]}});
+        let mut root = json!({"routing":{"domainStrategy":"AsIs","rules":[{"outboundTag":"api"}]}});
         if local {
             root["routing"]["rules"] =
                 json!([{"outboundTag":"local-a"},{"outboundTag":"api"},{"outboundTag":"local-b"}]);
         }
+        let mut route_prev = None;
         if first {
-            routing.patch(&mut root, &[])?;
+            route_prev = routing.patch(&mut root, &[], None, None)?;
         }
-        exits.patch(&mut root, &[], &[], None)?;
+        let (ins, outs, mut exit_prev) =
+            exits.patch(&mut root, &[], &[], None, route_prev.as_deref())?;
         if !first {
-            routing.patch(&mut root, &[])?;
+            route_prev = routing.patch(&mut root, &[], None, exit_prev.as_deref())?;
         }
+        assert_eq!(route_prev.as_deref(), Some("AsIs"));
+        assert_eq!(exit_prev, route_prev);
         assert_eq!(root["routing"]["domainStrategy"], "IPOnDemand");
         let rules = &root["routing"]["rules"];
         assert_eq!(rules[0]["outboundTag"], "api");
@@ -154,9 +160,39 @@ fn both_roles_rule_order() -> Result<()> {
         assert_eq!(rules.last().unwrap()["ruleTag"], "raydeck:default-outbound");
         assert_eq!(root["outbounds"][0]["tag"], "direct");
         let applied = root.clone();
-        routing.patch(&mut root, &[])?;
+        assert_eq!(
+            routing.patch(&mut root, &[], route_prev.as_deref(), exit_prev.as_deref())?,
+            route_prev
+        );
         assert_eq!(root, applied);
-        routing::Sync::default().patch(&mut root, &[])?;
+        let off = spec(json!([]));
+        if !first {
+            exit_prev = off
+                .patch(
+                    &mut root,
+                    &ins,
+                    &outs,
+                    exit_prev.as_deref(),
+                    route_prev.as_deref(),
+                )?
+                .2;
+            assert_eq!(exit_prev, None);
+            assert_eq!(root["routing"]["domainStrategy"], "IPOnDemand");
+        }
+        assert_eq!(
+            routing::Sync::default().patch(
+                &mut root,
+                &[],
+                route_prev.as_deref(),
+                exit_prev.as_deref()
+            )?,
+            None
+        );
+        if !first {
+            assert_eq!(root["routing"]["domainStrategy"], "AsIs");
+            continue;
+        }
+        assert_eq!(root["routing"]["domainStrategy"], "IPOnDemand");
         let rules = routing::rows(&root["routing"]["rules"])?;
         assert_eq!(rules.len(), if local { 6 } else { 4 });
         assert_eq!(rules[3]["ruleTag"], "raydeck-exit:a:fallback");
@@ -164,8 +200,14 @@ fn both_roles_rule_order() -> Result<()> {
             assert_eq!(rules[5]["outboundTag"], "local-b");
         }
         let direct = root.clone();
-        routing::Sync::default().patch(&mut root, &[])?;
+        routing::Sync::default().patch(&mut root, &[], None, exit_prev.as_deref())?;
         assert_eq!(root, direct);
+        assert_eq!(
+            off.patch(&mut root, &ins, &outs, exit_prev.as_deref(), None)?
+                .2,
+            None
+        );
+        assert_eq!(root["routing"]["domainStrategy"], "AsIs");
     }
     Ok(())
 }
@@ -181,7 +223,7 @@ fn strategies() -> Result<()> {
     ] {
         let mut x = json!({"tag":"a","protocol":"vless","credential":"id","listenPort":80,"ipStrategy":strategy});
         let mut root = json!({"outbounds":[{"tag":"warp"}]});
-        spec(json!([x])).patch(&mut root, &[], &[], None)?;
+        spec(json!([x])).patch(&mut root, &[], &[], None, None)?;
         if strategy == "warp" {
             assert_eq!(root["outbounds"].as_array().unwrap().len(), 1);
             assert_eq!(root["routing"]["rules"][0]["outboundTag"], "warp");
@@ -189,7 +231,7 @@ fn strategies() -> Result<()> {
         }
         assert_eq!(root["outbounds"][1]["settings"]["domainStrategy"], expected);
         x["outboundIpv4"] = json!("1.2.3.4");
-        let single = spec(json!([x])).patch(&mut root, &[], &[], None);
+        let single = spec(json!([x])).patch(&mut root, &[], &[], None, None);
         assert_eq!(single.is_err(), strategy == "ipv6_only");
         if single.is_ok() {
             assert_eq!(
@@ -198,7 +240,7 @@ fn strategies() -> Result<()> {
             );
         }
         x["outboundIpv6"] = json!("2600::1");
-        let both = spec(json!([x])).patch(&mut root, &[], &[], None);
+        let both = spec(json!([x])).patch(&mut root, &[], &[], None, None);
         assert_eq!(both.is_err(), strategy.ends_with("_only"));
         if both.is_ok() {
             let family = if strategy == "ipv6_first" { "v6" } else { "v4" };
