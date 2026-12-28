@@ -956,9 +956,9 @@ export function App() {
 
   const handleSyncNodeExits = async (nodeId: string) => {
     try {
-      const res = await syncNodeExits(nodeId);
+      await syncNodeExits(nodeId);
       await refreshAll();
-      toast(`已向 ${nodeId} 排队同步落地配置（v${res.version}）`, "success");
+      toast(`已向 ${nodeId} 排队同步落地配置`, "success");
       return true;
     } catch (err) {
       handleApiError(err);
@@ -1558,9 +1558,9 @@ export function App() {
 
   const handleSyncRoutingNode = async (nodeId: string) => {
     try {
-      const res = await syncNodeRouting(nodeId);
+      await syncNodeRouting(nodeId);
       await refreshAll();
-      toast(`已向 ${nodeId} 下发路由同步（v${res.version}），生效后将自动探测`, "success");
+      toast(`已向 ${nodeId} 下发路由同步，生效后将自动探测`, "success");
       const revision = probeRevision.current;
       for (const delay of [2200, 5200]) {
         const timer = window.setTimeout(async () => {

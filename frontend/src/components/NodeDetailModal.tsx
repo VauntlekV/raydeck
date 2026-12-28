@@ -659,7 +659,7 @@ export function NodeDetailModal({
                             }`}
                           >
                             {inb.publishState === "applied"
-                              ? `已同步 v${inb.publishVersion}`
+                              ? "已同步"
                               : inb.publishState === "pending"
                                 ? "发布中"
                                 : "同步失败"}
@@ -865,9 +865,6 @@ export function NodeDetailModal({
                 >
                   {ROUTING_SYNC_LABELS[detail.routing.syncState] || detail.routing.syncState}
                 </span>
-                {detail.routing.releaseVersion > 0 && (
-                  <span className="spec-tag mono">v{detail.routing.releaseVersion}</span>
-                )}
               </div>
               <span className="num" style={{ fontSize: 12, color: "var(--ink-2)" }}>
                 {detail.routing.reportedAt > 0

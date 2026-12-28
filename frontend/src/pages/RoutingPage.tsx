@@ -1241,9 +1241,6 @@ export function RoutingPage({
                 >
                   {SYNC_STATE_LABELS[selectedRoutingView.syncState] ||
                     selectedRoutingView.syncState}
-                  {selectedRoutingView.releaseVersion > 0
-                    ? ` · v${selectedRoutingView.releaseVersion}`
-                    : ""}
                 </span>
 
                 <button
