@@ -109,6 +109,7 @@ raydeck_admin /seats
 - `POST /members/{id}/links`：首次生成或取回 `subscription`/`lookup` 链接，`reset` 支持独立轮换（UI 收拢为统一订阅入口，API 仍兼容独立轮换 `lookup`）。
 - `GET /members/{id}/preview`：返回当前生效节点的逐行通用多协议 URI（不更新 `fetched`）。
 - `GET`、`PUT`、`DELETE /subscriptions/template`：读写自定义 Mihomo YAML 模板或恢复内置默认模板（国内域名与 IP 直连）。
+- `GET`、`PUT`、`DELETE /subscriptions/node-name-template`：读写订阅节点名称模板或恢复默认。`GET` 返回 `template`、`defaultTemplate`（`{flag} {inbound}`）、`isDefault` 与可用 `variables` 列表（`{flag}`、`{inbound}`、`{group}`、`{region}`、`{node}`、`{protocol}`、`{transport}`）；`PUT` 提交 `{"template":"..."}`（≤ 128 字符、禁控制字符与未知变量；空串或默认模板自动恢复默认并返回最新视图）；`DELETE` 恢复默认并返回 `204`。
 
 公开订阅端口（开发默认 `127.0.0.1:18081`）仅支持 `GET`/`HEAD`；查库前按 IP 每分钟限流 120 次（最多追踪 4096 IP，超限 429，无效令牌 404），仅信任回环反代覆盖的 `X-Real-IP`：
 
@@ -118,7 +119,7 @@ raydeck_admin /seats
   - `format=node&group=<group>`：按需校验当前生效分配并返回单个节点导出 JSON（`{"group","protocol","uri"}`，失效/撤权或参数无效返回 404，不计 `fetched`）。
   - `format=vless`（仅 VLESS）、`format=base64`（Base64 通用订阅）、`format=mihomo`（或 Clash/Mihomo/Stash/FlClash/Meta UA 返回 Mihomo YAML）、`raw=1` 或其余非浏览器客户端返回逐行通用多协议 URI，附 `Profile-Title`、`Profile-Web-Page-Url` 与 `Subscription-Userinfo`。
   - **自由搭配车位（可选 `group` 重复参数）**：任意订阅输出格式及 `/mihomo/{subscription}` 均可追加一个或多个 `group=<车位组>`（如 `?group=HK-PRO&group=US-UNLIMITED`）仅订阅当前车友名下选定车位；`Subscription-Userinfo` 同步按所选车位汇总；显式传空 `?group=` 返回 404。
-  - **订阅节点名称**：默认格式为 `<国旗> | <线路入站标识>`（按服务器地区识别国旗，未配置或无法识别地区时仅保留 `<线路入站标识>`；同订阅存在重名入站时自动追加车位组名消歧）。
+  - **订阅节点名称**：默认固定为 `<国旗> <线路入站标识>`（即 `{flag} {inbound}`，按服务器地区识别国旗，未配置或无法识别地区时自动省略国旗仅保留 `<线路入站标识>`）；支持通过 `/subscriptions/node-name-template` 自定义名称模板（自动清理空变量相邻的多余分隔符与空括号；结果为空时回退入站标识/车位组名；同订阅存在重名节点时自动追加车位组名消歧）。
 - **`/mihomo/{subscription}`**：固定返回 Mihomo YAML（同样支持重复 `group=<车位组>` 参数筛选车位）。
 - **`/lookup/{lookup}`**：浏览器返回无订阅地址与无单节点导出的免登录查询页；`format=telemetry` 返回同款脱敏 JSON；`format=node` 固定返回 404；其余非浏览器请求仅返回轻量 JSON 账单数组（不含探针与拓扑）。
 

@@ -1,17 +1,30 @@
 import type { CSSProperties } from "react";
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, ExternalLink, FileCode2, Link2, RefreshCw, RotateCcw } from "lucide-react";
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  FileCode2,
+  Link2,
+  RefreshCw,
+  RotateCcw,
+  Tag,
+} from "lucide-react";
 import type {
   Member,
   MemberLinkSummary,
+  NodeNameVariable,
   Seat,
   ToastItem,
 } from "../types";
 import {
   formatRelative,
   loadMemberLinks,
+  loadSubscriptionNodeNameTemplate,
   loadSubscriptionTemplate,
+  resetSubscriptionNodeNameTemplate,
   resetSubscriptionTemplate,
+  saveSubscriptionNodeNameTemplate,
   saveSubscriptionTemplate,
 } from "../api";
 import {
@@ -19,6 +32,14 @@ import {
   normalizePublicOrigin,
 } from "../publicOrigin";
 import { copyToClipboard } from "../clipboard";
+import {
+  DEFAULT_NODE_NAME_TEMPLATE,
+  DEFAULT_NODE_NAME_VARIABLES,
+  NODE_NAME_PREVIEW_SAMPLES,
+  formatNodeName,
+  insertVariableToken,
+  validateNodeNameTemplate,
+} from "../nodeNameTemplate";
 
 export function SubscriptionsPage({
   members,
@@ -39,6 +60,26 @@ export function SubscriptionsPage({
 }) {
   const linkMap = new Map(links.map((l) => [l.memberId, l]));
   const effectiveOrigin = normalizePublicOrigin(publicOrigin);
+
+  // Node name template state
+  const [nameTplLoaded, setNameTplLoaded] = useState(false);
+  const [nameTplLoadFailed, setNameTplLoadFailed] = useState(false);
+  const [nameTplDefault, setNameTplDefault] = useState(
+    DEFAULT_NODE_NAME_TEMPLATE,
+  );
+  const [nameTplSaved, setNameTplSaved] = useState(DEFAULT_NODE_NAME_TEMPLATE);
+  const [nameTplSavedIsDefault, setNameTplSavedIsDefault] = useState(true);
+  const [nameTplMode, setNameTplMode] = useState<"default" | "custom">(
+    "default",
+  );
+  const [nameTplDraft, setNameTplDraft] = useState(DEFAULT_NODE_NAME_TEMPLATE);
+  const [nameTplVars, setNameTplVars] = useState<readonly NodeNameVariable[]>(
+    DEFAULT_NODE_NAME_VARIABLES,
+  );
+  const [savingNameTpl, setSavingNameTpl] = useState(false);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Mihomo YAML template state
   const [savedYaml, setSavedYaml] = useState<string | null>(null);
   const [draftYaml, setDraftYaml] = useState("");
   const [loadFailed, setLoadFailed] = useState(false);
@@ -57,6 +98,24 @@ export function SubscriptionsPage({
 
   useEffect(() => {
     let live = true;
+    loadSubscriptionNodeNameTemplate()
+      .then((res) => {
+        if (!live) return;
+        const def = res.defaultTemplate || DEFAULT_NODE_NAME_TEMPLATE;
+        const tpl = res.template || def;
+        setNameTplDefault(def);
+        setNameTplSaved(tpl);
+        setNameTplSavedIsDefault(res.isDefault);
+        setNameTplMode(res.isDefault ? "default" : "custom");
+        setNameTplDraft(tpl);
+        if (Array.isArray(res.variables) && res.variables.length > 0) {
+          setNameTplVars(res.variables);
+        }
+        setNameTplLoaded(true);
+      })
+      .catch(() => {
+        if (live) setNameTplLoadFailed(true);
+      });
     loadSubscriptionTemplate()
       .then((res) => {
         if (!live) return;
@@ -71,6 +130,27 @@ export function SubscriptionsPage({
     };
   }, []);
 
+  const nameValidation = validateNodeNameTemplate(nameTplDraft);
+  const effectiveNameSaved = nameTplSavedIsDefault
+    ? nameTplDefault
+    : nameTplSaved;
+  const effectiveNameDraft =
+    nameTplMode === "default"
+      ? nameTplDefault
+      : nameValidation.normalized || nameTplDefault;
+  const nameTplDirty = nameTplLoaded && effectiveNameDraft !== effectiveNameSaved;
+  const nameTplInvalid = nameTplMode === "custom" && !nameValidation.valid;
+  const canResetNameTpl =
+    nameTplLoaded &&
+    (!nameTplSavedIsDefault ||
+      (nameTplMode === "custom" && nameTplDraft.trim() !== nameTplDefault));
+  const previewTemplate =
+    nameTplMode === "default"
+      ? nameTplDefault
+      : nameValidation.valid && nameValidation.normalized
+        ? nameValidation.normalized
+        : nameTplDefault;
+
   const dirty = savedYaml !== null && draftYaml !== savedYaml;
 
   const copy = async (text: string, label: string) => {
@@ -79,6 +159,100 @@ export function SubscriptionsPage({
       onToast(`已复制 ${label}`, "success");
     } else {
       onToast(`复制 ${label} 失败，请手动复制`, "warning");
+    }
+  };
+
+  const handleSwitchNameMode = (nextMode: "default" | "custom") => {
+    setNameTplMode(nextMode);
+    if (nextMode === "custom") {
+      if (!nameTplDraft.trim()) {
+        setNameTplDraft(nameTplDefault);
+      }
+      requestAnimationFrame(() => {
+        const el = nameInputRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      });
+    }
+  };
+
+  const handleInsertVariable = (token: string) => {
+    const el = nameInputRef.current;
+    const { value, cursor } = insertVariableToken(
+      nameTplDraft,
+      token,
+      el?.selectionStart,
+      el?.selectionEnd,
+    );
+    setNameTplDraft(value);
+    requestAnimationFrame(() => {
+      if (nameInputRef.current) {
+        nameInputRef.current.focus();
+        nameInputRef.current.setSelectionRange(cursor, cursor);
+      }
+    });
+  };
+
+  const handleSaveNameTemplate = async () => {
+    if (nameTplInvalid) {
+      onToast(nameValidation.error || "模板格式不正确", "warning");
+      return;
+    }
+    setSavingNameTpl(true);
+    try {
+      if (nameTplMode === "default" || effectiveNameDraft === nameTplDefault) {
+        await resetSubscriptionNodeNameTemplate();
+        setNameTplSaved(nameTplDefault);
+        setNameTplSavedIsDefault(true);
+        setNameTplMode("default");
+        setNameTplDraft(nameTplDefault);
+        onToast("已恢复默认节点名称格式：<国旗> <线路入站标识>", "success");
+      } else {
+        const res = await saveSubscriptionNodeNameTemplate(
+          nameValidation.normalized,
+        );
+        const def = res.defaultTemplate || DEFAULT_NODE_NAME_TEMPLATE;
+        const tpl = res.template || def;
+        setNameTplDefault(def);
+        setNameTplSaved(tpl);
+        setNameTplSavedIsDefault(res.isDefault);
+        setNameTplMode(res.isDefault ? "default" : "custom");
+        setNameTplDraft(tpl);
+        onToast("节点名称模板已保存，车友拉取订阅后立即生效", "success");
+      }
+    } catch (e) {
+      onToast(
+        e instanceof Error ? e.message : "保存节点名称模板失败",
+        "error",
+      );
+    } finally {
+      setSavingNameTpl(false);
+    }
+  };
+
+  const handleResetNameTemplate = async () => {
+    if (nameTplSavedIsDefault) {
+      setNameTplDraft(nameTplDefault);
+      setNameTplMode("default");
+      return;
+    }
+    setSavingNameTpl(true);
+    try {
+      await resetSubscriptionNodeNameTemplate();
+      setNameTplSaved(nameTplDefault);
+      setNameTplSavedIsDefault(true);
+      setNameTplMode("default");
+      setNameTplDraft(nameTplDefault);
+      onToast("已恢复默认节点名称格式：<国旗> <线路入站标识>", "info");
+    } catch (e) {
+      onToast(
+        e instanceof Error ? e.message : "恢复默认节点名称模板失败",
+        "error",
+      );
+    } finally {
+      setSavingNameTpl(false);
     }
   };
 
@@ -212,6 +386,174 @@ export function SubscriptionsPage({
   return (
     <div className="hw-scroll">
       <div className="hw-container">
+        <section className="hw-plate">
+          <div className="hw-plate-head" style={{ flexWrap: "wrap" }}>
+            <div className="hw-plate-title">
+              <Tag size={16} /> <span>节点名称模板</span>
+              {nameTplDirty ? (
+                <span className="spec-tag spec-tag-signal">未保存</span>
+              ) : nameTplLoaded ? (
+                <span className="spec-tag">
+                  {nameTplSavedIsDefault ? "默认固定" : "已自定义"}
+                </span>
+              ) : null}
+            </div>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                flexWrap: "wrap",
+              }}
+            >
+              <div
+                className="seg-switch"
+                role="tablist"
+                aria-label="节点名称模板模式"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={nameTplMode === "default"}
+                  className={`seg-switch-btn${nameTplMode === "default" ? " active" : ""}`}
+                  disabled={savingNameTpl || !nameTplLoaded}
+                  onClick={() => handleSwitchNameMode("default")}
+                >
+                  默认
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={nameTplMode === "custom"}
+                  className={`seg-switch-btn${nameTplMode === "custom" ? " active" : ""}`}
+                  disabled={savingNameTpl || !nameTplLoaded}
+                  onClick={() => handleSwitchNameMode("custom")}
+                >
+                  自定义
+                </button>
+              </div>
+              {canResetNameTpl && (
+                <button
+                  type="button"
+                  className="key key-sm"
+                  disabled={savingNameTpl}
+                  onClick={() => void handleResetNameTemplate()}
+                >
+                  <RotateCcw size={13} /> 恢复默认
+                </button>
+              )}
+              <button
+                type="button"
+                className="key key-sm key-signal"
+                disabled={!nameTplDirty || nameTplInvalid || savingNameTpl}
+                onClick={() => void handleSaveNameTemplate()}
+              >
+                <Check size={13} /> {savingNameTpl ? "保存中…" : "保存名称"}
+              </button>
+            </div>
+          </div>
+
+          <div className="node-name-tpl-body">
+            {nameTplLoadFailed ? (
+              <div className="route-field-hint" style={{ color: "var(--fault)" }}>
+                节点名称模板加载失败，请刷新页面后重试。
+              </div>
+            ) : nameTplMode === "default" ? (
+              <div className="node-name-default-banner">
+                <div className="node-name-default-rule">
+                  <span>默认固定格式：</span>
+                  <span className="spec-tag">&lt;国旗&gt; &lt;线路入站标识&gt;</span>
+                  <span className="spec-tag mono">{nameTplDefault}</span>
+                </div>
+                <span className="route-field-hint">
+                  无地区或无法识别国旗时自动省略国旗；同订阅重名节点自动追加车位组名消歧
+                </span>
+              </div>
+            ) : (
+              <>
+                <div className="node-name-input-row">
+                  <div className="node-name-input-label">
+                    <label htmlFor="node-name-template-input">自定义名称模板</label>
+                    <span className="mono" style={{ color: "var(--ink-3)" }}>
+                      {Array.from(nameTplDraft.trim()).length} / 128
+                    </span>
+                  </div>
+                  <input
+                    ref={nameInputRef}
+                    id="node-name-template-input"
+                    type="text"
+                    className="hw-input mono"
+                    spellCheck={false}
+                    aria-label="自定义节点名称模板"
+                    disabled={savingNameTpl || !nameTplLoaded}
+                    placeholder={nameTplDefault}
+                    value={nameTplDraft}
+                    onChange={(e) => setNameTplDraft(e.target.value)}
+                  />
+                  {nameTplInvalid ? (
+                    <div className="node-name-input-error" role="alert">
+                      {nameValidation.error}
+                    </div>
+                  ) : !nameTplDraft.trim() ? (
+                    <div className="route-field-hint">
+                      留空保存将恢复默认格式：&lt;国旗&gt; &lt;线路入站标识&gt;（{nameTplDefault}）
+                    </div>
+                  ) : (
+                    <div className="route-field-hint">
+                      空变量相邻的多余分隔符与空括号会自动清理；结果为空时回退入站标识，同订阅重名自动追加车位组名消歧。
+                    </div>
+                  )}
+                </div>
+
+                <div className="node-name-vars-box">
+                  <div className="node-name-vars-head">
+                    <span>可用变量（点击插入）</span>
+                    <span className="route-field-hint">
+                      作用于通用订阅、Mihomo YAML 与单节点导出
+                    </span>
+                  </div>
+                  <div className="node-name-var-grid">
+                    {nameTplVars.map((v) => (
+                      <button
+                        key={v.name}
+                        type="button"
+                        className="node-name-var-chip"
+                        disabled={savingNameTpl || !nameTplLoaded}
+                        title={`${v.token} — ${v.description}（示例：${v.example}）`}
+                        onClick={() => handleInsertVariable(v.token)}
+                      >
+                        <div className="node-name-var-top">
+                          <span className="node-name-var-token mono">
+                            {v.token}
+                          </span>
+                          <span className="node-name-var-label">{v.label}</span>
+                        </div>
+                        <div className="node-name-var-desc">
+                          {v.description} · 例 <span className="mono">{v.example}</span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div className="node-name-preview-strip" aria-label="节点名称实时预览">
+              <span className="route-field-hint" style={{ fontWeight: 700 }}>
+                示例预览：
+              </span>
+              {NODE_NAME_PREVIEW_SAMPLES.map((item) => (
+                <span className="node-name-preview-item" key={item.label}>
+                  <span className="node-name-preview-kind">{item.label}</span>
+                  <span className="node-name-preview-val mono">
+                    {formatNodeName(previewTemplate, item.sample)}
+                  </span>
+                </span>
+              ))}
+            </div>
+          </div>
+        </section>
+
         <section className="hw-plate">
           <div className="hw-plate-head" style={{ flexWrap: "wrap" }}>
             <div className="hw-plate-title">

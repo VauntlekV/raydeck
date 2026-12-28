@@ -29,6 +29,7 @@ import type {
   Seat,
   SeatHistoryPeriod,
   StatsTrendMonth,
+  SubscriptionNodeNameTemplateResponse,
   SubscriptionTemplateResponse,
   SystemInfo,
   Transfer,
@@ -282,6 +283,24 @@ export function saveSubscriptionTemplate(yaml: string) {
 
 export function resetSubscriptionTemplate() {
   return request("admin/subscriptions/template", "DELETE");
+}
+
+export function loadSubscriptionNodeNameTemplate() {
+  return request<SubscriptionNodeNameTemplateResponse>(
+    "admin/subscriptions/node-name-template",
+  );
+}
+
+export function saveSubscriptionNodeNameTemplate(template: string) {
+  return request<SubscriptionNodeNameTemplateResponse>(
+    "admin/subscriptions/node-name-template",
+    "PUT",
+    { template },
+  );
+}
+
+export function resetSubscriptionNodeNameTemplate() {
+  return request("admin/subscriptions/node-name-template", "DELETE");
 }
 
 export function loadRouteEndpoint(routeId: string) {

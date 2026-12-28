@@ -206,7 +206,7 @@ func TestPortalNodeExport(t *testing.T) {
 			if raw.Code != 200 || raw.Body.String() != uri || !strings.HasPrefix(uri, tc.prefix) || strings.Contains(uri, "spare-password") || strings.Contains(uri, "192.0.2.85") {
 				t.Fatal("export does not match the current subscription")
 			}
-			checkSubscriptionNames(t, s, h, []string{"🇭🇰 | private-inbound"})
+			checkSubscriptionNames(t, s, h, []string{"🇭🇰 private-inbound"})
 		})
 	}
 }

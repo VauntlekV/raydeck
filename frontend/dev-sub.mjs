@@ -301,24 +301,24 @@ function makePingHistory(now, base, jitter, lossIdx) {
 const DEMO_NODE_EXPORTS = {
   "HK-PRO": {
     protocol: "vless",
-    name: "🇭🇰 | hk-reality-443",
+    name: "🇭🇰 hk-reality-443",
     server: "hk.demo.invalid",
     port: 443,
-    uri: "vless://11111111-1111-1111-1111-111111111111@hk.demo.invalid:443?encryption=none&flow=xtls-rprx-vision&fp=chrome&pbk=demoPublicKey1234567890&security=reality&sid=a1b2c3d4&sni=www.example.com&type=tcp#%F0%9F%87%AD%F0%9F%87%B0%20%7C%20hk-reality-443",
+    uri: "vless://11111111-1111-1111-1111-111111111111@hk.demo.invalid:443?encryption=none&flow=xtls-rprx-vision&fp=chrome&pbk=demoPublicKey1234567890&security=reality&sid=a1b2c3d4&sni=www.example.com&type=tcp#%F0%9F%87%AD%F0%9F%87%B0%20hk-reality-443",
   },
   "JP-CN2": {
     protocol: "trojan",
-    name: "🇯🇵 | jp-trojan-443",
+    name: "🇯🇵 jp-trojan-443",
     server: "jp.demo.invalid",
     port: 443,
-    uri: "trojan://22222222-2222-2222-2222-222222222222@jp.demo.invalid:443?security=tls&sni=jp.demo.invalid&type=tcp#%F0%9F%87%AF%F0%9F%87%B5%20%7C%20jp-trojan-443",
+    uri: "trojan://22222222-2222-2222-2222-222222222222@jp.demo.invalid:443?security=tls&sni=jp.demo.invalid&type=tcp#%F0%9F%87%AF%F0%9F%87%B5%20jp-trojan-443",
   },
   "US-UNLIMITED": {
     protocol: "hysteria",
-    name: "🇺🇸 | us-hy2-443",
+    name: "🇺🇸 us-hy2-443",
     server: "us.demo.invalid",
     port: 443,
-    uri: "hysteria2://33333333-3333-3333-3333-333333333333@us.demo.invalid:443?sni=us.demo.invalid#%F0%9F%87%BA%F0%9F%87%B8%20%7C%20us-hy2-443",
+    uri: "hysteria2://33333333-3333-3333-3333-333333333333@us.demo.invalid:443?sni=us.demo.invalid#%F0%9F%87%BA%F0%9F%87%B8%20us-hy2-443",
   },
 };
 

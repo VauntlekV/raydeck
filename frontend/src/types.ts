@@ -382,6 +382,21 @@ export type SubscriptionTemplateResponse = {
   isDefault: boolean;
 };
 
+export type NodeNameVariable = {
+  token: string;
+  name: string;
+  label: string;
+  description: string;
+  example: string;
+};
+
+export type SubscriptionNodeNameTemplateResponse = {
+  template: string;
+  defaultTemplate: string;
+  isDefault: boolean;
+  variables: NodeNameVariable[];
+};
+
 export type TransferState =
   | "pending"
   | "revoking"

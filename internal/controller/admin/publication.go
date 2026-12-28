@@ -201,15 +201,15 @@ func (s Service) Public() http.Handler {
 	})
 }
 
-func appliedClient(ctx context.Context, tx *sql.Tx, v Seat) (*subscriptions.Client, error) {
+func appliedClient(ctx context.Context, tx *sql.Tx, v Seat, nameTemplate string) (*subscriptions.Client, error) {
 	if v.EffectiveRoute == nil {
 		return nil, nil
 	}
 	var c subscriptions.Client
-	var inboundTag, region string
-	err := tx.QueryRowContext(ctx, `SELECT r.inbound_tag,coalesce(m.region,''),e.host,e.port,e.sni,e.public_key,e.short_id,e.transport,e.client_flow,e.x_path,e.x_host,e.x_mode,i.uuid,i.flow,`+endpointV2Columns+` FROM identities i JOIN policies p USING(assignment) JOIN endpoints e ON e.route=p.route_id
+	var inboundTag, region, nodeID string
+	err := tx.QueryRowContext(ctx, `SELECT r.node_id,r.inbound_tag,coalesce(m.region,''),e.host,e.port,e.sni,e.public_key,e.short_id,e.transport,e.client_flow,e.x_path,e.x_host,e.x_mode,i.uuid,i.flow,`+endpointV2Columns+` FROM identities i JOIN policies p USING(assignment) JOIN endpoints e ON e.route=p.route_id
  JOIN routes r ON r.id=p.route_id LEFT JOIN node_meta m ON m.node_id=r.node_id
- WHERE p.assignment=? AND p.revoked=0 AND p.state='applied'`, v.Current.ID).Scan(append([]any{&inboundTag, &region, &c.Host, &c.Port, &c.SNI, &c.PublicKey, &c.ShortID, &c.Transport, &c.ClientFlow, &c.XPath, &c.XHost, &c.XMode, &c.UUID, &c.Flow}, endpointV2Scan(&c.Endpoint)...)...)
+ WHERE p.assignment=? AND p.revoked=0 AND p.state='applied'`, v.Current.ID).Scan(append([]any{&nodeID, &inboundTag, &region, &c.Host, &c.Port, &c.SNI, &c.PublicKey, &c.ShortID, &c.Transport, &c.ClientFlow, &c.XPath, &c.XHost, &c.XMode, &c.UUID, &c.Flow}, endpointV2Scan(&c.Endpoint)...)...)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -231,16 +231,24 @@ func appliedClient(ctx context.Context, tx *sql.Tx, v Seat) (*subscriptions.Clie
 	if c.Flow != "" && c.SNI == "" {
 		return nil, nil
 	}
-	c.Name = subscriptions.NodeDisplayName(region, inboundTag, v.GroupID)
+	if nameTemplate != "" {
+		c.Name = subscriptions.FormatNodeName(nameTemplate, subscriptions.NodeNameContext{
+			Region: region, InboundTag: inboundTag, GroupID: v.GroupID, NodeID: nodeID, Protocol: c.Protocol, Transport: c.Transport,
+		})
+	}
 	return &c, nil
 }
 
 // Resolve collisions across all active clients before filtering by group or protocol.
 func appliedClients(ctx context.Context, tx *sql.Tx, seats []Seat) ([]subscriptions.Client, []string, error) {
+	nameTemplate, _, err := LoadNodeNameTemplate(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
 	var clients []subscriptions.Client
 	var groups []string
 	for _, v := range seats {
-		c, err := appliedClient(ctx, tx, v)
+		c, err := appliedClient(ctx, tx, v, nameTemplate)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -304,7 +312,7 @@ func (s Service) publicData(ctx context.Context, kind, token string, groups []st
 		}
 		if kind == "unified" || kind == "sub_telemetry" {
 			for i, v := range seats {
-				c, err := appliedClient(ctx, tx, v)
+				c, err := appliedClient(ctx, tx, v, "")
 				if err != nil {
 					return nil, err
 				}

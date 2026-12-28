@@ -1,6 +1,9 @@
 package subscriptions
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRegionFlag(t *testing.T) {
 	for region, want := range map[string]string{
@@ -53,8 +56,8 @@ func TestRegionFlag(t *testing.T) {
 
 func TestNodeDisplayName(t *testing.T) {
 	for _, tc := range []struct{ region, tag, fallback, want string }{
-		{"HK", " foo ", "group", "🇭🇰 | foo"},
-		{"HK", "  ", " group ", "🇭🇰 | group"},
+		{"HK", " foo ", "group", "🇭🇰 foo"},
+		{"HK", "  ", " group ", "🇭🇰 group"},
 		{"HK", " 🇭🇰 | foo ", "group", "🇭🇰 | foo"},
 		{"", " tag ", "group", "tag"},
 		{"unknown", "", " group ", "group"},
@@ -62,6 +65,76 @@ func TestNodeDisplayName(t *testing.T) {
 	} {
 		if got := NodeDisplayName(tc.region, tc.tag, tc.fallback); got != tc.want {
 			t.Errorf("%+v got %q", tc, got)
+		}
+	}
+}
+
+func TestValidateNodeNameTemplate(t *testing.T) {
+	for _, tpl := range []string{"", "literal", "{flag}{inbound} {group} {region} {node} {protocol} {transport}", strings.Repeat("界", 128)} {
+		if got, ok := ValidateNodeNameTemplate(" \t" + tpl + " \n"); !ok || got != tpl {
+			t.Errorf("normalize %q: %q, %v", tpl, got, ok)
+		}
+	}
+	for _, tpl := range []string{"{", "}", "foo}bar", "{flag}}", "{{flag}", "{a{flag}}", "{}", "{ FLAG }", "{Flag}", "{unknown}", "a\nb", "a\x00", "a\x7f", strings.Repeat("界", 129)} {
+		if _, ok := ValidateNodeNameTemplate(tpl); ok {
+			t.Errorf("accepted %q", tpl)
+		}
+	}
+}
+
+func TestFormatNodeName(t *testing.T) {
+	ctx := NodeNameContext{Region: " 中国香港 ", InboundTag: " hk-reality ", GroupID: " HK-PRO ", NodeID: " hk-edge-01 ", Protocol: " VLeSS ", Transport: " tCp "}
+	for i, v := range NodeNameVariables() {
+		if i >= 7 || v.Token != "{"+v.Name+"}" || v.Name != strings.Fields("flag inbound group region node protocol transport")[i] || v.Label == "" || v.Description == "" || FormatNodeName(v.Token, ctx) != v.Example {
+			t.Errorf("variable %d: %+v", i, v)
+		}
+	}
+	if len(NodeNameVariables()) != 7 {
+		t.Fatal("missing variables")
+	}
+	for _, tpl := range []string{" ", "{bad}", "{flag} {inbound}"} {
+		if got := FormatNodeName(tpl, ctx); got != "🇭🇰 hk-reality" {
+			t.Errorf("%q: %q", tpl, got)
+		}
+	}
+	for _, tag := range []string{"🇭🇰", "🇭🇰 foo", "🇭🇰 | foo"} {
+		ctx.InboundTag = tag
+		for _, tpl := range []string{"{flag}{inbound}", "{flag}   {inbound}"} {
+			if got := FormatNodeName(tpl, ctx); got != tag {
+				t.Errorf("%s: %q", tpl, got)
+			}
+		}
+		if got := FormatNodeName("{flag} | {inbound}", ctx); got != "🇭🇰 | "+tag {
+			t.Error(got)
+		}
+	}
+	ctx = NodeNameContext{GroupID: " fallback ", InboundTag: " {node}  x\x00y\x7f ", Protocol: "ss", Transport: "ws"}
+	for tpl, want := range map[string]string{
+		"{inbound}": "{node} xy", "{flag} | {inbound}": "{node} xy", "| {inbound}": "| {node} xy",
+		"{group} - {transport}": "fallback", "{group} | {region} / {protocol}": "fallback | SS",
+		"{group} {region} | {protocol}": "fallback | SS", "{flag} / {node} — {group} · {region} : {transport}": "fallback",
+		"{group} ( {transport} )": "fallback", "[{node}] {group}": "fallback", "{group}（{region}）": "fallback",
+		"【 {flag} 】 {group}": "fallback", "{group} [{node})": "fallback [)", "{region}": "{node} xy",
+		"{group} - [{transport}] / {protocol}": "fallback - SS", "{group}   {protocol}": "fallback SS",
+	} {
+		if got := FormatNodeName(tpl, ctx); got != want {
+			t.Errorf("%q got %q want %q", tpl, got, want)
+		}
+	}
+	ctx.InboundTag = " "
+	if got := FormatNodeName("{node}", ctx); got != "fallback" {
+		t.Error(got)
+	}
+}
+
+func TestNodeProtocolAndTransport(t *testing.T) {
+	for _, tc := range []struct{ p, tr, want string }{
+		{"", "", "VLESS TCP"}, {"vless", "WS", "VLESS WS"}, {"vmEss", "Grpc", "VMess gRPC"}, {"Trojan", "xhttp", "Trojan XHTTP"},
+		{" other ", "httpUpgrade", "other HTTPUpgrade"}, {"unknown", " Foo ", "unknown Foo"},
+		{"sS", "tcp", "SS"}, {"Shadowsocks", "ws", "SS"}, {"Hysteria", "", "Hysteria2"}, {"Hysteria2", "tcp", "Hysteria2"}, {"HY2", "udp", "Hysteria2"},
+	} {
+		if got := FormatNodeName("{protocol} {transport}", NodeNameContext{Protocol: tc.p, Transport: tc.tr}); got != tc.want {
+			t.Errorf("%+v: %q", tc, got)
 		}
 	}
 }

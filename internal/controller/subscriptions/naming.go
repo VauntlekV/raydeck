@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const countryCodes = " AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW "
@@ -135,15 +136,204 @@ func RegionFlag(region string) string {
 	return ""
 }
 
+const DefaultNodeNameTemplate = "{flag} {inbound}"
+
+type NodeNameVariable struct {
+	Token       string `json:"token"`
+	Name        string `json:"name"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+	Example     string `json:"example"`
+}
+
+type NodeNameContext struct {
+	Region, InboundTag, GroupID, NodeID, Protocol, Transport string
+}
+
+func NodeNameVariables() []NodeNameVariable {
+	return []NodeNameVariable{
+		{"{flag}", "flag", "国旗", "按服务器地区自动识别的国旗图标，未识别时为空", "🇭🇰"},
+		{"{inbound}", "inbound", "线路入站标识", "线路的入站标签，为空时回退车位组名", "hk-reality"},
+		{"{group}", "group", "车位组", "车位所属的分组名称", "HK-PRO"},
+		{"{region}", "region", "服务器地区", "服务器配置的地区原文，未配置时为空", "中国香港"},
+		{"{node}", "node", "服务器名称", "服务器在面板中的名称（ID）", "hk-edge-01"},
+		{"{protocol}", "protocol", "协议", "线路协议简称（VLESS / VMess / Trojan / SS / Hysteria2）", "VLESS"},
+		{"{transport}", "transport", "传输方式", "传输层协议（TCP / WS / gRPC / XHTTP / HTTPUpgrade）；SS 与 Hysteria2 为空", "TCP"},
+	}
+}
+
 func NodeDisplayName(region, inboundTag, fallback string) string {
-	name := strings.TrimSpace(inboundTag)
-	if name == "" {
-		name = strings.TrimSpace(fallback)
+	return FormatNodeName(DefaultNodeNameTemplate, NodeNameContext{Region: region, InboundTag: inboundTag, GroupID: fallback})
+}
+
+func nameControl(r rune) bool { return r < 0x20 || r == 0x7f }
+
+// Even positions are literals, odd positions are variable names.
+func parseNodeName(tpl string) ([]string, bool) {
+	if utf8.RuneCountInString(tpl) > 128 || strings.IndexFunc(tpl, nameControl) >= 0 {
+		return nil, false
 	}
-	if f := RegionFlag(region); f != "" && name != "" && !strings.HasPrefix(name, f+" | ") {
-		return f + " | " + name
+	var parts []string
+	variables := NodeNameVariables()
+	for {
+		literal, rest, found := strings.Cut(tpl, "{")
+		if strings.Contains(literal, "}") {
+			return nil, false
+		}
+		parts = append(parts, literal)
+		if !found {
+			return parts, true
+		}
+		name, tail, closed := strings.Cut(rest, "}")
+		if !closed {
+			return nil, false
+		}
+		known := false
+		for _, v := range variables {
+			if v.Name == name {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return nil, false
+		}
+		parts = append(parts, name)
+		tpl = tail
 	}
-	return name
+}
+
+func ValidateNodeNameTemplate(raw string) (string, bool) {
+	normalized := strings.TrimSpace(raw)
+	_, ok := parseNodeName(normalized)
+	return normalized, ok
+}
+
+func nodeProtocol(raw string) string {
+	raw = strings.TrimSpace(raw)
+	switch strings.ToLower(raw) {
+	case "", "vless":
+		return "VLESS"
+	case "vmess":
+		return "VMess"
+	case "trojan":
+		return "Trojan"
+	case "ss", "shadowsocks":
+		return "SS"
+	case "hysteria", "hysteria2", "hy2":
+		return "Hysteria2"
+	}
+	return raw
+}
+
+func nodeTransport(protocol, raw string) string {
+	if protocol == "SS" || protocol == "Hysteria2" {
+		return ""
+	}
+	raw = strings.TrimSpace(raw)
+	switch strings.ToLower(raw) {
+	case "", "tcp":
+		return "TCP"
+	case "ws":
+		return "WS"
+	case "grpc":
+		return "gRPC"
+	case "xhttp":
+		return "XHTTP"
+	case "httpupgrade":
+		return "HTTPUpgrade"
+	}
+	return raw
+}
+
+func isSeparatorOnly(s string) bool {
+	for _, r := range s {
+		if !unicode.IsSpace(r) && !strings.ContainsRune("-|/·•_:,–—", r) {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func stripEmptyBrackets(left, right string) (string, string) {
+	l := strings.TrimRightFunc(left, unicode.IsSpace)
+	r := strings.TrimLeftFunc(right, unicode.IsSpace)
+	for _, pair := range [][2]string{{"(", ")"}, {"[", "]"}, {"（", "）"}, {"【", "】"}} {
+		if strings.HasSuffix(l, pair[0]) && strings.HasPrefix(r, pair[1]) {
+			return strings.TrimSuffix(l, pair[0]), strings.TrimPrefix(r, pair[1])
+		}
+	}
+	return left, right
+}
+
+func cleanNodeName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if nameControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func FormatNodeName(tpl string, ctx NodeNameContext) string {
+	tpl = strings.TrimSpace(tpl)
+	parts, ok := parseNodeName(tpl)
+	if !ok || tpl == "" {
+		tpl = DefaultNodeNameTemplate
+		parts, _ = parseNodeName(tpl)
+	}
+	group := strings.TrimSpace(ctx.GroupID)
+	inbound := strings.TrimSpace(ctx.InboundTag)
+	if inbound == "" {
+		inbound = group
+	}
+	if tpl == DefaultNodeNameTemplate && inbound == "" {
+		return ""
+	}
+	region := strings.TrimSpace(ctx.Region)
+	flag := RegionFlag(region)
+	protocol := nodeProtocol(ctx.Protocol)
+	values := map[string]string{
+		"flag": flag, "inbound": inbound, "group": group, "region": region, "node": strings.TrimSpace(ctx.NodeID),
+		"protocol": protocol, "transport": nodeTransport(protocol, ctx.Transport),
+	}
+	for i := 1; i < len(parts); i += 2 {
+		value := values[parts[i]]
+		if parts[i] == "flag" && flag != "" && i+2 < len(parts) && strings.TrimSpace(parts[i+1]) == "" && parts[i+2] == "inbound" &&
+			(inbound == flag || strings.HasPrefix(inbound, flag+" ")) {
+			value = ""
+		}
+		parts[i] = value
+		if value == "" {
+			parts[i-1], parts[i+1] = stripEmptyBrackets(parts[i-1], parts[i+1])
+		}
+	}
+
+	// Hold separators across empty variables until the next non-empty fragment.
+	var out strings.Builder
+	var sep string
+	for i, p := range parts {
+		if p == "" {
+			continue
+		}
+		if i%2 == 0 && i > 0 && isSeparatorOnly(p) {
+			if out.Len() > 0 && (sep == "" || strings.TrimSpace(sep) == "" && strings.TrimSpace(p) != "") {
+				sep = p
+			}
+			continue
+		}
+		out.WriteString(sep)
+		sep = ""
+		out.WriteString(p)
+	}
+	if parts[len(parts)-1] != "" {
+		out.WriteString(sep)
+	}
+	if name := cleanNodeName(out.String()); name != "" {
+		return name
+	}
+	return cleanNodeName(inbound)
 }
 
 func DisambiguateNames(clients []Client, groups []string) {

@@ -713,8 +713,35 @@ function totp(key, offset = 0) {
     if ((await page.locator(".seat").count()) !== 1)
       throw Error("active seat filter count");
 
-    // 9. Subscriptions page & YAML template
+    // 9. Subscriptions page, node name template & YAML template
     await clickNav("订阅");
+    await wait("节点名称模板");
+    await wait("<国旗> <线路入站标识>");
+    const namePlate = page.locator("section.hw-plate").filter({ hasText: "节点名称模板" });
+    await namePlate.getByText("🇭🇰 hk-reality", { exact: true }).waitFor();
+    await namePlate.getByRole("tab", { name: "自定义" }).click();
+    await namePlate.getByText("可用变量（点击插入）").waitFor();
+    for (const token of ["{flag}", "{inbound}", "{group}", "{region}", "{node}", "{protocol}", "{transport}"]) {
+      await namePlate.getByRole("button", { name: new RegExp(token.replace(/[{}]/g, "\\$&")) }).waitFor();
+    }
+    const nameInput = namePlate.getByLabel("自定义节点名称模板");
+    await nameInput.fill("{flag} {unknown}");
+    await namePlate.getByRole("alert").filter({ hasText: "{unknown}" }).waitFor();
+    if (!(await namePlate.getByRole("button", { name: "保存名称" }).isDisabled()))
+      throw Error("invalid node name template should disable save");
+    await nameInput.fill("");
+    await namePlate.getByRole("button", { name: /\{flag\}/ }).click();
+    await namePlate.getByRole("button", { name: /\{group\}/ }).click();
+    if ((await nameInput.inputValue()) !== "{flag} {group}")
+      throw Error(`unexpected inserted template: ${await nameInput.inputValue()}`);
+    await namePlate.getByText("🇭🇰 HK-PRO", { exact: true }).waitFor();
+    await namePlate.getByRole("button", { name: "保存名称" }).click();
+    await wait("节点名称模板已保存，车友拉取订阅后立即生效");
+    await namePlate.getByText("已自定义", { exact: true }).waitFor();
+    await namePlate.getByRole("button", { name: "恢复默认" }).click();
+    await wait("已恢复默认节点名称格式：<国旗> <线路入站标识>");
+    await namePlate.getByText("默认固定", { exact: true }).waitFor();
+
     await wait("订阅模板（YAML）");
     const yaml = page.locator("textarea.yaml-editor");
     await page.waitForFunction(() => document.querySelector("textarea.yaml-editor")?.value.includes("GEOSITE,cn,DIRECT"));

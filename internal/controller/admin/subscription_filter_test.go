@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"raydeck/internal/controller/subscriptions"
 	"slices"
 	"strings"
 	"testing"
@@ -69,6 +70,97 @@ func checkSubscriptionNames(t *testing.T, s Service, h http.Handler, want []stri
 	}
 }
 
+func TestNodeNameTemplate(t *testing.T) {
+	s := nodeFixture(t)
+	h := s.Public()
+	m := http.NewServeMux()
+	s.templateRoutes(m)
+	const def = "{flag} {inbound}"
+	const custom = "custom {flag} {region} {node} {group} {inbound} {protocol} {transport}"
+	request := func(method, body string, status int, want string) {
+		t.Helper()
+		r := httptest.NewRequest(method, "/subscriptions/node-name-template", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s: %d %s", method, w.Code, w.Body)
+		}
+		if status == 204 {
+			if w.Body.Len() != 0 {
+				t.Error("unexpected DELETE body")
+			}
+			return
+		}
+		var view struct {
+			Template, DefaultTemplate, Error string
+			IsDefault                        bool
+			Variables                        []subscriptions.NodeNameVariable
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+			t.Fatal(err)
+		}
+		if status == 400 {
+			if view.Error != "invalid_input" {
+				t.Error(view.Error)
+			}
+			return
+		}
+		if view.Template != want || view.DefaultTemplate != def || view.IsDefault != (want == def) || !slices.Equal(view.Variables, subscriptions.NodeNameVariables()) {
+			t.Fatalf("unexpected view: %+v", view)
+		}
+	}
+	request("GET", "", 200, def)
+	for _, value := range []string{"", "  " + def + " ", "{bad}", "{flag", "bad\x00value"} {
+		portalExec(t, s, `INSERT OR REPLACE INTO controller_settings VALUES('subscription_node_name_template',?)`, value)
+		request("GET", "", 200, def)
+	}
+	checkSubscriptionNames(t, s, h, []string{"🇭🇰 private-inbound"})
+	put := func(value, want string) {
+		t.Helper()
+		data, _ := json.Marshal(map[string]string{"template": value})
+		request("PUT", string(data), 200, want)
+		var stored string
+		err := s.DB.QueryRow(`SELECT coalesce((SELECT value FROM controller_settings WHERE key='subscription_node_name_template'),'absent')`).Scan(&stored)
+		if want == def {
+			want = "absent"
+		}
+		if err != nil || stored != want {
+			t.Fatalf("stored %q want %q: %v", stored, want, err)
+		}
+	}
+	put("  "+custom+"  ", custom)
+	for _, body := range []string{`{}`, `{"template":null}`, `{"template":"{invalid}"}`, `{"template":"a\nb"}`} {
+		request("PUT", body, 400, "")
+	}
+	request("GET", "", 200, custom)
+	const name = "custom 🇭🇰 HK private-edge basic private-inbound VLESS TCP"
+	checkSubscriptionNames(t, s, h, []string{name})
+	if got := subscriptionNames(t, exportNode(t, h, portalSub, "basic", "vless"), false); !slices.Equal(got, []string{name}) {
+		t.Fatal(got)
+	}
+	for _, path := range []string{portalSub, portalLookup, portalSub + "?format=telemetry", portalLookup + "?format=telemetry"} {
+		w := portalGet(h, path)
+		checkNodePrivacy(t, w.Body.String())
+		if w.Code != 200 || strings.Contains(w.Body.String(), "private-edge") || strings.Contains(w.Body.String(), "custom 🇭🇰") {
+			t.Fatal("unexpected portal response")
+		}
+	}
+	put(" ", def)
+	put("{node}", "{node}")
+	put(" "+def, def)
+	put(custom, custom)
+	request("DELETE", "", 204, "")
+	request("GET", "", 200, def)
+	checkSubscriptionNames(t, s, h, []string{"🇭🇰 private-inbound"})
+	var audit string
+	var count int
+	err := s.DB.QueryRow(`SELECT group_concat(result,',' ORDER BY id),(SELECT count(*) FROM controller_settings WHERE key='subscription_node_name_template') FROM audit_events WHERE action='settings' AND target='subscription_node_name_template'`).Scan(&audit, &count)
+	if err != nil || count != 0 || audit != "saved,reset,saved,reset,saved,reset" {
+		t.Fatalf("audit %q settings %d: %v", audit, count, err)
+	}
+}
+
 func TestSubscriptionGroups(t *testing.T) {
 	s := nodeFixture(t)
 	h := s.Public()
@@ -95,9 +187,9 @@ func TestSubscriptionGroups(t *testing.T) {
 		portalExec(t, s, `INSERT INTO identities VALUES(?,?,'')`, seat, seat)
 	}
 	portalExec(t, s, `UPDATE usage_periods SET upload_bytes=1,download_bytes=2,carried=3`)
-	const first = "🇭🇰 | private-inbound (basic)"
-	const last = "🇭🇰 | private-inbound (" + special + ")"
-	checkSubscriptionNames(t, s, h, []string{first, "🇭🇰 | second", last})
+	const first = "🇭🇰 private-inbound (basic)"
+	const last = "🇭🇰 private-inbound (" + special + ")"
+	checkSubscriptionNames(t, s, h, []string{first, "🇭🇰 second", last})
 	uri := exportNode(t, h, portalSub, "basic", "vless")
 	if !slices.Equal(subscriptionNames(t, uri, false), []string{first}) || portalGet(h, portalSub+"?raw=1&group=basic").Body.String() != uri {
 		t.Fatal("unstable filtered node name")
@@ -146,6 +238,11 @@ func TestSubscriptionGroups(t *testing.T) {
 	}
 	if w := portalGet(h, portalSub+"?raw=1&group=other-only&group=retired"); w.Code != 200 || w.Body.Len() != 0 || w.Header().Get("Subscription-Userinfo") != "upload=0; download=0; total=0; expire=0" {
 		t.Fatal("unmatched subscription must be empty")
+	}
+	portalExec(t, s, `INSERT INTO controller_settings VALUES('subscription_node_name_template','{protocol}')`)
+	checkSubscriptionNames(t, s, h, []string{"VLESS (basic)", "VLESS (middle)", "VLESS (" + special + ")"})
+	if got := subscriptionNames(t, exportNode(t, h, portalSub, "basic", "vless"), false); !slices.Equal(got, []string{"VLESS (basic)"}) {
+		t.Fatal(got)
 	}
 	for _, path := range []string{portalSub, portalLookup, portalSub + "?format=telemetry", portalLookup + "?format=telemetry"} {
 		sep := "?"
