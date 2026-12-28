@@ -109,6 +109,91 @@ func TestRoutingDefaultsUpgrade(t *testing.T) {
 	check("later", "default-block-bt", "default-block-mail")
 }
 
+func TestDefaultOutbound(t *testing.T) {
+	now := time.Now()
+	s, h := extensionService(t, &now)
+	portalExec(t, s, "INSERT INTO nodes(id,major,minor,last_seen) VALUES('n',1,4,1)")
+	node := "n"
+	put := func(body string, status int) {
+		t.Helper()
+		request(t, h, "PUT", "/nodes/"+node+"/routing/default-outbound", body, status)
+	}
+	check := func(tag, reason string) string {
+		t.Helper()
+		var view routingView
+		var detail nodeDetail
+		for path, dst := range map[string]any{"routing": &view, "detail": &detail} {
+			if err := json.Unmarshal([]byte(request(t, h, "GET", "/nodes/"+node+"/"+path, "", 200)), dst); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d := detail.Routing
+		if view.DefaultOutbound != tag || view.DefaultOutboundActive != (reason == "") || view.DefaultOutboundSkipReason != reason ||
+			d.DefaultOutbound != tag || d.DefaultOutboundActive != view.DefaultOutboundActive || d.DefaultOutboundSkipReason != reason {
+			t.Fatal(view, d)
+		}
+		tx, err := s.DB.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		_, spec, err := compileRouting(t.Context(), tx, node, now.UnixMilli())
+		if err != nil || spec.Hash != view.DesiredHash {
+			t.Fatal(err, spec)
+		}
+		if tag != "direct" && reason == "" {
+			if len(spec.Rules) != 4 {
+				t.Fatal(spec.Rules)
+			}
+			r := spec.Rules[3]
+			if r.RuleID != "default-outbound" || r.Name != "默认出口" || r.Network != "tcp,udp" || r.OutboundTag != tag {
+				t.Fatal(r)
+			}
+		} else if len(spec.Rules) != 3 {
+			t.Fatal(spec.Rules)
+		}
+		return spec.Hash
+	}
+	initial := check("direct", "")
+	request(t, h, "PUT", "/nodes/missing/routing/default-outbound", `{"outboundTag":"direct"}`, 404)
+	for _, body := range []string{`{}`, `{"outboundTag":"unknown"}`, `{"outboundTag":"block","unknown":true}`} {
+		put(body, 400)
+	}
+	put(`{"outboundTag":"block"}`, 204)
+	check("block", "")
+	put(`{"outboundTag":"direct"}`, 204)
+	if check("direct", "") != initial {
+		t.Fatal("direct hash changed")
+	}
+	portalExec(t, s, "UPDATE node_meta SET default_outbound='' WHERE node_id='n'")
+	if check("direct", "") != initial {
+		t.Fatal("empty default changed hash")
+	}
+	var out struct{ ID string }
+	if err := json.Unmarshal([]byte(request(t, h, "POST", "/outbounds", `{"tag":"x","name":"X","protocol":"socks","configJson":"{}"}`, 201)), &out); err != nil {
+		t.Fatal(err)
+	}
+	put(`{"outboundTag":"x"}`, 204)
+	if check("x", "本机未分配该出口") != initial {
+		t.Fatal("inactive default changed hash")
+	}
+	for range 2 {
+		put(`{"outboundTag":"x","autoAttachOutbound":true}`, 204)
+	}
+	check("x", "")
+	var count int
+	if err := s.DB.QueryRow("SELECT count(*) FROM audit_events WHERE action='routing' AND target='n' AND version=0 AND result='default:x'").Scan(&count); err != nil || count != 3 {
+		t.Fatal(count, err)
+	}
+	request(t, h, "PUT", "/outbounds/"+out.ID, `{"tag":"y","name":"Y","protocol":"socks","configJson":"{}","nodeIds":["n"]}`, 204)
+	check("y", "")
+	request(t, h, "PATCH", "/nodes/n", `{"id":"new"}`, 204)
+	node = "new"
+	check("y", "")
+	request(t, h, "DELETE", "/outbounds/"+out.ID, "", 204)
+	check("block", "")
+}
+
 func TestRouting(t *testing.T) {
 	db, err := migrations.Open(filepath.Join(t.TempDir(), "routing.db"), controller.Files)
 	if err != nil {

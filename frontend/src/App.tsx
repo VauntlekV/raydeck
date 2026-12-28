@@ -60,6 +60,7 @@ import {
   reorderRoutingRules,
   request,
   setAgentAutoUpdate,
+  setNodeDefaultOutbound,
   syncAllRouting,
   syncNodeExits,
   syncNodeRouting,
@@ -1491,6 +1492,41 @@ export function App() {
     }
   };
 
+  const handleSetDefaultOutbound = async (
+    nodeIds: string[],
+    outboundTag: string,
+    options?: { autoAttachOutbound?: boolean },
+  ) => {
+    const targets = Array.from(new Set(nodeIds.filter(Boolean)));
+    if (targets.length === 0) return false;
+    try {
+      const autoAttach = options?.autoAttachOutbound ?? true;
+      for (const nodeId of targets) {
+        await setNodeDefaultOutbound(nodeId, outboundTag, autoAttach);
+      }
+      await refreshAll();
+      if (targets.length === 1) {
+        toast(
+          outboundTag === "direct"
+            ? `已将 ${targets[0]} 默认出口恢复为 direct（同步后生效）`
+            : `已将 ${targets[0]} 默认出口改为 ${outboundTag}（同步后生效）`,
+          "success",
+        );
+      } else {
+        toast(
+          outboundTag === "direct"
+            ? `已将 ${targets.length} 台服务器默认出口恢复为 direct（同步后生效）`
+            : `已将 ${targets.length} 台服务器默认出口改为 ${outboundTag}（同步后生效）`,
+          "success",
+        );
+      }
+      return true;
+    } catch (err) {
+      handleApiError(err);
+      return false;
+    }
+  };
+
   const handleSyncRoutingNode = async (nodeId: string) => {
     try {
       const res = await syncNodeRouting(nodeId);
@@ -1928,6 +1964,7 @@ export function App() {
               onDeleteRule={handleDeleteRule}
               onToggleRule={handleToggleRule}
               onMoveRule={handleMoveRule}
+              onSetDefaultOutbound={handleSetDefaultOutbound}
               onSyncNodeRouting={handleSyncRoutingNode}
               onSyncAllDirty={handleSyncAllDirty}
               onToast={toast}

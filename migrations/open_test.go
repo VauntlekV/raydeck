@@ -89,7 +89,7 @@ func TestUpgradeSeatLedgerV28(t *testing.T) {
 			t.Fatal(q, err)
 		}
 	}
-	check(`SELECT user_version=31 AND foreign_keys=1 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check) FROM pragma_user_version,pragma_foreign_keys`)
+	check(`SELECT user_version=32 AND foreign_keys=1 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check) FROM pragma_user_version,pragma_foreign_keys`)
 	check(`SELECT review=0 FROM usage_watermarks WHERE assignment='a' AND period=10`)
 	check(`SELECT review=1 FROM usage_watermarks WHERE assignment='a' AND period=40`)
 	check(`SELECT s.ip_block_until=123 AND s.quota_bytes=100 AND s.ip_limit=2 AND t.expires_at=50 AND m.reset_day=11

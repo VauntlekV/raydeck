@@ -163,3 +163,52 @@ export function summarizeRuleNodes(
     count: unique.length,
   };
 }
+
+export type DefaultOutboundSummary = {
+  kind: "empty" | "uniform" | "mixed";
+  tag: string;
+  counts: Array<{ tag: string; count: number }>;
+  label: string;
+};
+
+export function summarizeDefaultOutbounds(
+  nodeIds: readonly string[],
+  routingByNode: ReadonlyMap<string, { defaultOutbound?: string }>,
+): DefaultOutboundSummary {
+  const unique = Array.from(new Set(nodeIds.filter(Boolean)));
+  if (unique.length === 0) {
+    return { kind: "empty", tag: "direct", counts: [], label: "direct" };
+  }
+  const map = new Map<string, number>();
+  for (const id of unique) {
+    const tag = routingByNode.get(id)?.defaultOutbound || "direct";
+    map.set(tag, (map.get(tag) ?? 0) + 1);
+  }
+  const counts = Array.from(map.entries())
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      if (a.tag === "direct") return 1;
+      if (b.tag === "direct") return -1;
+      return a.tag.localeCompare(b.tag);
+    });
+  if (counts.length === 1) {
+    return {
+      kind: "uniform",
+      tag: counts[0].tag,
+      counts,
+      label: counts[0].tag,
+    };
+  }
+  const preview = counts
+    .slice(0, 2)
+    .map((item) => `${item.count} 台走 ${item.tag}`)
+    .join(" · ");
+  const extra = counts.length > 2 ? ` 等 ${counts.length} 种` : "";
+  return {
+    kind: "mixed",
+    tag: "",
+    counts,
+    label: `${preview}${extra}`,
+  };
+}

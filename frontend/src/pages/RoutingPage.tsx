@@ -8,6 +8,7 @@ import {
   ArrowUpRight,
   Ban,
   Check,
+  ChevronDown,
   Copy,
   GitBranch,
   Globe,
@@ -15,6 +16,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Server,
   Trash2,
   Unlink,
@@ -35,6 +37,7 @@ import { loadEdgeNodeOrder, sortNodesByOrder } from "../nodeOrder";
 import {
   filterRulesForScope,
   isSharedRuleOnNode,
+  summarizeDefaultOutbounds,
   summarizeRuleNodes,
 } from "../routingScope";
 import {
@@ -301,6 +304,7 @@ export function RoutingPage({
   onDeleteRule,
   onToggleRule,
   onMoveRule,
+  onSetDefaultOutbound,
   onSyncNodeRouting,
   onSyncAllDirty,
   onToast,
@@ -340,6 +344,11 @@ export function RoutingPage({
     dir: -1 | 1,
     visibleRuleIds?: string[],
   ) => Promise<void>;
+  onSetDefaultOutbound: (
+    nodeIds: string[],
+    outboundTag: string,
+    options?: { autoAttachOutbound?: boolean },
+  ) => Promise<boolean>;
   onSyncNodeRouting: (nodeId: string) => Promise<boolean>;
   onSyncAllDirty: () => Promise<void>;
   onToast: (msg: string, tone?: ToastItem["tone"]) => void;
@@ -377,10 +386,12 @@ export function RoutingPage({
     null,
   );
   const [dragOverRuleId, setDragOverRuleId] = useState<string | null>(null);
+  const [dragOverFallback, setDragOverFallback] = useState(false);
   function endDrag() {
     setDraggingOutboundId(null);
     setDragOverOutboundId(null);
     setDragOverRuleId(null);
+    setDragOverFallback(false);
   }
 
   const [activeOutboundId, setActiveOutboundId] = useState<string | null>(null);
@@ -393,6 +404,7 @@ export function RoutingPage({
   const [quickAttachingTag, setQuickAttachingTag] = useState<string | null>(
     null,
   );
+  const [savingDefaultOutbound, setSavingDefaultOutbound] = useState(false);
   const [syncingNodeId, setSyncingNodeId] = useState<string | null>(null);
 
   const [editObName, setEditObName] = useState("");
@@ -465,6 +477,31 @@ export function RoutingPage({
     ? nodeRoutingMap.get(selectedNodeId) ?? null
     : null;
 
+  const selectedDefaultOutbound =
+    selectedRoutingView?.defaultOutbound || "direct";
+  const selectedDefaultOutboundSkipped = Boolean(
+    selectedNodeId &&
+      selectedRoutingView &&
+      selectedRoutingView.defaultOutboundActive === false &&
+      selectedRoutingView.defaultOutboundSkipReason,
+  );
+  const batchDefaultNodeIds = useMemo(
+    () => (edgeOnlyIds.length > 0 ? edgeOnlyIds : tabNodeIds),
+    [edgeOnlyIds, tabNodeIds],
+  );
+  const globalDefaultSummary = useMemo(
+    () => summarizeDefaultOutbounds(batchDefaultNodeIds, nodeRoutingMap),
+    [batchDefaultNodeIds, nodeRoutingMap],
+  );
+  const defaultNodeCountByTag = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const id of tabNodeIds) {
+      const tag = nodeRoutingMap.get(id)?.defaultOutbound || "direct";
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    return counts;
+  }, [tabNodeIds, nodeRoutingMap]);
+
   const desiredRuleById = useMemo(() => {
     const map = new Map<string, DesiredRuleView>();
     if (!selectedRoutingView) return map;
@@ -516,6 +553,11 @@ export function RoutingPage({
     () => new Map(customOutbounds.map((o) => [o.tag, o])),
     [customOutbounds],
   );
+  const missingDefaultOutboundForNode =
+    selectedDefaultOutboundSkipped &&
+    selectedRoutingView?.defaultOutboundSkipReason === "本机未分配该出口"
+      ? customOutboundByTag.get(selectedDefaultOutbound) ?? null
+      : null;
   const outboundNameByTag = useMemo(
     () => new Map(outbounds.map((o) => [o.tag, o.name])),
     [outbounds],
@@ -811,6 +853,65 @@ export function RoutingPage({
     }
   };
 
+  const handleChangeDefaultOutbound = async (nextTag: string) => {
+    if (!nextTag || savingDefaultOutbound) return;
+    if (selectedNodeId) {
+      if (nextTag === selectedDefaultOutbound) {
+        const ob = customOutboundByTag.get(nextTag);
+        if (ob && !ob.nodeIds.includes(selectedNodeId)) {
+          await handleQuickAttachOutboundToNode(ob, selectedNodeId);
+          return;
+        }
+        onToast(`${selectedNodeId} 当前默认出口已是 ${nextTag}`, "info");
+        return;
+      }
+      setSavingDefaultOutbound(true);
+      try {
+        await onSetDefaultOutbound([selectedNodeId], nextTag, {
+          autoAttachOutbound: true,
+        });
+      } finally {
+        setSavingDefaultOutbound(false);
+      }
+      return;
+    }
+
+    if (batchDefaultNodeIds.length === 0) return;
+    if (
+      globalDefaultSummary.kind === "uniform" &&
+      globalDefaultSummary.tag === nextTag
+    ) {
+      onToast(`当前全部服务器默认出口已是 ${nextTag}`, "info");
+      return;
+    }
+    const scopeText =
+      edgeOnlyIds.length > 0 && edgeOnlyIds.length < tabNodeIds.length
+        ? `全部 ${batchDefaultNodeIds.length} 台线路机`
+        : `全部 ${batchDefaultNodeIds.length} 台服务器`;
+    const targetName = outboundNameByTag.get(nextTag);
+    const targetLabel = targetName ? `${nextTag}（${targetName}）` : nextTag;
+    const extraHint =
+      nextTag !== "direct" && nextTag !== "block"
+        ? "\n\n未部署该出口的服务器将自动部署，随后点击「同步到节点」生效。"
+        : "\n\n修改后点击「同步到节点」生效。";
+    if (
+      batchDefaultNodeIds.length > 1 &&
+      !confirm(
+        `确定将${scopeText}的默认出口统一改为「${targetLabel}」吗？${extraHint}`,
+      )
+    ) {
+      return;
+    }
+    setSavingDefaultOutbound(true);
+    try {
+      await onSetDefaultOutbound(batchDefaultNodeIds, nextTag, {
+        autoAttachOutbound: true,
+      });
+    } finally {
+      setSavingDefaultOutbound(false);
+    }
+  };
+
   const renderOutboundCard = (
     ob: Outbound,
     idx: number,
@@ -964,13 +1065,22 @@ export function RoutingPage({
                   onClick={(e) => {
                     e.stopPropagation();
                     const refs = rules.filter((r) => r.outboundTag === ob.tag);
-                    if (
-                      refs.length &&
-                      !confirm(
-                        `删除出口「${ob.name}」？关联的 ${refs.length} 条规则将改为 BLOCK，重新发布分流后生效。`,
-                      )
-                    ) {
-                      return;
+                    const defaultRefs = nodeRouting.filter(
+                      (n) => (n.defaultOutbound || "direct") === ob.tag,
+                    );
+                    if (refs.length || defaultRefs.length) {
+                      const impacts: string[] = [];
+                      if (refs.length) impacts.push(`${refs.length} 条规则`);
+                      if (defaultRefs.length) {
+                        impacts.push(`${defaultRefs.length} 台服务器的默认出口`);
+                      }
+                      if (
+                        !confirm(
+                          `删除出口「${ob.name}」？关联的 ${impacts.join("与")}将改为 BLOCK，重新发布分流后生效。`,
+                        )
+                      ) {
+                        return;
+                      }
                     }
                     void onDeleteOutbound(ob.id);
                   }}
@@ -1000,6 +1110,13 @@ export function RoutingPage({
           {source === "builtin" ? (
             <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
               {selectedNodeId ? "本机已关联" : "已关联"} {scopedRuleCount} 条规则
+              {selectedNodeId && selectedDefaultOutbound === ob.tag
+                ? " · 本机默认"
+                : !selectedNodeId &&
+                    ob.tag === "block" &&
+                    (defaultNodeCountByTag.get("block") ?? 0) > 0
+                  ? ` · ${defaultNodeCountByTag.get("block")} 台默认`
+                  : ""}
             </span>
           ) : selectedNodeId ? (
             undeployed ? (
@@ -1039,7 +1156,9 @@ export function RoutingPage({
                       : "不可达"}
                 </span>
                 <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
-                  本机 {scopedRuleCount} 条规则
+                  {selectedDefaultOutbound === ob.tag
+                    ? `本机默认 · ${scopedRuleCount} 条规则`
+                    : `本机 ${scopedRuleCount} 条规则`}
                 </span>
               </div>
             )
@@ -1065,6 +1184,11 @@ export function RoutingPage({
                   </span>
                 );
               })}
+              {(defaultNodeCountByTag.get(ob.tag) ?? 0) > 0 && (
+                <span className="spec-tag spec-tag-signal">
+                  默认 ×{defaultNodeCountByTag.get(ob.tag)}
+                </span>
+              )}
             </div>
           ) : (
             <span style={{ fontSize: 12, color: "var(--signal)" }}>
@@ -1286,7 +1410,7 @@ export function RoutingPage({
 
             {draggingOutbound && (
               <div className="drag-banner">
-                拖到下方规则上松手，绑定为{" "}
+                拖到下方规则或底部「默认」栏松手，绑定为{" "}
                 <span className="mono">{draggingOutbound.tag}</span>（
                 {draggingOutbound.name}）
                 {selectedNodeId
@@ -1307,7 +1431,7 @@ export function RoutingPage({
                   </div>
                   <div style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
                     {selectedNodeId
-                      ? "当前服务器所有流量将直接走默认直连 (direct)。可点击上方「添加规则」为本机单独配置，或切到「全部」复用现有共享规则。"
+                      ? `当前服务器所有流量将直接走下方默认出口 (${selectedDefaultOutbound})。可点击上方「添加规则」为本机单独配置，或切到「全部」复用现有共享规则。`
                       : rules.length > 0
                         ? `当前有 ${rules.length} 条仅对部分服务器生效的规则，请切换上方对应服务器标签查看，或点击「添加规则」新增全局规则。`
                         : "点击上方「添加规则」开始配置域名、IP、端口或协议分流。"}
@@ -1678,11 +1802,264 @@ export function RoutingPage({
                 })
               )}
 
-              <div className="fallback-bar">
-                <span className="spec-tag mono">默认</span>
-                <span>其余流量走</span>
-                <span className="spec-tag mono">→ direct</span>
-              </div>
+              {(() => {
+                const isFallbackDropTarget =
+                  dragOverFallback && Boolean(draggingOutbound);
+                const activeTag = selectedNodeId
+                  ? selectedDefaultOutbound
+                  : globalDefaultSummary.kind === "uniform"
+                    ? globalDefaultSummary.tag
+                    : "";
+                const activeName = activeTag
+                  ? outboundNameByTag.get(activeTag)
+                  : "";
+                const fallbackSlotTone = isFallbackDropTarget
+                  ? "slot-hover"
+                  : activeTag === "block"
+                    ? "slot-fault"
+                    : !activeTag || activeTag === "direct"
+                      ? "slot-neutral"
+                      : "slot-signal";
+                const deployedCustom = selectedNodeId
+                  ? customOutbounds.filter((o) =>
+                      o.nodeIds.includes(selectedNodeId),
+                    )
+                  : customOutbounds;
+                const undeployedCustom = selectedNodeId
+                  ? customOutbounds.filter(
+                      (o) => !o.nodeIds.includes(selectedNodeId),
+                    )
+                  : [];
+                const canChangeDefault =
+                  Boolean(selectedNodeId) || batchDefaultNodeIds.length > 0;
+                const showMissingTagOption = Boolean(
+                  activeTag &&
+                    activeTag !== "direct" &&
+                    activeTag !== "block" &&
+                    !customOutboundByTag.has(activeTag),
+                );
+
+                return (
+                  <div
+                    className={`fallback-bar${draggingOutbound && canChangeDefault ? " drop-ready" : ""}${isFallbackDropTarget ? " drop-active" : ""}`}
+                    onDragEnter={(e) => {
+                      if (!draggingOutbound || !canChangeDefault) return;
+                      e.preventDefault();
+                      setDragOverFallback(true);
+                    }}
+                    onDragOver={(e) => {
+                      if (!draggingOutbound || !canChangeDefault) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "copy";
+                      setDragOverFallback(true);
+                    }}
+                    onDragLeave={(e) => {
+                      if (
+                        isPointerStillInside(
+                          e.currentTarget,
+                          e.relatedTarget,
+                          e.clientX,
+                          e.clientY,
+                        )
+                      ) {
+                        return;
+                      }
+                      setDragOverFallback(false);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggingOutbound && canChangeDefault) {
+                        void handleChangeDefaultOutbound(draggingOutbound.tag);
+                      }
+                      endDrag();
+                    }}
+                  >
+                    <div className="fallback-bar-left">
+                      <span className="spec-tag mono">默认</span>
+                      <span>其余流量走</span>
+                      {!selectedNodeId &&
+                        globalDefaultSummary.kind === "mixed" && (
+                          <span
+                            className="spec-tag spec-tag-signal"
+                            title={globalDefaultSummary.counts
+                              .map((c) => `${c.tag}: ${c.count} 台`)
+                              .join("，")}
+                          >
+                            {globalDefaultSummary.label}
+                          </span>
+                        )}
+                      {!selectedNodeId &&
+                        globalDefaultSummary.kind === "uniform" &&
+                        batchDefaultNodeIds.length > 1 && (
+                          <span className="spec-tag rule-scope-tag">
+                            {edgeOnlyIds.length > 0 &&
+                            edgeOnlyIds.length < tabNodeIds.length
+                              ? `全部 ${batchDefaultNodeIds.length} 台线路机`
+                              : `全部 ${batchDefaultNodeIds.length} 台`}
+                          </span>
+                        )}
+                      {selectedDefaultOutboundSkipped &&
+                        selectedRoutingView?.defaultOutboundSkipReason && (
+                          <span
+                            className="spec-tag spec-tag-fault rule-skip-tag"
+                            title={`本机编译已跳过：${selectedRoutingView.defaultOutboundSkipReason}`}
+                          >
+                            <AlertTriangle size={11} /> 已跳过 ·{" "}
+                            {selectedRoutingView.defaultOutboundSkipReason}
+                          </span>
+                        )}
+                      {missingDefaultOutboundForNode && selectedNodeId && (
+                        <button
+                          type="button"
+                          className="key key-sm"
+                          style={{
+                            height: 22,
+                            padding: "0 8px",
+                            fontSize: 11.5,
+                          }}
+                          disabled={
+                            quickAttachingTag ===
+                            missingDefaultOutboundForNode.tag
+                          }
+                          onClick={() =>
+                            void handleQuickAttachOutboundToNode(
+                              missingDefaultOutboundForNode,
+                              selectedNodeId,
+                            )
+                          }
+                        >
+                          部署该出口
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="fallback-bar-controls">
+                      <div
+                        className={`rule-outbound-slot fallback-slot-select ${fallbackSlotTone}${savingDefaultOutbound ? " is-busy" : ""}`}
+                        title={
+                          selectedNodeId
+                            ? `点击切换 ${selectedNodeId} 的默认出口，或拖入左侧出口`
+                            : "点击统一修改默认出口，或拖入左侧出口"
+                        }
+                      >
+                        {isFallbackDropTarget && draggingOutbound ? (
+                          <span
+                            className="mono"
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 5,
+                            }}
+                          >
+                            {draggingOutbound.tag === "block" ? (
+                              <Ban size={12} />
+                            ) : (
+                              "→"
+                            )}{" "}
+                            {draggingOutbound.tag}
+                          </span>
+                        ) : activeTag ? (
+                          <>
+                            <span
+                              className="mono"
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 5,
+                              }}
+                            >
+                              {activeTag === "block" ? (
+                                <Ban size={12} />
+                              ) : (
+                                "→"
+                              )}{" "}
+                              {activeTag}
+                            </span>
+                            {activeName && (
+                              <span className="slot-sub">{activeName}</span>
+                            )}
+                          </>
+                        ) : (
+                          <span>统一修改</span>
+                        )}
+                        <ChevronDown
+                          size={13}
+                          className="fallback-select-chevron"
+                          aria-hidden="true"
+                        />
+                        <select
+                          className="fallback-native-select"
+                          aria-label={
+                            selectedNodeId
+                              ? `${selectedNodeId} 默认出口`
+                              : "统一修改默认出口"
+                          }
+                          disabled={!canChangeDefault || savingDefaultOutbound}
+                          value={activeTag}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            if (next) {
+                              void handleChangeDefaultOutbound(next);
+                            }
+                          }}
+                        >
+                          {!activeTag && (
+                            <option value="" disabled>
+                              选择统一默认出口…
+                            </option>
+                          )}
+                          {showMissingTagOption && (
+                            <option value={activeTag}>
+                              → {activeTag}（未找到出口）
+                            </option>
+                          )}
+                          <optgroup label="内置">
+                            <option value="direct">→ direct · 直连</option>
+                            <option value="block">⊘ block · 阻断</option>
+                          </optgroup>
+                          {deployedCustom.length > 0 && (
+                            <optgroup
+                              label={
+                                selectedNodeId ? "本机已部署出口" : "出口"
+                              }
+                            >
+                              {deployedCustom.map((ob) => (
+                                <option key={ob.id} value={ob.tag}>
+                                  → {ob.tag} · {ob.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {undeployedCustom.length > 0 && (
+                            <optgroup label="未部署出口（选中将自动部署到本机）">
+                              {undeployedCustom.map((ob) => (
+                                <option key={ob.id} value={ob.tag}>
+                                  → {ob.tag} · {ob.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      </div>
+
+                      {selectedNodeId && selectedDefaultOutbound !== "direct" && (
+                        <button
+                          type="button"
+                          className="key key-sm"
+                          style={{ height: 28, padding: "0 8px", fontSize: 12 }}
+                          disabled={savingDefaultOutbound}
+                          onClick={() =>
+                            void handleChangeDefaultOutbound("direct")
+                          }
+                          title="将默认兜底出口恢复为直连 (direct)"
+                        >
+                          <RotateCcw size={12} /> 恢复直连
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </section>
         </div>

@@ -883,7 +883,13 @@ export function NodeDetailModal({
             {detail.routing.rules.length === 0 ? (
               <div className="node-detail-empty">
                 <Shield size={16} />
-                <span>当前服务器未配置分流规则（默认全部走直连 direct）</span>
+                <span>
+                  当前服务器未配置分流规则（其余流量默认走{" "}
+                  <strong className="mono">
+                    {detail.routing.defaultOutbound || "direct"}
+                  </strong>
+                  ）
+                </span>
               </div>
             ) : (
               <div className="node-detail-list">
@@ -931,6 +937,39 @@ export function NodeDetailModal({
                 ))}
               </div>
             )}
+
+            {(() => {
+              const defTag = detail.routing.defaultOutbound || "direct";
+              const defSkipped =
+                detail.routing.defaultOutboundActive === false &&
+                Boolean(detail.routing.defaultOutboundSkipReason);
+              return (
+                <div className="node-detail-routing-bar">
+                  <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                    <span className="spec-tag mono">默认</span>
+                    <span style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
+                      其余流量走
+                    </span>
+                    {defSkipped && (
+                      <span className="spec-tag spec-tag-fault">
+                        已跳过 · {detail.routing.defaultOutboundSkipReason}
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`spec-tag mono${
+                      defTag === "block"
+                        ? " spec-tag-fault"
+                        : defTag === "direct"
+                          ? ""
+                          : " spec-tag-signal"
+                    }`}
+                  >
+                    → {defTag}
+                  </span>
+                </div>
+              );
+            })()}
           </div>
         )}
 

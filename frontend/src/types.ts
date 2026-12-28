@@ -602,6 +602,9 @@ export type NodeDetailRouting = {
   reportedAt: number;
   probePending: boolean;
   lastError: string;
+  defaultOutbound?: string;
+  defaultOutboundActive?: boolean;
+  defaultOutboundSkipReason?: string;
   rules: DesiredRuleView[];
 };
 
@@ -843,6 +846,9 @@ export type NodeRoutingView = {
   lastError: string;
   reportedAt: number;
   probePending: boolean;
+  defaultOutbound?: string;
+  defaultOutboundActive?: boolean;
+  defaultOutboundSkipReason?: string;
   desiredOutbounds: DesiredOutboundView[];
   liveOutbounds: OutboundProbe[];
   desiredRules: DesiredRuleView[];

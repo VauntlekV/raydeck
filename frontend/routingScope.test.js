@@ -6,6 +6,7 @@ import {
   filterRulesForScope,
   isSharedRuleOnNode,
   removeNodeFromRuleIds,
+  summarizeDefaultOutbounds,
   summarizeRuleNodes,
 } from "./src/routingScope.ts";
 
@@ -166,6 +167,53 @@ test("summarizeRuleNodes formats empty, single, all-edges, and subset scopes", (
       kind: "all-nodes",
       label: "全部服务器",
       count: 3,
+    },
+  );
+});
+
+test("summarizeDefaultOutbounds handles empty, uniform, and mixed defaults", () => {
+  const map = new Map([
+    ["hk-1", { defaultOutbound: "jp-exit" }],
+    ["jp-1", { defaultOutbound: "direct" }],
+    ["sg-1", { defaultOutbound: "direct" }],
+    ["us-1", { defaultOutbound: "block" }],
+  ]);
+
+  assert.deepEqual(summarizeDefaultOutbounds([], map), {
+    kind: "empty",
+    tag: "direct",
+    counts: [],
+    label: "direct",
+  });
+
+  assert.deepEqual(summarizeDefaultOutbounds(["jp-1", "sg-1"], map), {
+    kind: "uniform",
+    tag: "direct",
+    counts: [{ tag: "direct", count: 2 }],
+    label: "direct",
+  });
+
+  assert.deepEqual(summarizeDefaultOutbounds(["hk-1", "jp-1", "sg-1"], map), {
+    kind: "mixed",
+    tag: "",
+    counts: [
+      { tag: "direct", count: 2 },
+      { tag: "jp-exit", count: 1 },
+    ],
+    label: "2 台走 direct · 1 台走 jp-exit",
+  });
+
+  assert.deepEqual(
+    summarizeDefaultOutbounds(["hk-1", "jp-1", "sg-1", "us-1"], map),
+    {
+      kind: "mixed",
+      tag: "",
+      counts: [
+        { tag: "direct", count: 2 },
+        { tag: "block", count: 1 },
+        { tag: "jp-exit", count: 1 },
+      ],
+      label: "2 台走 direct · 1 台走 block 等 3 种",
     },
   );
 });

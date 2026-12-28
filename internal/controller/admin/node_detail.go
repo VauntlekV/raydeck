@@ -99,13 +99,16 @@ type nodeDetailHostedExit struct {
 }
 
 type nodeDetailRouting struct {
-	RoutingCapable bool          `json:"routingCapable"`
-	SyncState      string        `json:"syncState"`
-	ReleaseVersion int           `json:"releaseVersion"`
-	ReportedAt     int64         `json:"reportedAt"`
-	ProbePending   bool          `json:"probePending"`
-	LastError      string        `json:"lastError"`
-	Rules          []desiredRule `json:"rules"`
+	DefaultOutbound           string        `json:"defaultOutbound"`
+	DefaultOutboundActive     bool          `json:"defaultOutboundActive"`
+	DefaultOutboundSkipReason string        `json:"defaultOutboundSkipReason,omitempty"`
+	RoutingCapable            bool          `json:"routingCapable"`
+	SyncState                 string        `json:"syncState"`
+	ReleaseVersion            int           `json:"releaseVersion"`
+	ReportedAt                int64         `json:"reportedAt"`
+	ProbePending              bool          `json:"probePending"`
+	LastError                 string        `json:"lastError"`
+	Rules                     []desiredRule `json:"rules"`
 }
 
 type nodeDetailMember struct {
@@ -174,7 +177,9 @@ func (d *nodeDetail) load(ctx context.Context, tx *sql.Tx, id string, now time.T
 		return err
 	}
 	d.RoutingCapable = v.RoutingCapable
-	d.Routing = nodeDetailRouting{RoutingCapable: v.RoutingCapable, SyncState: v.SyncState, ReleaseVersion: v.ReleaseVersion, ReportedAt: v.ReportedAt, ProbePending: v.ProbePending, LastError: v.LastError, Rules: v.DesiredRules}
+	d.Routing = nodeDetailRouting{
+		DefaultOutbound: v.DefaultOutbound, DefaultOutboundActive: v.DefaultOutboundActive, DefaultOutboundSkipReason: v.DefaultOutboundSkipReason,
+		RoutingCapable: v.RoutingCapable, SyncState: v.SyncState, ReleaseVersion: v.ReleaseVersion, ReportedAt: v.ReportedAt, ProbePending: v.ProbePending, LastError: v.LastError, Rules: v.DesiredRules}
 	if err = d.loadOutbounds(ctx, tx, v); err != nil {
 		return err
 	}

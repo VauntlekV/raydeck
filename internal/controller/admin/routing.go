@@ -68,19 +68,22 @@ type desiredOutbound struct {
 	Builtin  bool   `json:"builtin"`
 }
 type routingView struct {
-	NodeID           string                      `json:"nodeId"`
-	RoutingCapable   bool                        `json:"routingCapable"`
-	SyncState        string                      `json:"syncState"`
-	DesiredHash      string                      `json:"desiredHash"`
-	AppliedHash      string                      `json:"appliedHash"`
-	ReleaseVersion   int                         `json:"releaseVersion"`
-	LastError        string                      `json:"lastError"`
-	ReportedAt       int64                       `json:"reportedAt"`
-	ProbePending     bool                        `json:"probePending"`
-	DesiredOutbounds []desiredOutbound           `json:"desiredOutbounds"`
-	LiveOutbounds    []protocol.OutboundProbe    `json:"liveOutbounds"`
-	DesiredRules     []desiredRule               `json:"desiredRules"`
-	LiveRules        []protocol.ActiveRuleReport `json:"liveRules"`
+	DefaultOutbound           string                      `json:"defaultOutbound"`
+	DefaultOutboundActive     bool                        `json:"defaultOutboundActive"`
+	DefaultOutboundSkipReason string                      `json:"defaultOutboundSkipReason,omitempty"`
+	NodeID                    string                      `json:"nodeId"`
+	RoutingCapable            bool                        `json:"routingCapable"`
+	SyncState                 string                      `json:"syncState"`
+	DesiredHash               string                      `json:"desiredHash"`
+	AppliedHash               string                      `json:"appliedHash"`
+	ReleaseVersion            int                         `json:"releaseVersion"`
+	LastError                 string                      `json:"lastError"`
+	ReportedAt                int64                       `json:"reportedAt"`
+	ProbePending              bool                        `json:"probePending"`
+	DesiredOutbounds          []desiredOutbound           `json:"desiredOutbounds"`
+	LiveOutbounds             []protocol.OutboundProbe    `json:"liveOutbounds"`
+	DesiredRules              []desiredRule               `json:"desiredRules"`
+	LiveRules                 []protocol.ActiveRuleReport `json:"liveRules"`
 }
 
 func listOutbounds(ctx context.Context, db reader) ([]outbound, error) {
@@ -161,6 +164,9 @@ func saveOutbound(ctx context.Context, tx *sql.Tx, v outbound, create bool, now 
 			return err
 		}
 		if old != v.Tag {
+			if _, err := tx.ExecContext(ctx, "UPDATE node_meta SET default_outbound=? WHERE default_outbound=?", v.Tag, old); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, "UPDATE routing_rules SET outbound_tag=?,updated_at=? WHERE outbound_tag=?", v.Tag, now, old); err != nil {
 				return err
 			}
@@ -390,10 +396,10 @@ func compileRouting(ctx context.Context, tx *sql.Tx, node string, now int64) (ro
 	var payload, state, lastHash string
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM routing_publishers WHERE node=?1),coalesce(s.reported_at,0),
  coalesce(s.probe_requested_at>s.reported_at,0),coalesce(s.applied_hash,''),coalesce(s.payload_json,'{}'),
- coalesce(e.version,0),coalesce(r.state,''),coalesce(e.hash,'')
- FROM nodes n LEFT JOIN node_routing_status s ON s.node_id=n.id
+ coalesce(e.version,0),coalesce(r.state,''),coalesce(e.hash,''),coalesce(nullif(meta.default_outbound,''),'direct')
+ FROM nodes n LEFT JOIN node_meta meta ON meta.node_id=n.id LEFT JOIN node_routing_status s ON s.node_id=n.id
  LEFT JOIN routing_edits e ON e.node=n.id AND e.version=(SELECT max(version) FROM routing_edits WHERE node=?1)
- LEFT JOIN releases r ON r.node=e.node AND r.version=e.version WHERE n.id=?1`, node).Scan(&v.RoutingCapable, &v.ReportedAt, &v.ProbePending, &v.AppliedHash, &payload, &v.ReleaseVersion, &state, &lastHash)
+ LEFT JOIN releases r ON r.node=e.node AND r.version=e.version WHERE n.id=?1`, node).Scan(&v.RoutingCapable, &v.ReportedAt, &v.ProbePending, &v.AppliedHash, &payload, &v.ReleaseVersion, &state, &lastHash, &v.DefaultOutbound)
 	if err != nil {
 		return v, spec, err
 	}
@@ -466,6 +472,14 @@ func compileRouting(ctx context.Context, tx *sql.Tx, node string, now int64) (ro
 			spec.Rules = append(spec.Rules, protocol.RoutingRuleSpec{RuleID: r.ID, Name: r.Name, OutboundTag: r.OutboundTag, Domain: r.Domains, IP: r.IPs, Port: r.Ports, Network: r.Network, Protocol: r.Protocols, InboundTag: r.InboundTags, User: d.ResolvedUsers})
 		}
 		v.DesiredRules = append(v.DesiredRules, d)
+	}
+	v.DefaultOutboundActive = attached[v.DefaultOutbound]
+	if !v.DefaultOutboundActive {
+		v.DefaultOutboundSkipReason = "本机未分配该出口"
+	} else if v.DefaultOutbound != "direct" {
+		spec.Rules = append(spec.Rules, protocol.RoutingRuleSpec{
+			RuleID: "default-outbound", Name: "默认出口", OutboundTag: v.DefaultOutbound, Network: "tcp,udp",
+		})
 	}
 	raw, err := json.Marshal(spec)
 	if err != nil {
@@ -570,6 +584,42 @@ func (s Service) routingNodeRoutes(m *http.ServeMux) {
 				}
 			}
 			return nil
+		}))
+	})
+	m.HandleFunc("PUT /nodes/{id}/routing/default-outbound", func(w http.ResponseWriter, r *http.Request) {
+		v, ok := read[struct {
+			OutboundTag        string `json:"outboundTag"`
+			AutoAttachOutbound bool   `json:"autoAttachOutbound"`
+		}](w, r)
+		if !ok {
+			return
+		}
+		ctx, node := r.Context(), r.PathValue("id")
+		done(w, s.write(ctx, func(tx *sql.Tx, now time.Time) error {
+			var exists int
+			if err := tx.QueryRowContext(ctx, "SELECT 1 FROM nodes WHERE id=?", node).Scan(&exists); err != nil {
+				return err
+			}
+			if v.OutboundTag != "direct" && v.OutboundTag != "block" {
+				var id string
+				if err := tx.QueryRowContext(ctx, "SELECT id FROM outbounds WHERE tag=?", v.OutboundTag).Scan(&id); err != nil {
+					if err == sql.ErrNoRows {
+						return ErrInput
+					}
+					return err
+				}
+				if v.AutoAttachOutbound {
+					if _, err := tx.ExecContext(ctx, "INSERT INTO outbound_nodes(outbound_id,node_id) VALUES(?,?) ON CONFLICT DO NOTHING", id, node); err != nil {
+						return err
+					}
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO node_meta(node_id,default_outbound) VALUES(?,?)
+ ON CONFLICT(node_id) DO UPDATE SET default_outbound=excluded.default_outbound`, node, v.OutboundTag); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, "INSERT INTO audit_events(at,action,target,version,result) VALUES(?,'routing',?,0,?)", now.UnixMilli(), node, "default:"+v.OutboundTag)
+			return err
 		}))
 	})
 	m.HandleFunc("GET /nodes/{id}/routing", func(w http.ResponseWriter, r *http.Request) {

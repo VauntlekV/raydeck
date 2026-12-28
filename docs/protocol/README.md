@@ -91,12 +91,12 @@ Agent 主动连接主控，采用 TLS 1.3 双向认证。主控按验证通过�
 同时配置 `RAYDECK_CONFIG_DIR` 与 `-config-publisher` 的托管 Agent 默认声明 `exit-v1`。主控通过 `GET /v1/config` 下发互斥的 `exitSync`（含确定性 SHA-256 `hash` 与 `exits[]`，每项含 `id`、`tag`、`protocol`、`listenIp`、`listenPort`、`credential`、`ipStrategy`、`outboundIpv4`、`outboundIpv6`）。离线或繁忙节点恢复拉取时主控自动补排待同步变更或空列表清理；仅调整白名单且配置哈希不变时不触发多余发布。
 
 - Agent 使用独立命名空间增量合并：入站 `raydeck-exit-in:<tag>`（`socks` 强制要求非空 `user:pass`）、出站 `raydeck-exit-out:<tag>`（双栈同时指定 IPv4/IPv6 出站 IP 时拆为 `:v4`/`:v6` 两个带 `sendThrough` 的 `freedom` 出站，并启用 `routing.domainStrategy = "IPOnDemand"`）与 `raydeck-exit:*` 规则。
-- 路由分层固定为：**API → 默认拦截（`raydeck:default-block-*`）→ 落地专属（`raydeck-exit:*`）→ 普通线路分流（其余 `raydeck:*`）→ 其他本地规则**，确保双角色节点全局分流不截获落地流量。
+- 路由分层固定为：**API → 默认拦截（`raydeck:default-block-*`）→ 落地专属（`raydeck-exit:*`）→ 普通线路分流（其余 `raydeck:*`）→ 其他本地规则 → 节点默认兜底（`raydeck:default-outbound`）**，确保双角色节点全局分流不截获落地流量。
 - 沿用端口预检（支持同端口绑定在不同具体 IP）、`xray run -test`、原子重载与回滚，通过 `POST /v1/config` 回执确认。
 
 ## 全局出口、有序路由与遥测（`routing-v1` / `telemetry-v1`）
 
-- **路由发布（`routing-v1`）**：配置 `RAYDECK_CONFIG_DIR` 时声明，实际发布与探测随 `-config-publisher` 装配。`GET /v1/config` 返回互斥的 `routing` 对象（含 SHA-256 `hash`、`outbounds` 与按 `(priority, id)` 排序的 `rules`，车友条件在主控解析为 `raydeck-<assignment_id>@local.invalid`）。Agent 合并时保持 `direct` 居首，保留 `block` 与本地出口，规则顺序为 **API → 原托管组前置本地规则 → 新托管规则 → 其余后置本地规则**，并兼容展开旧版单服务器/单用户嵌套出口。
+- **路由发布（`routing-v1`）**：配置 `RAYDECK_CONFIG_DIR` 时声明，实际发布与探测随 `-config-publisher` 装配。`GET /v1/config` 返回互斥的 `routing` 对象（含 SHA-256 `hash`、`outbounds` 与按 `(priority, id)` 排序的 `rules`，车友条件在主控解析为 `raydeck-<assignment_id>@local.invalid`；当节点默认兜底出口非 `direct` 且本机可用时，主控在末尾追加 `ruleId: "default-outbound"`、`network: "tcp,udp"` 兜底规则）。Agent 合并时保持 `direct` 居首，保留 `block` 与本地出口，规则顺序为 **API → 默认拦截（`raydeck:default-block-*`）→ 落地专属（`raydeck-exit:*`）→ 普通线路分流（其余 `raydeck:*`）→ 其他本地规则 → 节点默认兜底（`raydeck:default-outbound`）**，并兼容展开旧版单服务器/单用户嵌套出口。
 - **出口探测与遥测（`telemetry-v1`）**：`probeRequested` 独立于版本号，于首次建连、重连、发布成功或手动探测时上报 `POST /v1/routing-status`（外部出口并发 TCP 探测，3 秒超时，仅测连通性；内置出口返回 `0`，失败或纯 UDP 返回 `-1`）。
   - 协商 `telemetry-v1` 后，有非内置出口的在线节点默认每 30 秒自动探测上报（`RAYDECK_ROUTING_PROBE_SECS` 可调，1–4 按 5 秒计，0 关闭定时任务但保留事件触发）。
   - 协议 1.4 的 `outbounds[]`（`OutboundProbe`）支持四个可选统计字段：最近 20 次 TCP 探测窗口的 `samples`（1–20）与 `loss`（0–100，保留一位小数，内置/WireGuard/无 TCP 目标省略），以及由本机 Xray 出站统计（合并路由时自动开启 `statsOutboundUplink`/`Downlink`）算得的 `txBps`（前置→落地）与 `rxBps`（落地→前置），单位 B/s。非法或越界值返回 400，旧时间戳返回 204 保留原记录。

@@ -466,6 +466,18 @@ export function reorderRoutingRules(ruleIds: string[]) {
   return request("admin/routing-rules/reorder", "POST", { ruleIds });
 }
 
+export function setNodeDefaultOutbound(
+  nodeId: string,
+  outboundTag: string,
+  autoAttachOutbound = true,
+) {
+  return request(
+    "admin/nodes/" + encodeURIComponent(nodeId) + "/routing/default-outbound",
+    "PUT",
+    { outboundTag, autoAttachOutbound },
+  );
+}
+
 export function loadCoreNodes() {
   return request<CoreNodeSummary[]>("admin/core/nodes");
 }

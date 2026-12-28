@@ -92,7 +92,7 @@ func validate(db *sql.DB, m *manifest) error {
 	if err = db.QueryRow("PRAGMA user_version").Scan(&m.Schema); err != nil {
 		return err
 	}
-	previous := m.Role == "controller" && (m.Schema >= 11 && m.Schema <= 13 || m.Schema >= 20 && m.Schema <= 30) || m.Role == "agent" && (m.Schema >= 5 && m.Schema <= 7)
+	previous := m.Role == "controller" && (m.Schema >= 11 && m.Schema <= 13 || m.Schema >= 20 && m.Schema <= 31) || m.Role == "agent" && (m.Schema >= 5 && m.Schema <= 7)
 	if m.Schema != len(scripts) && !previous {
 		return errors.New("schema mismatch: use the matching raydeck-ops build")
 	}

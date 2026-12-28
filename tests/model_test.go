@@ -45,7 +45,7 @@ func TestRegionUpgrade(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM managed_exits WHERE ((id='old' AND whitelist_enabled=1 AND whitelist_mode='deployed_edges') OR (id='open' AND whitelist_enabled=0 AND whitelist_mode='all_edges')) AND whitelist_extra_ips_json='[]' AND listen_ip='' AND outbound_ipv4='' AND outbound_ipv6=''").Scan(&n); err != nil || n != 2 {
 		t.Fatal(n, err)
 	}
-	if err := db.QueryRow("SELECT count(*) FROM node_meta WHERE region_manual=(node_id IN ('a','d'))").Scan(&n); err != nil || n != 4 {
+	if err := db.QueryRow("SELECT count(*) FROM node_meta WHERE default_outbound='direct' AND region_manual=(node_id IN ('a','d'))").Scan(&n); err != nil || n != 4 {
 		t.Fatal(n, err)
 	}
 }
@@ -89,7 +89,7 @@ func TestUpgradeAndSeatModel(t *testing.T) {
 	db = open(controller.Files)
 	defer db.Close()
 	db.SetMaxIdleConns(0)
-	count("PRAGMA user_version", 31)
+	count("PRAGMA user_version", 32)
 	count("SELECT last_seen FROM nodes WHERE id='old'", 123)
 	count("PRAGMA foreign_keys", 1)
 	run("INSERT INTO members VALUES('m','A'),('m2','A')")

@@ -89,6 +89,8 @@ pub(crate) fn order_rules(rules: &mut [Value], api: &str) {
             1
         } else if tag.starts_with("raydeck-exit:") {
             2
+        } else if tag == "raydeck:default-outbound" {
+            5
         } else if tag.starts_with("raydeck:") {
             3
         } else {
@@ -504,6 +506,31 @@ mod tests {
             assert!(!custom_tag(tag))
         }
     }
+    #[test]
+    fn default_outbound_last() -> Result<()> {
+        let fallback: Sync = serde_json::from_value(
+            json!({"rules":[{"ruleId":"default-outbound","outboundTag":"block","network":"tcp,udp"},{"ruleId":"a","outboundTag":"direct"}]}),
+        )?;
+        for local in [json!([]), json!([{"outboundTag":"local"}])] {
+            let mut root = json!({"routing":{"rules":local}});
+            fallback.patch(&mut root, &[])?;
+            let first = root.clone();
+            fallback.patch(&mut root, &[])?;
+            assert_eq!(root, first);
+            assert_eq!(root["outbounds"][0]["tag"], "direct");
+            let rules = rows(&root["routing"]["rules"])?;
+            assert_eq!(rules[0]["ruleTag"], "raydeck:a");
+            assert_eq!(&rules[1..rules.len() - 1], rows(&local)?);
+            assert_eq!(rules.last().unwrap()["ruleTag"], "raydeck:default-outbound");
+            Sync::default().patch(&mut root, &[])?;
+            assert_eq!(root["routing"]["rules"], local);
+            let direct = root.clone();
+            Sync::default().patch(&mut root, &[])?;
+            assert_eq!(root, direct);
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn ordered_rules() -> Result<()> {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

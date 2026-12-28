@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"raydeck/internal/controller/subscriptions"
+	"raydeck/internal/protocol"
 )
 
 const portalSub = "/sub/ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -534,6 +535,32 @@ func TestPortalMonitorRefreshOrder(t *testing.T) {
 	if nodes, _ := s.cachedMonitorNodes(t.Context(), false); len(nodes) != 1 || nodes[0].ID != 2 {
 		t.Fatal(nodes)
 	}
+}
+
+func TestPortalDefaultOutbound(t *testing.T) {
+	r := portalRouting{targets: map[string]string{"id": ""}}
+	v := &r.view
+	v.DefaultOutbound, v.DefaultOutboundActive = "proxy", true
+	v.DesiredOutbounds = []desiredOutbound{{ID: "id", Tag: "proxy"}}
+	v.DesiredHash, v.AppliedHash = "new", "new"
+	check := func(count int, names string) {
+		t.Helper()
+		got := portalExits(portalNode{}, Seat{}, "", nil, r)
+		if len(got) != count || count > 0 && strings.Join(got[0].Rules, ",") != names {
+			t.Fatal(got)
+		}
+	}
+	check(1, "默认出口")
+	v.AppliedHash = "old"
+	check(0, "")
+	for _, tag := range []string{"default-outbound", "raydeck:default-outbound"} {
+		v.LiveRules = []protocol.ActiveRuleReport{{RuleTag: tag, OutboundTag: "other"}}
+		check(0, "")
+		v.LiveRules[0].OutboundTag = "proxy"
+		check(1, "")
+	}
+	v.DefaultOutboundActive = false
+	check(0, "")
 }
 
 func TestPortalAppliedTopology(t *testing.T) {

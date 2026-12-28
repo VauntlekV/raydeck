@@ -2816,12 +2816,85 @@ textarea.hw-input {
 .fallback-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 11px 16px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 10px 16px;
   background: var(--recess);
   font-size: 13px;
   font-weight: 600;
   color: var(--ink-2);
+  border-top: 1px solid var(--seam);
+  transition: background-color 120ms, box-shadow 120ms;
+}
+
+.fallback-bar.drop-ready {
+  background: var(--plate-alt);
+  box-shadow: inset 0 0 0 1.5px var(--seam-strong);
+}
+
+.fallback-bar.drop-active {
+  background: var(--signal-tint);
+  box-shadow: inset 0 0 0 2px var(--signal);
+}
+
+.fallback-bar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fallback-bar-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.fallback-slot-select {
+  position: relative;
+  cursor: pointer;
+  padding-right: 10px;
+  min-height: 29px;
+}
+
+.fallback-slot-select:hover {
+  filter: brightness(0.98);
+}
+
+.fallback-slot-select:focus-within {
+  outline: 2px solid var(--signal);
+  outline-offset: 1px;
+}
+
+.fallback-slot-select.is-busy {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.fallback-select-chevron {
+  opacity: 0.72;
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+.fallback-native-select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.fallback-native-select option,
+.fallback-native-select optgroup {
+  background: var(--plate);
+  color: var(--ink);
 }
 
 .deploy-node-grid {

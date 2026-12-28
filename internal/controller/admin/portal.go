@@ -339,6 +339,17 @@ func portalExits(edge portalNode, seat Seat, inbound string, nodes map[string]po
 		}
 		rules[r.OutboundTag] = names
 	}
+	if tag := view.DefaultOutbound; view.DefaultOutboundActive && tag != "" && tag != "direct" && tag != "block" {
+		if synced {
+			if !slices.Contains(rules[tag], "默认出口") {
+				rules[tag] = append(rules[tag], "默认出口")
+			}
+		} else if slices.ContainsFunc(view.LiveRules, func(live protocol.ActiveRuleReport) bool {
+			return (live.RuleTag == "default-outbound" || live.RuleTag == "raydeck:default-outbound") && live.OutboundTag == tag
+		}) {
+			rules[tag] = nil
+		}
+	}
 	var out []subscriptions.PortalExitLink
 	for _, b := range view.DesiredOutbounds {
 		names, matched := rules[b.Tag]

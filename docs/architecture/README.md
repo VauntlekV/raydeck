@@ -11,7 +11,7 @@ flowchart TB
     subgraph Controller[主控进程]
         Admin
         Public
-        DB[(主控 SQLite 030)]
+        DB[(主控 SQLite 032)]
         Sync[节点 mTLS 与任务队列]
         Enroll[远程接入与续证]
         Monitor[探针只读代理]

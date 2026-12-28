@@ -118,13 +118,18 @@ fn invalid_credentials() {
 #[test]
 fn both_roles_rule_order() -> Result<()> {
     let routing: routing::Sync = serde_json::from_value(
-        json!({"rules":[{"ruleId":"catchall","outboundTag":"direct","network":"tcp,udp"},{"ruleId":"default-block-bt","outboundTag":"block"}]}),
+        json!({"rules":[{"ruleId":"default-outbound","outboundTag":"block","network":"tcp,udp"},{"ruleId":"catchall","outboundTag":"direct","network":"tcp,udp"},{"ruleId":"default-block-bt","outboundTag":"block"}]}),
     )?;
     let exits = spec(
         json!([{"tag":"a","protocol":"vless","credential":"id","listenPort":443,"ipStrategy":"auto","outboundIpv4":"8.8.8.8","outboundIpv6":"2600::1"}]),
     );
-    for first in [true, false] {
-        let mut root = json!({"routing":{"domainStrategy":"IPIfNonMatch","rules":[{"outboundTag":"local-a"},{"outboundTag":"api"},{"outboundTag":"local-b"}]}});
+    for (first, local) in [(true, true), (false, true), (true, false), (false, false)] {
+        let mut root =
+            json!({"routing":{"domainStrategy":"IPIfNonMatch","rules":[{"outboundTag":"api"}]}});
+        if local {
+            root["routing"]["rules"] =
+                json!([{"outboundTag":"local-a"},{"outboundTag":"api"},{"outboundTag":"local-b"}]);
+        }
         if first {
             routing.patch(&mut root, &[])?;
         }
@@ -140,8 +145,27 @@ fn both_roles_rule_order() -> Result<()> {
         assert_eq!(rules[3]["ip"], json!(["::/0"]));
         assert_eq!(rules[4]["ruleTag"], "raydeck-exit:a:fallback");
         assert_eq!(rules[5]["ruleTag"], "raydeck:catchall");
-        assert_eq!(rules[6]["outboundTag"], "local-a");
-        assert_eq!(rules[7]["outboundTag"], "local-b");
+        if local {
+            assert_eq!(rules[6]["outboundTag"], "local-a");
+            assert_eq!(rules[7]["outboundTag"], "local-b");
+        }
+        let rules = routing::rows(rules)?;
+        assert_eq!(rules.len(), if local { 9 } else { 7 });
+        assert_eq!(rules.last().unwrap()["ruleTag"], "raydeck:default-outbound");
+        assert_eq!(root["outbounds"][0]["tag"], "direct");
+        let applied = root.clone();
+        routing.patch(&mut root, &[])?;
+        assert_eq!(root, applied);
+        routing::Sync::default().patch(&mut root, &[])?;
+        let rules = routing::rows(&root["routing"]["rules"])?;
+        assert_eq!(rules.len(), if local { 6 } else { 4 });
+        assert_eq!(rules[3]["ruleTag"], "raydeck-exit:a:fallback");
+        if local {
+            assert_eq!(rules[5]["outboundTag"], "local-b");
+        }
+        let direct = root.clone();
+        routing::Sync::default().patch(&mut root, &[])?;
+        assert_eq!(root, direct);
     }
     Ok(())
 }
