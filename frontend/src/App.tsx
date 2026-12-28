@@ -44,6 +44,7 @@ import {
   DAY,
   GiB,
   Unauthorized,
+  applyMemberGroupRoutes,
   buildOutboundConfigJson,
   formatRevision,
   hasAvailableUpdate,
@@ -484,32 +485,83 @@ export function App() {
     quotaGiB: number;
     days: number;
     ipLimit: number | null;
-    routeId: string;
+    routeIds: string[];
     backupRouteId: string;
   }) => {
     try {
       const expiresAt = p.days <= 0 ? 0 : Date.now() + p.days * DAY;
       const quotaBytes = p.quotaGiB <= 0 ? 0 : Math.round(p.quotaGiB * GiB);
-      const created = await request<{ id: string }>("admin/seats", "POST", {
+      if (p.routeIds.length > 0) {
+        await applyMemberGroupRoutes(p.memberId, {
+          groupId: p.groupId,
+          addRouteIds: p.routeIds,
+          removeSeatIds: [],
+          quotaBytes,
+          expiresAt,
+          ipLimit: p.ipLimit,
+          backupRouteId:
+            p.routeIds.length === 1 && p.backupRouteId ? p.backupRouteId : null,
+          exitPolicy: "direct",
+        });
+        await refreshAll();
+        toast(
+          p.routeIds.length > 1
+            ? `已一次性下放 ${p.groupId} 分组下的 ${p.routeIds.length} 条线路车位`
+            : `已开通 ${p.groupId} 车位并下发线路`,
+          "success",
+        );
+        return true;
+      }
+      await request<{ id: string }>("admin/seats", "POST", {
         memberId: p.memberId,
         groupId: p.groupId,
         quotaBytes,
         ipLimit: p.ipLimit,
         expiresAt,
       });
-      if (p.routeId) {
-        await request(
-          "admin/seats/" + encodeURIComponent(created.id) + "/assignments",
-          "POST",
-          {
-            routeId: p.routeId,
-            backupRouteId: p.backupRouteId || null,
-            exitPolicy: "direct",
-          },
-        );
-      }
       await refreshAll();
-      toast(`已开通 ${p.groupId} 车位`, "success");
+      toast(`已开通 ${p.groupId} 待分配车位`, "success");
+      return true;
+    } catch (err) {
+      handleApiError(err);
+      return false;
+    }
+  };
+
+  const handleUpdateGroupRoutes = async (p: {
+    memberId: string;
+    groupId: string;
+    addRouteIds: string[];
+    removeSeatIds: string[];
+    quotaGiB: number;
+    days: number;
+    ipLimit: number | null;
+  }) => {
+    try {
+      const payload: Parameters<typeof applyMemberGroupRoutes>[1] = {
+        groupId: p.groupId,
+        addRouteIds: p.addRouteIds,
+        removeSeatIds: p.removeSeatIds,
+      };
+      if (p.addRouteIds.length > 0) {
+        payload.quotaBytes = p.quotaGiB <= 0 ? 0 : Math.round(p.quotaGiB * GiB);
+        payload.expiresAt = p.days <= 0 ? 0 : Date.now() + p.days * DAY;
+        payload.ipLimit = p.ipLimit;
+        payload.exitPolicy = "direct";
+      }
+      const res = await applyMemberGroupRoutes(p.memberId, payload);
+      await refreshAll();
+      const parts: string[] = [];
+      if (res.createdSeatIds.length > 0) {
+        parts.push(`新增下放 ${res.createdSeatIds.length} 条线路`);
+      }
+      if (res.retiredSeatIds.length > 0) {
+        parts.push(`移除 ${res.retiredSeatIds.length} 个车位`);
+      }
+      toast(
+        `${p.groupId} 分组线路已更新${parts.length > 0 ? `（${parts.join("，")}）` : ""}`,
+        "success",
+      );
       return true;
     } catch (err) {
       handleApiError(err);
@@ -831,32 +883,6 @@ export function App() {
       handleApiError(err);
       return null;
     }
-  };
-
-  const handleChangeRoute = async (
-    id: string,
-    payload: Pick<Route, "nodeId" | "groupId" | "inboundTag">,
-    destChanged: boolean,
-  ): Promise<{ ok: boolean; nextId?: string }> => {
-    try {
-      await request("admin/routes/" + encodeURIComponent(id), "PATCH", payload);
-    } catch (err) {
-      handleApiError(err);
-      return { ok: false };
-    }
-    const data = await loadAndApplyAll();
-    if (!data) {
-      toast("线路已更新，但列表刷新失败，请手动刷新页面", "warning");
-      return { ok: true };
-    }
-    toast("已更新线路", "success");
-    if (!destChanged) {
-      return { ok: true, nextId: id };
-    }
-    const matched = data.routes.find(
-      (r) => r.nodeId === payload.nodeId && r.inboundTag === payload.inboundTag,
-    );
-    return { ok: true, nextId: matched?.id };
   };
 
   const handleMoveSeat = async (id: string, payload: object) => {
@@ -1888,6 +1914,7 @@ export function App() {
               onDeleteMemberItem={handleDeleteMemberItem}
               onMoveSeat={handleMoveSeat}
               onCreateSeat={handleCreateSeat}
+              onUpdateGroupRoutes={handleUpdateGroupRoutes}
               onRenewSeat={handleRenewSeat}
               onAdjustQuota={handleAdjustQuota}
               onUpdateResetDay={handleUpdateResetDay}
@@ -1942,7 +1969,6 @@ export function App() {
               routes={routes}
               seats={seats}
               onAddRoute={handleAddRoute}
-              onChangeRoute={handleChangeRoute}
               onDeleteRoute={handleDeleteRoute}
               onTakeoverFirewall={handleTakeoverFirewall}
               onRefresh={refreshAll}

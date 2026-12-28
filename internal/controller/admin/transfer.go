@@ -194,6 +194,9 @@ func stage(ctx context.Context, tx *sql.Tx, m Move, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if err = checkMemberRoute(ctx, tx, "", m.Route, seat); err != nil {
+		return err
+	}
 	if err = seats.EnsurePeriod(ctx, tx, seat, now); err != nil {
 		return err
 	}

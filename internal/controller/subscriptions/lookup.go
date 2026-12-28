@@ -66,6 +66,7 @@ type PortalTelemetry struct {
 }
 
 type Statement struct {
+	ID             string           `json:"id,omitempty"`
 	NodeExportable bool             `json:"nodeExportable,omitempty"`
 	NodeProtocol   string           `json:"nodeProtocol,omitempty"`
 	NodeTransport  string           `json:"nodeTransport,omitempty"`

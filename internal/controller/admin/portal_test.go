@@ -127,8 +127,8 @@ func exportNode(t *testing.T, h http.Handler, sub, group, protocol string) strin
 		}
 		return ""
 	}
-	var node struct{ Group, Protocol, URI string }
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &node) != nil || node.Group != group || node.Protocol != protocol || node.URI == "" {
+	var node struct{ ID, Group, Protocol, URI string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &node) != nil || node.ID == "" || node.Group != group || node.Protocol != protocol || node.URI == "" {
 		t.Fatalf("invalid node export (HTTP %d)", w.Code)
 	}
 	for key, want := range map[string]string{"Content-Type": "application/json", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"} {
@@ -172,6 +172,36 @@ func TestBase64Subscription(t *testing.T) {
 	portalExec(t, s, "UPDATE policies SET revoked=1")
 	if empty := portalGet(h, portalSub+"?format=base64"); empty.Code != 200 || empty.Body.Len() != 0 {
 		t.Fatal("expected empty subscription")
+	}
+}
+
+func TestPortalSameGroupSeats(t *testing.T) {
+	h := sameGroupFixture(t).Public()
+	w := portalGet(h, portalSub+"?format=telemetry")
+	checkNodePrivacy(t, w.Body.String())
+	var data subscriptions.PortalTelemetry
+	if json.Unmarshal(w.Body.Bytes(), &data) != nil || len(data.Statements) != 3 {
+		t.Fatal("missing seats")
+	}
+	v := data.Statements
+	if v[0].ID != "!idle" || v[0].NodeExportable || v[1].ID == "" || !v[1].NodeExportable || v[2].ID != "~second" || !v[2].NodeExportable {
+		t.Fatal("wrong export metadata")
+	}
+	for _, i := range []int{1, 2} {
+		query := "seat=" + v[i].ID
+		w = portalGet(h, portalSub+"?format=node&"+query)
+		var node struct{ ID, Group, Protocol, URI string }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &node) != nil || node.ID != v[i].ID || node.Group != "basic" || node.Protocol != "vless" || node.URI != portalGet(h, portalSub+"?raw=1&"+query).Body.String() {
+			t.Fatal(query)
+		}
+		if i == 1 && node.URI != exportNode(t, h, portalSub, "basic", "vless") {
+			t.Fatal("unstable group export")
+		}
+	}
+	for _, q := range []string{"seat=", "seat=foreign", "seat=!idle", "seat=~second&seat=~second", "seat=~second&group=basic", "seat=&group=basic", "seat=~second&group="} {
+		if w := portalGet(h, portalSub+"?format=node&"+q); w.Code != 404 {
+			t.Fatal(q, w.Code)
+		}
 	}
 }
 

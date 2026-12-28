@@ -234,6 +234,9 @@ func (s Service) Propose(ctx context.Context, seat string, p Proposal) (string, 
 	}
 	id := rand.Text()
 	err := s.write(ctx, func(tx *sql.Tx, now time.Time) error {
+		if err := checkMemberRoute(ctx, tx, "", p.RouteID, seat); err != nil {
+			return err
+		}
 		err := changed(tx.ExecContext(ctx, `INSERT INTO pending_assignments(id,seat_id,group_id,route_id,backup_route_id,exit_policy,created_at)
  SELECT ?,id,group_id,?,?,?,? FROM active_seats WHERE id=?`, id, p.RouteID, p.Backup, p.Exit, now.UnixMilli(), seat))
 		if err != nil {

@@ -275,6 +275,44 @@ export type Route = {
   hyMasqUrl?: string;
 };
 
+export type RouteRelocationPhaseState =
+  | "skipped"
+  | "waiting"
+  | "pending"
+  | "applied"
+  | "failed";
+
+export type RouteRelocationStatus = {
+  id: string;
+  oldRouteId: string;
+  newRouteId: string;
+  sourceNodeId: string;
+  sourceInboundTag: string;
+  targetNodeId: string;
+  targetInboundTag: string;
+  groupId: string;
+  removalRequired: boolean;
+  removalVersion?: number;
+  removalState: RouteRelocationPhaseState;
+  syncRequired: boolean;
+  syncVersion?: number;
+  syncState: RouteRelocationPhaseState;
+  status: "running" | "succeeded" | "failed";
+  stage: "removing_old" | "syncing_new" | "done" | "failed";
+  errorCode?: string;
+  errorSlug?: string;
+  errorDetail?: string;
+  portError?: string;
+  canRetrySync?: boolean;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type GroupRoutesResult = {
+  createdSeatIds: string[];
+  retiredSeatIds: string[];
+};
+
 export type Assignment = {
   id: string;
   routeId: string;

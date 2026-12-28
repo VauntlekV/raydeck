@@ -501,49 +501,161 @@ function totp(key, offset = 0) {
     await page.locator(".modal-box").waitFor({ state: "detached" });
     await page.unroute("**/routes/*/endpoint");
 
-    // Add managed route
+    // Test auto-region button on a server with a Chinese region label
+    await click("添加线路");
+    await page.locator(".modal-box select").selectOption("demo");
+    await page.getByRole("button", { name: /自动地区/ }).click();
+    await click("取消");
+
+    // Add managed route & test existing group dropdown, and direct relocation sync + error code handling
     await click("添加线路");
     await page.locator(".modal-box select").selectOption("managed");
+    // Open existing group dropdown and pick VM, then test custom group ZZ
+    await page.getByRole("button", { name: "选择已有车位分组" }).click();
+    await page.getByRole("option", { name: /VM/ }).click();
+    if ((await fill("group", "ZZ"), await page.locator('.modal-box [name="group"]').inputValue()) !== "ZZ")
+      throw Error("group input failed");
     await fill("tag", "before-edit");
-    await fill("group", "ZZ");
     await click("确认");
     await wait("线路配置");
     await page.locator(".modal-head").getByText("before-edit", { exact: true }).waitFor();
-    // Delay the old dialog's key export until the new draft is visible.
-    await page.evaluate(() => {
-      const subtle = crypto.subtle;
-      const original = subtle.exportKey.bind(subtle);
-      subtle.exportKey = async (...args) => {
-        const key = await original(...args);
-        await new Promise((resolve) => { window.resumeExport = resolve; });
-        return key;
-      };
-    });
-    await click("生成密钥对");
-    await page.waitForFunction(() => Boolean(window.resumeExport));
     await click("修改线路归属");
     await fill("tag", "managed-in");
-    let busy = true;
-    await page.route("**/routes/*/endpoint", async (route) => {
-      const response = await route.fetch();
-      await route.fulfill({ json: { ...await response.json(), nodeBusy: busy } });
+    // Verify direct relocation loading animation, RD-RM-302 error code display, retry-sync, and auto-close after confirmation
+    let relocPollCount = 0;
+    let relocRetried = false;
+    await page.route("**/api/admin/routes/*/relocate", (route) =>
+      route.fulfill({
+        status: 202,
+        json: {
+          id: "op-mock-1",
+          oldRouteId: "old-1",
+          newRouteId: "new-1",
+          sourceNodeId: "managed",
+          sourceInboundTag: "before-edit",
+          targetNodeId: "managed",
+          targetInboundTag: "managed-in",
+          groupId: "ZZ",
+          removalRequired: true,
+          removalVersion: 1,
+          removalState: "pending",
+          syncRequired: true,
+          syncState: "waiting",
+          status: "running",
+          stage: "removing_old",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      }),
+    { times: 1 });
+    await page.route("**/api/admin/routes/relocations/op-mock-1", (route) => {
+      relocPollCount += 1;
+      if (!relocRetried) {
+        return route.fulfill({
+          json: {
+            id: "op-mock-1",
+            oldRouteId: "old-1",
+            newRouteId: "new-1",
+            sourceNodeId: "managed",
+            sourceInboundTag: "before-edit",
+            targetNodeId: "managed",
+            targetInboundTag: "managed-in",
+            groupId: "ZZ",
+            removalRequired: true,
+            removalVersion: 1,
+            removalState: "applied",
+            syncRequired: true,
+            syncVersion: 2,
+            syncState: "failed",
+            status: "failed",
+            stage: "failed",
+            errorCode: "RD-RM-302",
+            errorSlug: "sync_port_conflict",
+            portError: "tcp/443/other",
+            canRetrySync: true,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+        });
+      }
+      return route.fulfill({
+        json: {
+          id: "op-mock-1",
+          oldRouteId: "old-1",
+          newRouteId: "new-1",
+          sourceNodeId: "managed",
+          sourceInboundTag: "before-edit",
+          targetNodeId: "managed",
+          targetInboundTag: "managed-in",
+          groupId: "ZZ",
+          removalRequired: true,
+          removalVersion: 1,
+          removalState: "applied",
+          syncRequired: true,
+          syncVersion: 3,
+          syncState: "applied",
+          status: "succeeded",
+          stage: "done",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      });
     });
-    await click("保存修改");
+    await page.route("**/api/admin/routes/relocations/op-mock-1/retry-sync", (route) => {
+      relocRetried = true;
+      return route.fulfill({
+        status: 202,
+        json: {
+          id: "op-mock-1",
+          oldRouteId: "old-1",
+          newRouteId: "new-1",
+          sourceNodeId: "managed",
+          sourceInboundTag: "before-edit",
+          targetNodeId: "managed",
+          targetInboundTag: "managed-in",
+          groupId: "ZZ",
+          removalRequired: true,
+          removalVersion: 1,
+          removalState: "applied",
+          syncRequired: true,
+          syncVersion: 3,
+          syncState: "pending",
+          status: "running",
+          stage: "syncing_new",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      });
+    }, { times: 1 });
+    await click("保存并直接同步");
+    await wait("后台正在同步修改，请耐心等待…");
+    await wait("错误代码 RD-RM-302");
+    await page.getByText(/TCP 443 已被其他服务占用/).waitFor();
+    await click("重试同步");
+    await wait("后台同步已完成，正在关闭窗口…");
+    await page.locator(".modal-box").waitFor({ state: "detached" });
+    await page.unroute("**/api/admin/routes/*/relocate");
+    await page.unroute("**/api/admin/routes/relocations/op-mock-1");
+    await page.unroute("**/api/admin/routes/relocations/op-mock-1/retry-sync");
+
+    // Now perform the real backend relocation of before-edit -> managed-in
+    await page.locator(".plate-card").filter({ hasText: "before-edit" }).click();
     await wait("线路配置");
-    await page.locator(".modal-head").getByText("managed-in", { exact: true }).waitFor();
-    await wait("等待服务器空闲…");
-    await fill("host", "draft.invalid");
-    await page.evaluate(() => {
-      delete crypto.subtle.exportKey;
-      window.resumeExport();
-      delete window.resumeExport;
-    });
-    busy = false;
-    await wait("保存并同步");
-    if ((await field("host").inputValue()) !== "draft.invalid") throw Error("busy draft lost");
-    await page.unroute("**/routes/*/endpoint");
-    await click("收起");
+    await click("修改线路归属");
+    await fill("tag", "managed-in");
+    await click("保存并直接同步");
+    await page.locator(".modal-box").waitFor({ state: "detached" });
     await page.getByText("managed-in", {exact:false}).first().waitFor();
+
+    // Add a second route in group ZZ to test multi-route same-group assignment later
+    await click("添加线路");
+    await page.locator(".modal-box select").selectOption("managed");
+    await fill("tag", "managed-in-2");
+    await page.getByRole("button", { name: "选择已有车位分组" }).click();
+    await page.getByRole("option", { name: /ZZ/ }).click();
+    await click("确认");
+    await wait("线路配置");
+    await click("收起");
 
     // 6. Managed Exits: create exit with multi-IP & whitelist and verify sync to Routing
     await clickNav("落地");
@@ -679,11 +791,11 @@ function totp(key, offset = 0) {
     await page.getByRole("button", { name: "关闭抽屉" }).click();
 
     // Open VM seat & confirm local proposal
-    await click("开通新车位");
+    await click("下放线路 / 开通车位");
     await page.locator('.modal-box [name="group"]').selectOption("VM");
     await page.locator('.modal-box [name="quota"]').fill("100");
     await page.locator('.modal-box [name="days"]').fill("90");
-    await click("确认开通");
+    await click("确认开通并下发");
     await wait("模拟确认");
     await click("模拟确认");
     await wait("使用中");
@@ -715,8 +827,8 @@ function totp(key, offset = 0) {
     await wait("暂无人工结算记录");
     await click("关闭");
 
-    // Open ZZ seat on managed node with unlimited quota, expiry, and IP limit -> no 模拟确认
-    await click("开通新车位");
+    // Open ZZ multi-route seats on managed node in one shot with unlimited quota, expiry, and IP limit -> no 模拟确认
+    await click("下放线路 / 开通车位");
     await page.locator('.modal-box [name="group"]').selectOption("ZZ");
     const unlimitedBtns = page.locator('.modal-box button.hw-input-chip-text', { hasText: "无限" });
     if ((await unlimitedBtns.count()) !== 3)
@@ -724,14 +836,27 @@ function totp(key, offset = 0) {
     await unlimitedBtns.nth(0).click();
     await unlimitedBtns.nth(1).click();
     await unlimitedBtns.nth(2).click();
-    await click("确认开通");
-    const zzSeat = page.locator(".seat").filter({ hasText: "ZZ" });
+    await click("一次性下放 2 条线路");
+    await page.locator(".modal-box").waitFor({ state: "detached" });
+    const zzSeats = page.locator(".seat").filter({ hasText: "ZZ" });
+    await zzSeats.nth(1).waitFor();
+    if ((await zzSeats.count()) !== 2)
+      throw Error(`expected 2 seats in group ZZ, got ${await zzSeats.count()}`);
+    const zzSeat = zzSeats.first();
     await zzSeat.getByText("等待服务器确认").waitFor();
     await zzSeat.getByText("不限月额度").waitFor();
     await zzSeat.getByText("长期有效").waitFor();
     await zzSeat.getByText("IP 不限").waitFor();
     if (await zzSeat.getByText("模拟确认").count())
       throw Error("managed proposal exposed simulation");
+
+    // Manage group ZZ routes: remove the second route in one click, leaving 1 ZZ seat for subsequent assertions
+    const zzGroupSection = page.locator(".seat-group-section").filter({ hasText: "ZZ" });
+    await zzGroupSection.getByRole("button", { name: "管理组内线路" }).click();
+    await wait("管理分组线路 · 测试车友 / ZZ");
+    await page.locator(".group-route-item").filter({ hasText: "managed-in-2" }).locator('input[type="checkbox"]').uncheck();
+    await click("应用分组变更（+0 / -1）");
+    await page.waitForFunction(() => document.querySelectorAll(".seat-group-section .seat").length === 2);
 
     // Overview filter jump
     await clickNav("概览");

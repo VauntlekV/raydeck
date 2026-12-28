@@ -21,6 +21,7 @@ type routeConflict string
 func (e routeConflict) Error() string { return "route_" + string(e) }
 
 func (s Service) extraRoutes(mux *http.ServeMux) {
+	s.groupRouteRoutes(mux)
 	mux.HandleFunc("PUT /settings/public-origin", s.putOrigin)
 	mux.HandleFunc("GET /system", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

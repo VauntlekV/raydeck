@@ -65,7 +65,7 @@ func (s Service) publicationRoutes(m *http.ServeMux) {
 			fail(w, e)
 			return
 		}
-		data, e := s.publicData(r.Context(), "sub", token, nil, false, nil)
+		data, e := s.publicData(r.Context(), "sub", token, nil, nil, false, nil)
 		result(w, string(data), e)
 	})
 	s.configRoutes(m)
@@ -171,7 +171,8 @@ func (s Service) Public() http.Handler {
 				http.NotFound(w, r)
 				return
 			}
-			data, e := s.publicData(r.Context(), kind, r.PathValue("token"), r.URL.Query()["group"], r.Method == "GET", w.Header())
+			q := r.URL.Query()
+			data, e := s.publicData(r.Context(), kind, r.PathValue("token"), q["group"], q["seat"], r.Method == "GET", w.Header())
 			if e != nil {
 				if errors.Is(e, sql.ErrNoRows) || errors.Is(e, ErrInput) {
 					http.NotFound(w, r)
@@ -240,14 +241,15 @@ func appliedClient(ctx context.Context, tx *sql.Tx, v Seat, nameTemplate string)
 }
 
 // Resolve collisions across all active clients before filtering by group or protocol.
-func appliedClients(ctx context.Context, tx *sql.Tx, seats []Seat) ([]subscriptions.Client, []string, error) {
+func appliedClients(ctx context.Context, tx *sql.Tx, seats []Seat) ([]subscriptions.Client, []int, error) {
 	nameTemplate, _, err := LoadNodeNameTemplate(ctx, tx)
 	if err != nil {
 		return nil, nil, err
 	}
 	var clients []subscriptions.Client
 	var groups []string
-	for _, v := range seats {
+	var seatIndices []int
+	for i, v := range seats {
 		c, err := appliedClient(ctx, tx, v, nameTemplate)
 		if err != nil {
 			return nil, nil, err
@@ -255,14 +257,15 @@ func appliedClients(ctx context.Context, tx *sql.Tx, seats []Seat) ([]subscripti
 		if c != nil {
 			clients = append(clients, *c)
 			groups = append(groups, v.GroupID)
+			seatIndices = append(seatIndices, i)
 		}
 	}
 	subscriptions.DisambiguateNames(clients, groups)
-	return clients, groups, nil
+	return clients, seatIndices, nil
 }
 
-func (s Service) publicData(ctx context.Context, kind, token string, groups []string, track bool, header http.Header) ([]byte, error) {
-	if kind == "sub_node" && (len(groups) != 1 || groups[0] == "") {
+func (s Service) publicData(ctx context.Context, kind, token string, groups, seatIDs []string, track bool, header http.Header) ([]byte, error) {
+	if kind == "sub_node" && (len(groups)+len(seatIDs) != 1 || !valid(groups...) || !valid(seatIDs...)) {
 		return nil, ErrInput
 	}
 	q := "SELECT member FROM access_links WHERE subscription=?"
@@ -337,33 +340,36 @@ func (s Service) publicData(ctx context.Context, kind, token string, groups []st
 		}
 		return subscriptions.LookupPage(page)
 	}
-	selectedSeats := seats
-	var selected map[string]bool
-	if groups != nil {
-		selected = make(map[string]bool)
-		for _, g := range groups {
-			if g != "" {
-				selected[g] = true
+	filter := func(values []string) map[string]bool {
+		set := make(map[string]bool)
+		for _, value := range values {
+			if value != "" {
+				set[value] = true
 			}
 		}
-		if len(selected) == 0 {
-			return nil, ErrInput
-		}
-		selectedSeats = nil
-		for _, v := range seats {
-			if selected[v.GroupID] {
-				selectedSeats = append(selectedSeats, v)
-			}
+		return set
+	}
+	selectedGroups, selectedIDs := filter(groups), filter(seatIDs)
+	if groups != nil && len(selectedGroups) == 0 || seatIDs != nil && len(selectedIDs) == 0 {
+		return nil, ErrInput
+	}
+	selected := func(v Seat) bool {
+		return groups == nil && seatIDs == nil || selectedGroups[v.GroupID] || selectedIDs[v.ID]
+	}
+	var selectedSeats []Seat
+	for _, v := range seats {
+		if selected(v) {
+			selectedSeats = append(selectedSeats, v)
 		}
 	}
-	clients, clientGroups, err := appliedClients(ctx, tx, seats)
+	clients, seatIndices, err := appliedClients(ctx, tx, seats)
 	if err != nil {
 		return nil, err
 	}
 	list := clients[:0]
 	for i, c := range clients {
-		group := clientGroups[i]
-		if selected != nil && !selected[group] || kind == "vless" && c.Protocol != "vless" {
+		seat := seats[seatIndices[i]]
+		if !selected(seat) || kind == "vless" && c.Protocol != "vless" {
 			continue
 		}
 		if kind == "sub_node" {
@@ -371,7 +377,7 @@ func (s Service) publicData(ctx context.Context, kind, token string, groups []st
 			if uri == "" {
 				return nil, sql.ErrNoRows
 			}
-			return json.Marshal(map[string]string{"group": group, "protocol": c.Protocol, "uri": uri})
+			return json.Marshal(map[string]string{"id": seat.ID, "group": seat.GroupID, "protocol": c.Protocol, "uri": uri})
 		}
 		list = append(list, c)
 	}

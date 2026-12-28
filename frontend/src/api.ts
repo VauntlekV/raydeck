@@ -10,6 +10,7 @@ import type {
   CoreNodeSummary,
   Endpoint,
   FirewallTakeoverItem,
+  GroupRoutesResult,
   LinkSet,
   ManagedExit,
   Member,
@@ -25,6 +26,7 @@ import type {
   OwnerInfo,
   PublicOriginSource,
   Route,
+  RouteRelocationStatus,
   RoutingRule,
   Seat,
   SeatHistoryPeriod,
@@ -45,10 +47,21 @@ export class Unauthorized extends Error {}
 export class ApiError extends Error {
   status: number;
   code: string;
-  constructor(message: string, status: number, code: string) {
+  errorCode?: string;
+  detail?: string;
+  portError?: string;
+  constructor(
+    message: string,
+    status: number,
+    code: string,
+    extra?: { errorCode?: string; detail?: string; portError?: string },
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.errorCode = extra?.errorCode;
+    this.detail = extra?.detail;
+    this.portError = extra?.portError;
   }
 }
 
@@ -91,6 +104,7 @@ const errorMessages: Record<string, string> = {
   stale: "数据已变更，请刷新后重试",
   node_busy: "发布或核心任务尚未结束，请稍后重试。关联配置已保留。",
   route_publishing: "入站配置正在发布，请在发布完成后重试。",
+  route_already_assigned: "该车友已持有其中某条线路的活跃或待确认车位，请勿重复下放。",
   constraint: "记录已存在、仍被引用或关联对象不匹配",
   not_found: "记录不存在或当前没有有效周期",
   backup_busy: "已有备份任务正在执行，请稍后再试",
@@ -127,20 +141,42 @@ export async function request<T = void>(
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
     const code = String(errBody.error || "");
+    const errorCode =
+      typeof errBody.errorCode === "string" && errBody.errorCode
+        ? errBody.errorCode
+        : undefined;
+    const detail =
+      typeof errBody.detail === "string" && errBody.detail
+        ? errBody.detail
+        : undefined;
+    const portError =
+      typeof errBody.portError === "string" && errBody.portError
+        ? errBody.portError
+        : undefined;
+    const extra = { errorCode, detail, portError };
     if (path.endsWith("/invitation") && res.status === 404) {
       throw new ApiError(
         "该服务器已领证或登记已取消。请检查安装进度，勿重复安装。",
         res.status,
         code,
+        extra,
       );
     }
     if (method === "PATCH" && code === "constraint") {
-      if (path.startsWith("admin/seats/")) throw new ApiError("该车友在目标分组已有车位，或车友已删除。", res.status, code);
-      if (path.startsWith("admin/routes/")) throw new ApiError("该服务器已使用这个入站标识，请换一个。", res.status, code);
-      if (path.startsWith("admin/nodes/")) throw new ApiError("服务器 ID 或证书身份已被占用。", res.status, code);
+      if (path.startsWith("admin/seats/")) throw new ApiError("目标车友不存在或已删除，无法迁移车位归属。", res.status, code, extra);
+      if (path.startsWith("admin/routes/")) throw new ApiError("该服务器已使用这个入站标识，请换一个。", res.status, code, extra);
+      if (path.startsWith("admin/nodes/")) throw new ApiError("服务器 ID 或证书身份已被占用。", res.status, code, extra);
     }
     if (path === "admin/nodes" && res.status === 409) {
-      throw new ApiError("服务器名已存在，请检查服务器列表", res.status, code);
+      throw new ApiError("服务器名已存在，请检查服务器列表", res.status, code, extra);
+    }
+    if (errorCode) {
+      throw new ApiError(
+        relocateErrorMessage(errorCode, portError, detail),
+        res.status,
+        code,
+        extra,
+      );
     }
     const invalidExitMatch = code.match(
       /^invalid exit protocol or credential for "(.+)"$/,
@@ -150,12 +186,14 @@ export async function request<T = void>(
         `落地「${invalidExitMatch[1]}」的协议或凭据无效，请编辑补全后再同步`,
         res.status,
         code,
+        extra,
       );
     }
     throw new ApiError(
       errorMessages[code] || "操作失败，请刷新后核对结果",
       res.status,
       code,
+      extra,
     );
   }
   return res.status === 204 ? (undefined as T) : res.json();
@@ -318,6 +356,60 @@ export function saveRouteEndpoint(
   return request(
     "admin/routes/" + encodeURIComponent(routeId) + "/endpoint",
     "PUT",
+    payload,
+  );
+}
+
+export function startRouteRelocation(
+  routeId: string,
+  payload: {
+    groupId: string;
+    nodeId: string;
+    inboundTag: string;
+    endpoint?: Record<string, unknown>;
+  },
+) {
+  return request<RouteRelocationStatus>(
+    "admin/routes/" + encodeURIComponent(routeId) + "/relocate",
+    "POST",
+    payload,
+    undefined,
+    20_000,
+  );
+}
+
+export function loadRouteRelocation(opId: string) {
+  return request<RouteRelocationStatus>(
+    "admin/routes/relocations/" + encodeURIComponent(opId),
+  );
+}
+
+export function retryRouteRelocationSync(opId: string) {
+  return request<RouteRelocationStatus>(
+    "admin/routes/relocations/" + encodeURIComponent(opId) + "/retry-sync",
+    "POST",
+    {},
+    undefined,
+    20_000,
+  );
+}
+
+export function applyMemberGroupRoutes(
+  memberId: string,
+  payload: {
+    groupId: string;
+    addRouteIds: string[];
+    removeSeatIds: string[];
+    quotaBytes?: number;
+    expiresAt?: number;
+    ipLimit?: number | null;
+    backupRouteId?: string | null;
+    exitPolicy?: string;
+  },
+) {
+  return request<GroupRoutesResult>(
+    "admin/members/" + encodeURIComponent(memberId) + "/group-routes",
+    "POST",
     payload,
   );
 }
@@ -839,6 +931,51 @@ export function portMessage(reason: string): string {
         ? "已被 3x-ui 占用"
         : "已被其他服务占用";
   return `${(network || "").toUpperCase()} ${port} ${detail}，请更换端口。`;
+}
+
+const RELOCATE_ERROR_MESSAGES: Record<string, string> = {
+  "RD-RM-101": "提交的线路归属或入站配置参数有误，请核对后重试。",
+  "RD-RM-102": "原线路不存在或已被删除，请刷新列表后确认。",
+  "RD-RM-103": "目标服务器不存在或尚未完成首次接入。",
+  "RD-RM-104": "目标服务器已存在同名入站标识，或该标识正处于清理队列中，请更换入站标识。",
+  "RD-RM-105": "原线路当前有正在发布中的入站配置，请待发布完成后重试。",
+  "RD-RM-106": "原服务器正在执行其他配置发布或核心任务，请稍后重试。",
+  "RD-RM-107": "目标服务器正在执行其他配置发布或核心任务，请稍后重试。",
+  "RD-RM-108": "原服务器当前离线，无法确认删除原有入站配置，请待其上线后重试。",
+  "RD-RM-109": "目标服务器当前离线，无法同步最新线路配置，请待其上线后重试。",
+  "RD-RM-110": "原服务器 Agent 版本过旧，暂不支持自动删除入站（inbound-remove-v1），请先升级原服务器 Agent。",
+  "RD-RM-111": "目标服务器未启用入站配置同步（inbound-v1），请先升级并启用配置发布。",
+  "RD-RM-112": "目标服务器 Agent 版本过旧，不支持当前线路的多协议或扩展参数（inbound-v2），请先升级目标服务器 Agent。",
+  "RD-RM-113": "同步任务状态已变化或当前不允许重试，请刷新线路列表后核对最新状态。",
+  "RD-RM-114": "浏览器自动生成 Reality 或 VLESS 原生加密密钥对失败，请通过 HTTPS 或 localhost 访问管理台。",
+  "RD-RM-201": "原服务器删除旧入站配置失败（Xray 校验或重载异常，已自动回滚），请查看原服务器 Agent 与 Xray 日志。",
+  "RD-RM-202": "原服务器清理旧入站时发生端口预检异常，请检查原服务器端口占用。",
+  "RD-RM-203": "等待原服务器确认删除旧入站超时，请检查原服务器网络连通性与 Agent 运行状态，恢复后可点击「重试同步」继续确认。",
+  "RD-RM-204": "清理旧入站过程中原服务器断开离线，请待原服务器恢复在线后点击「重试同步」继续确认。",
+  "RD-RM-301": "原入站已删除，但向目标服务器排入最新配置失败（目标服务器繁忙或状态冲突），可点击「重试同步」。",
+  "RD-RM-302": "原入站已删除，但目标服务器同步最新配置时发生端口冲突，请调整端口后重试。",
+  "RD-RM-303": "原入站已删除，但目标服务器同步最新配置失败（Xray 校验或重载未通过），请检查端口、证书或 Agent 版本。",
+  "RD-RM-304": "原入站已删除，但等待目标服务器确认最新配置超时，请检查目标服务器网络与 Agent 日志。",
+  "RD-RM-305": "原入站已删除，但同步过程中目标服务器断开离线，恢复在线后可点击「重试同步」。",
+  "RD-RM-306": "原入站已删除，但目标服务器重连后能力降级，不再支持当前入站所需的协议能力。",
+  "RD-RM-500": "主控处理同步请求时发生内部异常，请刷新页面核对线路状态。",
+};
+
+export function relocateErrorMessage(
+  errorCode?: string,
+  portError?: string,
+  detail?: string,
+): string {
+  const base =
+    (errorCode && RELOCATE_ERROR_MESSAGES[errorCode]) ||
+    "线路归属同步失败，请结合错误代码排查。";
+  if (portError) {
+    return `${base} ${portMessage(portError)}`;
+  }
+  if (detail && detail !== "unchanged" && !errorCode) {
+    return `${base}（${detail}）`;
+  }
+  return base;
 }
 
 export const auditActionLabels: Record<string, string> = {

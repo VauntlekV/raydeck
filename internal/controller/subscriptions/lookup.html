@@ -2178,7 +2178,7 @@ body {
     <div class="deckMain">
       <section id="seat-list" class="seatList">
       {{range .Statements}}
-      <article class="plate seatCard" data-group="{{.Group}}" data-exportable="{{if .NodeExportable}}1{{end}}" data-proto="{{.NodeProtocol}}" data-transport="{{.NodeTransport}}" data-rem="{{.Remaining}}" data-quota="{{.Quota}}" data-upload="{{.Upload}}" data-download="{{.Download}}" data-carried="{{.Carried}}" data-expires="{{.Expires}}" data-reset="{{.Reset}}" data-sampled="{{.Sampled}}">
+      <article class="plate seatCard" data-seat-id="{{.ID}}" data-group="{{.Group}}" data-exportable="{{if .NodeExportable}}1{{end}}" data-proto="{{.NodeProtocol}}" data-transport="{{.NodeTransport}}" data-rem="{{.Remaining}}" data-quota="{{.Quota}}" data-upload="{{.Upload}}" data-download="{{.Download}}" data-carried="{{.Carried}}" data-expires="{{.Expires}}" data-reset="{{.Reset}}" data-sampled="{{.Sampled}}">
         <div class="plateBar">
           <div class="seatHeadLeft">
             <span class="chIndex">CH</span>
@@ -2942,30 +2942,63 @@ body {
   var subPatchWarnActive = false;
   var lastRackItems = [];
 
-  function buildFilteredSubUrl(baseUrl, groups, allGroups) {
+  function seatItemKey(st, idx) {
+    if (st && st.id) return String(st.id);
+    if (st && st.group) return String(st.group) + (typeof idx === "number" ? ("#" + idx) : "");
+    return typeof idx === "number" ? ("#" + idx) : "";
+  }
+
+  function cardSeatKey(card) {
+    if (!card) return "";
+    return card.getAttribute("data-seat-id") || card.getAttribute("data-group") || "";
+  }
+
+  function hasDuplicateGroups(items) {
+    var seen = Object.create(null);
+    for (var i = 0; i < items.length; i++) {
+      var g = items[i] && items[i].group ? String(items[i].group) : "";
+      if (!g) continue;
+      if (seen[g]) return true;
+      seen[g] = true;
+    }
+    return false;
+  }
+
+  function useSeatParamSelection(items) {
+    return hasDuplicateGroups(items) && items.every(function(it){ return Boolean(it && it.id); });
+  }
+
+  function getItemSelectKey(it, useSeat) {
+    return useSeat ? String(it.id || "") : String(it.group || "");
+  }
+
+  function buildFilteredSubUrl(baseUrl, keys, allKeys, paramName) {
     if (!baseUrl) return "";
-    if (!groups || groups.length === 0 || groups.length >= allGroups.length) return baseUrl;
-    var query = groups.map(function(g){ return "group=" + encodeURIComponent(g); }).join("&");
+    if (!keys || keys.length === 0 || keys.length >= allKeys.length) return baseUrl;
+    var pName = paramName || "group";
+    var query = keys.map(function(g){ return pName + "=" + encodeURIComponent(g); }).join("&");
     return baseUrl + (baseUrl.indexOf("?") >= 0 ? "&" : "?") + query;
   }
 
-  function getOrderedSelectedGroups(allGroups) {
-    if (!selectedSubGroups) return allGroups.slice();
-    return allGroups.filter(function(g){ return Boolean(selectedSubGroups[g]); });
+  function getOrderedSelectedKeys(allKeys) {
+    if (!selectedSubGroups) return allKeys.slice();
+    return allKeys.filter(function(g){ return Boolean(selectedSubGroups[g]); });
   }
 
   function syncSubLinksFromSelection(items) {
     var subPlate = document.getElementById("sub-plate");
     if (!subPlate || tokenInvalidated) return;
-    var allGroups = items.map(function(it){ return it.group || ""; }).filter(Boolean);
-    var selected = getOrderedSelectedGroups(allGroups);
-    var isCustom = allGroups.length >= 2 && selected.length > 0 && selected.length < allGroups.length;
+    var bySeat = useSeatParamSelection(items);
+    var paramName = bySeat ? "seat" : "group";
+    var allKeys = items.map(function(it){ return getItemSelectKey(it, bySeat); }).filter(Boolean);
+    var selected = getOrderedSelectedKeys(allKeys);
+    var isCustom = allKeys.length >= 2 && selected.length > 0 && selected.length < allKeys.length;
 
     var urls = {
-      sub: buildFilteredSubUrl(subPlate.getAttribute("data-base-sub") || "", isCustom ? selected : null, allGroups),
-      mihomo: buildFilteredSubUrl(subPlate.getAttribute("data-base-mihomo") || "", isCustom ? selected : null, allGroups),
-      raw: buildFilteredSubUrl(subPlate.getAttribute("data-base-raw") || "", isCustom ? selected : null, allGroups),
-      base64: buildFilteredSubUrl(subPlate.getAttribute("data-base-base64") || "", isCustom ? selected : null, allGroups)
+      sub: buildFilteredSubUrl(subPlate.getAttribute("data-base-sub") || "", isCustom ? selected : null, allKeys, paramName),
+      mihomo: buildFilteredSubUrl(subPlate.getAttribute("data-base-mihomo") || "", isCustom ? selected : null, allKeys, paramName),
+      raw: buildFilteredSubUrl(subPlate.getAttribute("data-base-raw") || "", isCustom ? selected : null, allKeys, paramName),
+      base64: buildFilteredSubUrl(subPlate.getAttribute("data-base-base64") || "", isCustom ? selected : null, allKeys, paramName)
     };
 
     var urlInput = document.getElementById("unified-url");
@@ -2984,7 +3017,7 @@ body {
 
     var badge = document.getElementById("sub-plate-badge");
     if (badge) {
-      badge.textContent = isCustom ? ("自选 " + selected.length + " / " + allGroups.length + " 车位") : "订阅 · 查量二合一";
+      badge.textContent = isCustom ? ("自选 " + selected.length + " / " + allKeys.length + " 车位") : "订阅 · 查量二合一";
     }
 
     qrModeBtns.forEach(function(btn){
@@ -3009,45 +3042,53 @@ body {
     var noteEl = document.getElementById("sub-patch-note");
     if (!subPlate || tokenInvalidated) return;
 
-    var allGroups = items.map(function(it){ return it.group || ""; }).filter(Boolean);
+    var bySeat = useSeatParamSelection(items);
+    var allKeys = items.map(function(it){ return getItemSelectKey(it, bySeat); }).filter(Boolean);
     if (!subSelectionInitialized) {
       subSelectionInitialized = true;
-      if (allGroups.length >= 2 && window.location.search) {
+      if (allKeys.length >= 2 && window.location.search) {
         try {
-          var params = new URLSearchParams(window.location.search).getAll("group");
-          var matched = Object.create(null);
-          var hitCount = 0;
-          params.forEach(function(g){
-            if (allGroups.indexOf(g) >= 0 && !matched[g]) {
-              matched[g] = true;
-              hitCount++;
+          var qs = new URLSearchParams(window.location.search);
+          var seatParams = qs.getAll("seat").filter(Boolean);
+          var groupParams = qs.getAll("group").filter(Boolean);
+          if (seatParams.length > 0 || groupParams.length > 0) {
+            var matched = Object.create(null);
+            var hitCount = 0;
+            items.forEach(function(it){
+              var k = getItemSelectKey(it, bySeat);
+              var hitSeat = Boolean(it.id && seatParams.indexOf(String(it.id)) >= 0);
+              var hitGroup = Boolean(it.group && groupParams.indexOf(String(it.group)) >= 0);
+              if (k && (hitSeat || hitGroup) && !matched[k]) {
+                matched[k] = true;
+                hitCount++;
+              }
+            });
+            if (hitCount > 0 && hitCount < allKeys.length) {
+              selectedSubGroups = matched;
             }
-          });
-          if (hitCount > 0 && hitCount < allGroups.length) {
-            selectedSubGroups = matched;
           }
         } catch (e) {}
       }
     } else if (selectedSubGroups) {
       var cleaned = Object.create(null);
       var kept = 0;
-      allGroups.forEach(function(g){
+      allKeys.forEach(function(g){
         if (selectedSubGroups[g]) {
           cleaned[g] = true;
           kept++;
         }
       });
-      selectedSubGroups = (kept > 0 && kept < allGroups.length) ? cleaned : null;
+      selectedSubGroups = (kept > 0 && kept < allKeys.length) ? cleaned : null;
     }
 
     if (bay) {
-      var showBay = allGroups.length >= 2;
+      var showBay = allKeys.length >= 2;
       bay.hidden = !showBay;
       if (showBay && grid) {
-        var selected = getOrderedSelectedGroups(allGroups);
-        var isCustom = selected.length < allGroups.length;
+        var selected = getOrderedSelectedKeys(allKeys);
+        var isCustom = selected.length < allKeys.length;
         if (countEl) {
-          countEl.textContent = isCustom ? ("已选 " + selected.length + " / " + allGroups.length) : ("全部 " + allGroups.length + " 个");
+          countEl.textContent = isCustom ? ("已选 " + selected.length + " / " + allKeys.length) : ("全部 " + allKeys.length + " 个");
           countEl.classList.toggle("is-custom", isCustom);
         }
         if (resetBtn) resetBtn.hidden = !isCustom;
@@ -3062,25 +3103,38 @@ body {
           }
         }
 
+        var groupTotals = Object.create(null);
+        var groupSeen = Object.create(null);
+        items.forEach(function(st){
+          var g = st.group || "";
+          if (g) groupTotals[g] = (groupTotals[g] || 0) + 1;
+        });
+
         grid.innerHTML = items.map(function(st){
           var grp = st.group || "";
-          if (!grp) return "";
-          var checked = !selectedSubGroups || Boolean(selectedSubGroups[grp]);
-          var flag = st.node && st.node.region ? regionToFlag(st.node.region) : "";
+          var key = getItemSelectKey(st, bySeat);
+          if (!grp || !key) return "";
+          groupSeen[grp] = (groupSeen[grp] || 0) + 1;
+          var dupIdx = groupSeen[grp];
+          var isDup = (groupTotals[grp] || 0) > 1;
+          var checked = !selectedSubGroups || Boolean(selectedSubGroups[key]);
+          var regionText = st.node && st.node.region ? String(st.node.region) : "";
+          var flag = regionText ? regionToFlag(regionText) : "";
           var reasons = Array.isArray(st.reasons) ? st.reasons : [];
           var hasFault = reasons.some(function(r){ return r === "expired" || r === "exhausted"; });
           var hasWarn = reasons.length > 0 && !hasFault;
           var dotHTML = hasFault
             ? '<span class="patchDot led-fault" aria-hidden="true"></span>'
             : (hasWarn ? '<span class="patchDot led-warn" aria-hidden="true"></span>' : '');
-          var tipParts = [grp];
-          if (st.node && st.node.region) tipParts.push(st.node.region);
+          var chipLabel = isDup ? (grp + " #" + dupIdx) : grp;
+          var tipParts = [chipLabel];
+          if (regionText) tipParts.push(regionText);
           if (reasons.length > 0) tipParts.push(reasons.map(function(r){ return REASON_LABELS[r] || r; }).join("、"));
           return (
-            '<button type="button" class="patchChip" data-patch-group="' + esc(grp) + '" aria-pressed="' + (checked ? "true" : "false") + '" title="' + esc(tipParts.join(" · ")) + '">' +
+            '<button type="button" class="patchChip" data-patch-group="' + esc(key) + '" aria-pressed="' + (checked ? "true" : "false") + '" title="' + esc(tipParts.join(" · ")) + '">' +
               '<span class="patchCheck" aria-hidden="true"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2.2 6.4 4.8 9 9.8 3.2"/></svg></span>' +
               (flag ? '<span class="patchFlag" aria-hidden="true">' + flag + '</span>' : '') +
-              '<span class="patchName">' + esc(grp) + '</span>' +
+              '<span class="patchName">' + esc(chipLabel) + '</span>' +
               dotHTML +
             '</button>'
           );
@@ -3124,13 +3178,18 @@ body {
     return "";
   }
 
-  function buildNodeExportUrl(group) {
-    if (!telemetryUrl || !group) return "";
+  function buildNodeExportUrl(card, fallbackKey) {
+    if (!telemetryUrl) return "";
+    var seatId = card ? (card.getAttribute("data-seat-id") || "") : "";
+    var group = card ? (card.getAttribute("data-group") || "") : (fallbackKey || "");
+    if (!seatId && !group) return "";
     var base = telemetryUrl.replace(/([?&])format=telemetry(&|$)/, "$1format=node$2");
     if (base === telemetryUrl) {
       base = telemetryUrl + (telemetryUrl.indexOf("?") >= 0 ? "&" : "?") + "format=node";
     }
-    return base + "&group=" + encodeURIComponent(group);
+    return seatId
+      ? (base + "&seat=" + encodeURIComponent(seatId))
+      : (base + "&group=" + encodeURIComponent(group));
   }
 
   function clearSeatNodeSecrets(card, group) {
@@ -3180,7 +3239,7 @@ body {
   }
 
   function fetchSeatNodeUri(card, group) {
-    var url = buildNodeExportUrl(group);
+    var url = buildNodeExportUrl(card, group);
     if (!url || tokenInvalidated || !nodeExportableByGroup[group]) {
       return Promise.reject(new Error("unavailable"));
     }
@@ -3303,15 +3362,16 @@ body {
       var v4Rows = carriers.filter(function(r){ return !r.ipv6; });
       var v6Rows = carriers.filter(function(r){ return Boolean(r.ipv6); });
       var hasBoth = v4Rows.length > 0 && v6Rows.length > 0;
-      var activeStack = carrierStackByGroup[seat.group] || (v4Rows.length > 0 ? "v4" : "v6");
+      var sKey = seatItemKey(seat);
+      var activeStack = carrierStackByGroup[sKey] || (v4Rows.length > 0 ? "v4" : "v6");
       if (activeStack === "v6" && v6Rows.length === 0) activeStack = "v4";
       if (activeStack === "v4" && v4Rows.length === 0) activeStack = "v6";
       var shownRows = hasBoth ? (activeStack === "v6" ? v6Rows : v4Rows) : carriers;
 
       var stackControl = hasBoth
         ? '<div class="stackSwitch" role="group" aria-label="协议栈切换">' +
-            '<button type="button" class="stackBtn" data-stack-group="' + esc(seat.group) + '" data-stack="v4" aria-pressed="' + (activeStack === "v4" ? "true" : "false") + '">IPv4</button>' +
-            '<button type="button" class="stackBtn" data-stack-group="' + esc(seat.group) + '" data-stack="v6" aria-pressed="' + (activeStack === "v6" ? "true" : "false") + '">IPv6</button>' +
+            '<button type="button" class="stackBtn" data-stack-group="' + esc(sKey) + '" data-stack="v4" aria-pressed="' + (activeStack === "v4" ? "true" : "false") + '">IPv4</button>' +
+            '<button type="button" class="stackBtn" data-stack-group="' + esc(sKey) + '" data-stack="v6" aria-pressed="' + (activeStack === "v6" ? "true" : "false") + '">IPv6</button>' +
           '</div>'
         : '<span class="mono" style="font-size:10.5px;font-weight:700;color:var(--ink-3)">' + (v6Rows.length > 0 ? "IPv6" : "IPv4") + '</span>';
 
@@ -3666,7 +3726,7 @@ body {
   function renderTopoHTML(seat) {
     var exits = Array.isArray(seat.exits) ? seat.exits : [];
     if (exits.length === 0) {
-      delete topoScenes[seat.group];
+      delete topoScenes[seatItemKey(seat)];
       stopTopoAnimIfIdle();
       return "";
     }
@@ -3824,7 +3884,7 @@ body {
     var deskRect = desktop.getBoundingClientRect();
     var stageRect = stage.getBoundingClientRect();
     if (stageRect.width < 10 || deskRect.height < 10) {
-      delete topoScenes[seat.group];
+      delete topoScenes[seatItemKey(seat)];
       stopTopoAnimIfIdle();
       return;
     }
@@ -3922,7 +3982,7 @@ body {
       });
 
       sceneLinks.push({
-        key: seat.group + "::" + (ex.name || "") + "::" + (ex.region || "") + "::" + idx,
+        key: seatItemKey(seat) + "::" + (ex.name || "") + "::" + (ex.region || "") + "::" + idx,
         idx: idx,
         active: live,
         txBps: lr.tx || 0,
@@ -3995,7 +4055,7 @@ body {
       }
     });
 
-    topoScenes[seat.group] = { links: sceneLinks };
+    topoScenes[seatItemKey(seat)] = { links: sceneLinks };
     ensureTopoAnimLoop();
   }
 
@@ -4021,6 +4081,11 @@ body {
   }
 
   function getStatementForCard(card, idx, stmts) {
+    var seatId = card.getAttribute("data-seat-id") || "";
+    if (seatId) {
+      if (stmts[idx] && stmts[idx].id === seatId) return stmts[idx];
+      return stmts.find(function(s){ return s.id === seatId; }) || null;
+    }
     var group = card.getAttribute("data-group") || "";
     if (stmts[idx] && stmts[idx].group === group) return stmts[idx];
     return stmts.find(function(s){ return s.group === group; }) || null;
@@ -4184,10 +4249,10 @@ body {
     if (relEl) relEl.textContent = formatRel(sampled, now);
 
     // Per-seat single node share button & QR drawer (only present on unified /sub/ portal for active seats)
-    var groupName = card.getAttribute("data-group") || (seat ? seat.group : "");
+    var sKey = cardSeatKey(card) || (seat ? seatItemKey(seat, idx) : "");
     var exportable = seat ? Boolean(seat.nodeExportable) : (card.getAttribute("data-exportable") === "1");
     var proto = seat ? (seat.nodeProtocol || "") : (card.getAttribute("data-proto") || "");
-    syncSeatNodeShare(card, groupName, exportable, proto);
+    syncSeatNodeShare(card, sKey, exportable, proto);
 
     // Mount Probe & Topology bays; enable 2-column split only when rich probe content exists
     var mainGrid = card.querySelector(".seatMainGrid");
@@ -4319,10 +4384,10 @@ body {
     var cards = getSeatCards();
     var stmts = latestState && Array.isArray(latestState.statements) ? latestState.statements : [];
     cards.forEach(function(card, idx){
-      var group = card.getAttribute("data-group") || "";
+      var sKey = cardSeatKey(card);
       var st = getStatementForCard(card, idx, stmts);
       if (card.classList.contains("is-seat-hidden")) {
-        delete topoScenes[group];
+        delete topoScenes[sKey];
         return;
       }
       if (st && st.exits && st.exits.length > 0) {
@@ -4383,10 +4448,19 @@ body {
     var cards = getSeatCards();
     var stmts = state && Array.isArray(state.statements) ? state.statements : [];
     if (hasHydratedOnce && state && Array.isArray(state.statements)) {
-      var domGroups = cards.map(function(c){ return c.getAttribute("data-group") || ""; });
-      var nextGroups = stmts.map(function(s){ return s.group || ""; });
-      var changed = domGroups.length !== nextGroups.length || domGroups.some(function(g, i){ return g !== nextGroups[i]; });
+      var domKeys = cards.map(function(c, i){
+        var k = cardSeatKey(c) || ("#" + i);
+        var g = c.getAttribute("data-group") || "";
+        return k + "\x00" + g;
+      });
+      var nextKeys = stmts.map(function(s, i){
+        var k = (s && s.id) ? String(s.id) : ((s && s.group) ? String(s.group) : ("#" + i));
+        var g = (s && s.group) ? String(s.group) : "";
+        return k + "\x00" + g;
+      });
+      var changed = domKeys.length !== nextKeys.length || domKeys.some(function(k, i){ return k !== nextKeys[i]; });
       if (changed) {
+        cards.forEach(function(c){ clearSeatNodeSecrets(c, cardSeatKey(c)); });
         window.location.reload();
         return;
       }
@@ -4395,6 +4469,10 @@ body {
 
     cards.forEach(function(card, idx){
       var match = getStatementForCard(card, idx, stmts);
+      if (stmts.length > 0 && !match) {
+        clearSeatNodeSecrets(card, cardSeatKey(card));
+        return;
+      }
       hydrateSeatCard(card, match, idx, now);
     });
 
@@ -4402,6 +4480,7 @@ body {
       ? stmts
       : cards.map(function(c){
           return {
+            id: c.getAttribute("data-seat-id") || "",
             group: c.getAttribute("data-group") || "",
             quotaBytes: Number(c.getAttribute("data-quota") || 0),
             remainingBytes: Number(c.getAttribute("data-rem") || 0),
@@ -4431,29 +4510,30 @@ body {
 
     var patchBtn = target.closest("[data-patch-group]");
     if (patchBtn) {
-      var pGroup = patchBtn.getAttribute("data-patch-group") || "";
-      var allGroups = lastRackItems.map(function(it){ return it.group || ""; }).filter(Boolean);
-      if (pGroup && allGroups.indexOf(pGroup) >= 0) {
+      var pKey = patchBtn.getAttribute("data-patch-group") || "";
+      var bySeat = useSeatParamSelection(lastRackItems);
+      var allKeys = lastRackItems.map(function(it){ return getItemSelectKey(it, bySeat); }).filter(Boolean);
+      if (pKey && allKeys.indexOf(pKey) >= 0) {
         var nextMap = Object.create(null);
         if (!selectedSubGroups) {
-          allGroups.forEach(function(g){ nextMap[g] = true; });
+          allKeys.forEach(function(g){ nextMap[g] = true; });
         } else {
-          allGroups.forEach(function(g){ if (selectedSubGroups[g]) nextMap[g] = true; });
+          allKeys.forEach(function(g){ if (selectedSubGroups[g]) nextMap[g] = true; });
         }
-        if (nextMap[pGroup]) {
-          var remainingCount = allGroups.filter(function(g){ return g !== pGroup && nextMap[g]; }).length;
+        if (nextMap[pKey]) {
+          var remainingCount = allKeys.filter(function(g){ return g !== pKey && nextMap[g]; }).length;
           if (remainingCount === 0) {
             showSubPatchMinWarning();
             return;
           }
-          delete nextMap[pGroup];
+          delete nextMap[pKey];
         } else {
-          nextMap[pGroup] = true;
+          nextMap[pKey] = true;
         }
         subPatchWarnActive = false;
         if (subPatchWarnTimer) { window.clearTimeout(subPatchWarnTimer); subPatchWarnTimer = 0; }
-        var nextCount = allGroups.filter(function(g){ return nextMap[g]; }).length;
-        selectedSubGroups = nextCount >= allGroups.length ? null : nextMap;
+        var nextCount = allKeys.filter(function(g){ return nextMap[g]; }).length;
+        selectedSubGroups = nextCount >= allKeys.length ? null : nextMap;
         renderSubPatchBay(lastRackItems);
       }
       return;
@@ -4506,7 +4586,7 @@ body {
     if (nodeCopyBtn) {
       var copyCard = nodeCopyBtn.closest(".seatCard");
       if (copyCard && !nodeCopyBtn.disabled) {
-        var copyGroup = copyCard.getAttribute("data-group") || "";
+        var copyGroup = cardSeatKey(copyCard);
         if (!copyGroup || !nodeExportableByGroup[copyGroup] || tokenInvalidated) return;
         var spanEl = nodeCopyBtn.querySelector("span") || nodeCopyBtn;
         var origLabel = nodeCopyBtn.getAttribute("data-label") || "复制单节点";
@@ -4541,7 +4621,7 @@ body {
     if (nodeQrBtn) {
       var qrCard = nodeQrBtn.closest(".seatCard");
       if (qrCard) {
-        var qGroup = qrCard.getAttribute("data-group") || "";
+        var qGroup = cardSeatKey(qrCard);
         if (!qGroup || !nodeExportableByGroup[qGroup] || tokenInvalidated) return;
         if (openNodeQrByGroup[qGroup]) {
           clearSeatNodeSecrets(qrCard, qGroup);
@@ -4578,7 +4658,7 @@ body {
     if (closeBayBtn) {
       var cCard = closeBayBtn.closest(".seatCard");
       if (cCard) {
-        var cGroup = cCard.getAttribute("data-group") || "";
+        var cGroup = cardSeatKey(cCard);
         clearSeatNodeSecrets(cCard, cGroup);
         window.requestAnimationFrame(redrawVisibleTopos);
       }
@@ -4647,7 +4727,7 @@ body {
       activePollCtrl = null;
     }
     getSeatCards().forEach(function(card){
-      var grp = card.getAttribute("data-group") || "";
+      var grp = cardSeatKey(card);
       if (grp) nodeExportableByGroup[grp] = false;
       clearSeatNodeSecrets(card, grp);
       var dock = card.querySelector(".nodeExportDock");

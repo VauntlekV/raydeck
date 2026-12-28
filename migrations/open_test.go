@@ -101,7 +101,7 @@ func TestUpgradeSeatLedgerV28(t *testing.T) {
 			t.Fatal(q, err)
 		}
 	}
-	check(`SELECT user_version=32 AND foreign_keys=1 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check) FROM pragma_user_version,pragma_foreign_keys`)
+	check(`SELECT user_version=33 AND foreign_keys=1 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check) FROM pragma_user_version,pragma_foreign_keys`)
 	check(`SELECT review=0 FROM usage_watermarks WHERE assignment='a' AND period=10`)
 	check(`SELECT review=1 FROM usage_watermarks WHERE assignment='a' AND period=40`)
 	check(`SELECT s.ip_block_until=123 AND s.quota_bytes=100 AND s.ip_limit=2 AND t.expires_at=50 AND m.reset_day=11
@@ -121,6 +121,13 @@ func TestUpgradeSeatLedgerV28(t *testing.T) {
 	}
 	reject(`INSERT INTO terms VALUES('s',60,0)`)
 	reject(`UPDATE seats SET group_id='other' WHERE id='s'`)
+	exec(`INSERT INTO seats(id,member_id,group_id,quota_bytes) VALUES('second','m','other',0);
+ UPDATE seats SET group_id='g' WHERE id='second'`)
+	check(`SELECT count(*)=2 FROM active_seats WHERE member_id='m' AND group_id='g'`)
+	check(`SELECT EXISTS(SELECT 1 FROM audit_events WHERE action='pause' AND target='s' AND result='paused')
+ AND EXISTS(SELECT 1 FROM audit_events WHERE action='seat' AND target='second' AND result='moved')
+ AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)`)
+	reject(`UPDATE seats SET member_id='missing' WHERE id='second'`)
 	reject(`UPDATE seats SET quota_bytes=-1`)
 	reject(`UPDATE usage_periods SET quota_bytes=-1`)
 	exec(`UPDATE terms SET expires_at=60; INSERT INTO terms VALUES('s',60,0)`)

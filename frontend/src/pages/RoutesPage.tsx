@@ -1,10 +1,14 @@
 import type { CSSProperties } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  Copy,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   Lock,
   Plus,
@@ -14,6 +18,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  XCircle,
 } from "lucide-react";
 import type {
   Endpoint,
@@ -22,6 +27,7 @@ import type {
   NodeSNIProbeView,
   Route,
   RouteProtocol,
+  RouteRelocationStatus,
   RouteSecurity,
   Seat,
   SSMethod,
@@ -29,13 +35,20 @@ import type {
   ToastItem,
 } from "../types";
 import {
+  ApiError,
   generateVlessEncryption,
   loadNodeSNICandidates,
   loadRouteEndpoint,
+  loadRouteRelocation,
   portMessage,
   probeNodeSNICandidates,
+  relocateErrorMessage,
+  retryRouteRelocationSync,
   saveRouteEndpoint,
+  startRouteRelocation,
 } from "../api";
+import { copyToClipboard } from "../clipboard";
+import { extractRegionCode } from "../regionCode";
 import { Modal } from "../components/Overlays";
 import { ExpandCollapse, NavStrip } from "../components/Motion";
 import {
@@ -85,7 +98,6 @@ export function RoutesPage({
   routes,
   seats,
   onAddRoute,
-  onChangeRoute,
   onDeleteRoute,
   onTakeoverFirewall,
   onRefresh,
@@ -99,11 +111,6 @@ export function RoutesPage({
     inboundTag: string;
     groupId: string;
   }) => Promise<string | null>;
-  onChangeRoute: (
-    id: string,
-    v: Pick<Route, "nodeId" | "groupId" | "inboundTag">,
-    destChanged: boolean,
-  ) => Promise<{ ok: boolean; nextId?: string }>;
   onDeleteRoute: (routeId: string) => Promise<boolean>;
   onTakeoverFirewall: (nodeId: string, ports: FirewallTakeoverItem[]) => Promise<boolean>;
   onRefresh: () => Promise<void>;
@@ -117,6 +124,22 @@ export function RoutesPage({
   const [newTag, setNewTag] = useState("raydeck-in");
   const [newGroup, setNewGroup] = useState("");
   const [creating, setCreating] = useState(false);
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
+  const groupMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Direct relocation sync state
+  const [relocStatus, setRelocStatus] = useState<RouteRelocationStatus | null>(null);
+  const [relocError, setRelocError] = useState<{
+    errorCode: string;
+    message: string;
+    detail?: string;
+    portError?: string;
+  } | null>(null);
+  const [relocDone, setRelocDone] = useState(false);
+  const [relocRetrying, setRelocRetrying] = useState(false);
+  const relocKeyNotesRef = useRef<string[]>([]);
+  const relocSeqRef = useRef(0);
+  const relocCloseTimerRef = useRef<number | null>(null);
 
   // Endpoint edit modal
   const [editRouteId, setEditRouteId] = useState<string | null>(null);
@@ -182,7 +205,16 @@ export function RoutesPage({
 
   useEffect(() => {
     return () => {
+      epReqSeqRef.current += 1;
+      keygenSeqRef.current += 1;
+      relocSeqRef.current += 1;
+      pendingCarryoverRef.current = null;
+      sniRequest.current?.abort();
       clearCloseTimer();
+      if (relocCloseTimerRef.current !== null) {
+        window.clearTimeout(relocCloseTimerRef.current);
+        relocCloseTimerRef.current = null;
+      }
       if (flashTimerRef.current !== null) {
         window.clearTimeout(flashTimerRef.current);
         flashTimerRef.current = null;
@@ -193,6 +225,27 @@ export function RoutesPage({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!groupMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        groupMenuRef.current &&
+        !groupMenuRef.current.contains(e.target as Node)
+      ) {
+        setGroupMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setGroupMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [groupMenuOpen]);
 
   const finishSync = (routeId: string) => {
     setSecret("");
@@ -231,6 +284,23 @@ export function RoutesPage({
   const groups = useMemo(
     () => Array.from(new Set(routes.map((r) => r.groupId))),
     [routes],
+  );
+  const existingGroupOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of routes) {
+      counts.set(r.groupId, (counts.get(r.groupId) ?? 0) + 1);
+    }
+    for (const s of seats) {
+      if (!counts.has(s.groupId)) counts.set(s.groupId, 0);
+    }
+    return Array.from(counts.entries())
+      .map(([groupId, routeCount]) => ({ groupId, routeCount }))
+      .sort((a, b) => a.groupId.localeCompare(b.groupId));
+  }, [routes, seats]);
+  const selectedNewNode = newNodeId ? nodeMap.get(newNodeId) ?? null : null;
+  const selectedNewNodeRegionCode = useMemo(
+    () => extractRegionCode(selectedNewNode?.region),
+    [selectedNewNode?.region],
   );
   const filteredRoutes = useMemo(
     () =>
@@ -762,35 +832,469 @@ export function RoutesPage({
   const groupChanged = Boolean(
     changing && newGroup.trim() !== changing.groupId,
   );
+  const relocRunning = Boolean(
+    relocStatus?.status === "running" || creating || relocRetrying,
+  );
+
+  const resetRelocModal = () => {
+    relocSeqRef.current += 1;
+    if (relocCloseTimerRef.current !== null) {
+      window.clearTimeout(relocCloseTimerRef.current);
+      relocCloseTimerRef.current = null;
+    }
+    pendingCarryoverRef.current = null;
+    relocKeyNotesRef.current = [];
+    setRelocStatus(null);
+    setRelocError(null);
+    setRelocDone(false);
+    setRelocRetrying(false);
+    setGroupMenuOpen(false);
+    setChanging(null);
+    setAddOpen(false);
+  };
+
+  const finishRelocationSuccess = (st: RouteRelocationStatus) => {
+    setRelocStatus(st);
+    setRelocError(null);
+    setRelocDone(true);
+    const notes = relocKeyNotesRef.current;
+    const extra = notes.length > 0 ? `（${notes.join("；")}）` : "";
+    onToast(
+      st.syncRequired
+        ? `原线路配置已删除，新线路已同步生效${extra}`
+        : st.removalRequired
+          ? "原线路配置已删除，线路归属已更新"
+          : "线路车位分组已更新",
+      "success",
+    );
+    void onRefresh();
+    if (relocCloseTimerRef.current !== null) {
+      window.clearTimeout(relocCloseTimerRef.current);
+    }
+    const targetRouteId = st.newRouteId;
+    relocCloseTimerRef.current = window.setTimeout(() => {
+      relocCloseTimerRef.current = null;
+      resetRelocModal();
+      setGroupFilter("all");
+      if (targetRouteId) {
+        setSyncedRouteId(targetRouteId);
+        if (flashTimerRef.current !== null) {
+          window.clearTimeout(flashTimerRef.current);
+        }
+        flashTimerRef.current = window.setTimeout(() => {
+          flashTimerRef.current = null;
+          setSyncedRouteId((prev) => (prev === targetRouteId ? null : prev));
+        }, 1200);
+      }
+    }, 850);
+  };
+
+  const applyRelocationOutcome = (
+    next: RouteRelocationStatus,
+    refreshOnFailure = true,
+  ) => {
+    setRelocStatus(next);
+    if (next.status === "succeeded") {
+      finishRelocationSuccess(next);
+    } else if (next.status === "failed") {
+      const code = next.errorCode || "RD-RM-500";
+      setRelocError({
+        errorCode: code,
+        message: relocateErrorMessage(code, next.portError, next.errorDetail),
+        detail: next.errorDetail,
+        portError: next.portError,
+      });
+      if (refreshOnFailure) void onRefresh();
+    }
+  };
+
+  // Poll active route relocation until controller confirms both old removal and new sync (or failure)
+  useEffect(() => {
+    if (!relocStatus || relocStatus.status !== "running" || !relocStatus.id) return;
+    const opId = relocStatus.id;
+    const seq = relocSeqRef.current;
+    let cancelled = false;
+    let inFlight = false;
+    let consecutiveErrors = 0;
+    const startedAt = Date.now();
+    const MAX_POLL_ERRORS = 5;
+    const MAX_POLL_MS = 200_000;
+    const abortPoll = (
+      code: string,
+      message: string,
+      detail: string,
+      canRetry: boolean,
+    ) => {
+      cancelled = true;
+      window.clearInterval(timer);
+      setRelocError({ errorCode: code, message, detail });
+      setRelocStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: "failed",
+              stage: "failed",
+              errorCode: code,
+              errorDetail: detail,
+              canRetrySync: canRetry,
+            }
+          : prev,
+      );
+      void onRefresh();
+    };
+    const timer = window.setInterval(async () => {
+      if (cancelled || inFlight) return;
+      if (Date.now() - startedAt > MAX_POLL_MS) {
+        abortPoll(
+          "RD-RM-304",
+          "前端等待同步回执超过预期时长，请刷新列表或点击「重试同步」核对最新状态。",
+          `poll_deadline_exceeded (opId=${opId})`,
+          true,
+        );
+        return;
+      }
+      inFlight = true;
+      try {
+        const next = await loadRouteRelocation(opId);
+        if (cancelled || relocSeqRef.current !== seq) return;
+        consecutiveErrors = 0;
+        applyRelocationOutcome(next, true);
+      } catch (e) {
+        if (cancelled || relocSeqRef.current !== seq) return;
+        if (e instanceof ApiError && e.status === 404) {
+          abortPoll(
+            "RD-RM-102",
+            "同步任务记录已失效，请刷新线路列表核对实际同步状态。",
+            `relocation_not_found (opId=${opId})`,
+            false,
+          );
+          return;
+        }
+        if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+          abortPoll(
+            "RD-RM-500",
+            "管理台登录会话已失效，请刷新页面重新登录后核对同步结果。",
+            `auth_error_${e.status} (opId=${opId})`,
+            false,
+          );
+          return;
+        }
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= MAX_POLL_ERRORS) {
+          const errDetail = e instanceof Error ? e.message : "network_error";
+          abortPoll(
+            "RD-RM-500",
+            "查询后台同步状态连续失败，已停止自动等待。请核对网络与主控状态后刷新列表或重试。",
+            `poll_failed_${consecutiveErrors}x: ${errDetail} (opId=${opId})`,
+            true,
+          );
+        }
+      } finally {
+        inFlight = false;
+      }
+    }, 700);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [relocStatus?.id, relocStatus?.status]);
+
+  const handleAutoRegionGroup = () => {
+    if (!newNodeId) {
+      onToast("请先选择所属服务器", "warning");
+      return;
+    }
+    const node = nodeMap.get(newNodeId);
+    const code = extractRegionCode(node?.region);
+    if (!code) {
+      onToast(
+        node?.region
+          ? `无法从服务器地区「${node.region}」识别大写英文简写，请手动填写`
+          : "当前服务器未设置地区信息，请先在「服务器」页设置地区或手动填写",
+        "warning",
+      );
+      return;
+    }
+    setNewGroup(code);
+    setGroupMenuOpen(false);
+    onToast(`已自动填入地区分组：${code}`, "info");
+  };
+
+  const handleRetryRelocSync = async () => {
+    if (!relocStatus?.id || relocRetrying || relocRunning) return;
+    const opId = relocStatus.id;
+    const seq = ++relocSeqRef.current;
+    setRelocRetrying(true);
+    setRelocError(null);
+    try {
+      const next = await retryRouteRelocationSync(opId);
+      if (relocSeqRef.current !== seq) return;
+      applyRelocationOutcome(next, false);
+    } catch (e) {
+      if (relocSeqRef.current !== seq) return;
+      const code = e instanceof ApiError && e.errorCode ? e.errorCode : "RD-RM-500";
+      if (code === "RD-RM-113") {
+        // Reconcile authoritative server state: the op may still be running or already succeeded.
+        try {
+          const latest = await loadRouteRelocation(opId);
+          if (relocSeqRef.current !== seq) return;
+          if (latest.status === "running" || latest.status === "succeeded") {
+            applyRelocationOutcome(latest, true);
+            return;
+          }
+          setRelocStatus({ ...latest, canRetrySync: Boolean(latest.canRetrySync) });
+          const finalCode = latest.errorCode || code;
+          setRelocError({
+            errorCode: finalCode,
+            message: relocateErrorMessage(finalCode, latest.portError, latest.errorDetail),
+            detail: latest.errorDetail,
+            portError: latest.portError,
+          });
+          void onRefresh();
+          return;
+        } catch (getErr) {
+          if (relocSeqRef.current !== seq) return;
+          if (getErr instanceof ApiError && getErr.status === 404) {
+            setRelocStatus((prev) =>
+              prev ? { ...prev, status: "failed", stage: "failed", errorCode: "RD-RM-102", canRetrySync: false } : prev,
+            );
+            setRelocError({
+              errorCode: "RD-RM-102",
+              message: "同步任务记录已失效，请刷新线路列表核对实际同步状态。",
+              detail: `relocation_not_found (opId=${opId})`,
+            });
+            void onRefresh();
+            return;
+          }
+        }
+      }
+      setRelocError({
+        errorCode: code,
+        message:
+          e instanceof ApiError
+            ? e.message
+            : relocateErrorMessage(code),
+        detail: e instanceof ApiError ? e.detail : e instanceof Error ? e.message : undefined,
+        portError: e instanceof ApiError ? e.portError : undefined,
+      });
+      if (
+        code === "RD-RM-102" ||
+        code === "RD-RM-113" ||
+        code === "RD-RM-201" ||
+        code === "RD-RM-202"
+      ) {
+        setRelocStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: "failed",
+                stage: "failed",
+                removalState:
+                  code === "RD-RM-201" || code === "RD-RM-202"
+                    ? "failed"
+                    : prev.removalState,
+                errorCode: code,
+                canRetrySync: false,
+              }
+            : prev,
+        );
+        void onRefresh();
+      }
+    } finally {
+      if (relocSeqRef.current === seq) setRelocRetrying(false);
+    }
+  };
+
+  const handleCopyRelocDiagnosis = async () => {
+    if (!relocError) return;
+    const lines = [
+      `错误代码: ${relocError.errorCode}`,
+      `说明: ${relocError.message}`,
+      changing
+        ? `原线路: ${changing.nodeId} / ${changing.inboundTag} (分组 ${changing.groupId})`
+        : "",
+      `目标归属: ${newNodeId} / ${newTag.trim()} (分组 ${newGroup.trim()})`,
+      relocStatus
+        ? `阶段状态: stage=${relocStatus.stage}, removal=${relocStatus.removalState}${relocStatus.removalVersion ? `#v${relocStatus.removalVersion}` : ""}, sync=${relocStatus.syncState}${relocStatus.syncVersion ? `#v${relocStatus.syncVersion}` : ""}`
+        : "阶段状态: 前置校验阶段",
+      relocError.portError ? `端口预检: ${relocError.portError}` : "",
+      relocError.detail ? `技术细节: ${relocError.detail}` : "",
+    ].filter(Boolean);
+    const ok = await copyToClipboard(lines.join("\n"));
+    onToast(ok ? "已复制错误排查信息" : "复制失败，请手动选中复制", ok ? "success" : "warning");
+  };
 
   const handleAddRoute = async () => {
     if (!newNodeId || !newTag.trim() || !newGroup.trim()) {
-      onToast("请完整填写服务器、入站标识和线路分组", "warning");
+      onToast("请完整填写服务器、入站标识和车位分组", "warning");
       return;
     }
-    setCreating(true);
-    try {
-      if (changing) {
-        const res = await onChangeRoute(
-          changing.id,
-          {
-            nodeId: newNodeId,
-            inboundTag: newTag.trim(),
-            groupId: newGroup.trim(),
-          },
-          destChanged,
-        );
-        if (res.ok) {
-          const carryover = pendingCarryoverRef.current;
-          pendingCarryoverRef.current = null;
-          setChanging(null);
-          setGroupFilter("all");
-          if (destChanged && res.nextId) {
-            await openEditRoute(res.nextId, carryover ?? undefined);
-          }
-        }
+    if (changing) {
+      if (!destChanged && !groupChanged) {
+        onToast("线路归属和分组未发生变化", "info");
         return;
       }
+      const seq = ++relocSeqRef.current;
+      setCreating(true);
+      setRelocError(null);
+      setRelocDone(false);
+      relocKeyNotesRef.current = [];
+      try {
+        let endpointPayload: Record<string, unknown> | undefined;
+        if (destChanged) {
+          let carry = pendingCarryoverRef.current;
+          if (!carry) {
+            // Fallback: fetch existing saved endpoint if user entered without cached carryover
+            const loaded = await loadRouteEndpoint(changing.id);
+            if (relocSeqRef.current !== seq) return;
+            if (loaded.host && loaded.port > 0) {
+              const proto = normalizeProtocol(loaded.protocol);
+              const initVlessEnc =
+                proto === "vless" && loaded.vlessEncryption && loaded.vlessEncryption !== "none"
+                  ? loaded.vlessEncryption.trim()
+                  : "";
+              carry = {
+                draft: {
+                  ...loaded,
+                  protocol: proto,
+                  listen: loaded.listen || "0.0.0.0",
+                },
+                security: deriveSecurity(proto, loaded),
+                realitySecret: "",
+                vlessEncEnabled: Boolean(initVlessEnc),
+                vlessDecryption: "",
+              };
+            }
+          }
+          const hadConfiguredRoute = Boolean(changing.host && changing.port > 0);
+          const hasDraftContent = Boolean(
+            carry &&
+              (carry.draft.host.trim() ||
+                Number(carry.draft.port) > 0 ||
+                carry.draft.sni.trim() ||
+                carry.draft.publicKey.trim()),
+          );
+          if (hadConfiguredRoute || hasDraftContent) {
+            if (!carry) {
+              setRelocError({
+                errorCode: "RD-RM-101",
+                message: "原线路已配置端点，但未能读取到有效配置，请重新打开线路配置后再迁移。",
+                detail: "missing_endpoint_draft",
+              });
+              return;
+            }
+            const nextDraft: Endpoint = {
+              ...carry.draft,
+              protocol: normalizeProtocol(carry.draft.protocol),
+              listen: carry.draft.listen || "0.0.0.0",
+            };
+            let nextRealitySecret = carry.realitySecret;
+            let nextVlessDecryption = carry.vlessDecryption;
+            const notes: string[] = [];
+
+            if (carry.security === "reality" && !nextRealitySecret) {
+              const pair = await generateRealityPair();
+              if (relocSeqRef.current !== seq) return;
+              if (!pair) {
+                setRelocError({
+                  errorCode: "RD-RM-114",
+                  message: relocateErrorMessage("RD-RM-114"),
+                  detail: "reality_keygen_unavailable",
+                });
+                return;
+              }
+              nextDraft.publicKey = pair.publicKey;
+              nextDraft.shortId = nextDraft.shortId || pair.shortId;
+              nextRealitySecret = pair.privateKey;
+              notes.push("已自动生成新 Reality 密钥对");
+            }
+
+            if (
+              normalizeProtocol(nextDraft.protocol) === "vless" &&
+              carry.vlessEncEnabled &&
+              !nextVlessDecryption.trim()
+            ) {
+              const encParts = (nextDraft.vlessEncryption || "").split(".");
+              const hasMlkem = encParts.slice(3).some((seg) => seg.length > 100);
+              try {
+                const pair = await generateVlessEncryption(hasMlkem ? "mlkem768" : "x25519");
+                if (relocSeqRef.current !== seq) return;
+                nextDraft.vlessEncryption = pair.encryption;
+                nextVlessDecryption = pair.decryption;
+                notes.push("已自动生成新 VLESS 原生加密密钥对");
+              } catch (e) {
+                if (relocSeqRef.current !== seq) return;
+                setRelocError({
+                  errorCode: "RD-RM-114",
+                  message: relocateErrorMessage("RD-RM-114"),
+                  detail: e instanceof Error ? e.message : "vlessenc_keygen_failed",
+                });
+                return;
+              }
+            }
+
+            const validationErr = validateEndpointDraft({
+              draft: nextDraft,
+              security: carry.security,
+              vlessEncEnabled: carry.vlessEncEnabled,
+              vlessDecryption: nextVlessDecryption,
+              initialVlessEncryption: "",
+              secureContext: window.isSecureContext,
+            });
+            if (validationErr) {
+              setRelocError({
+                errorCode: "RD-RM-101",
+                message: validationErr,
+                detail: "endpoint_validation_failed",
+              });
+              return;
+            }
+
+            const built = buildEndpointPayload({
+              draft: nextDraft,
+              security: carry.security,
+              realitySecret: nextRealitySecret,
+              vlessEncEnabled: carry.vlessEncEnabled,
+              vlessDecryption: nextVlessDecryption,
+            });
+            delete built.version;
+            endpointPayload = built;
+            pendingCarryoverRef.current = {
+              draft: nextDraft,
+              security: carry.security,
+              realitySecret: nextRealitySecret,
+              vlessEncEnabled: carry.vlessEncEnabled,
+              vlessDecryption: nextVlessDecryption,
+            };
+            relocKeyNotesRef.current = notes;
+          }
+        }
+
+        const res = await startRouteRelocation(changing.id, {
+          groupId: newGroup.trim(),
+          nodeId: newNodeId,
+          inboundTag: newTag.trim(),
+          ...(endpointPayload ? { endpoint: endpointPayload } : {}),
+        });
+        if (relocSeqRef.current !== seq) return;
+        applyRelocationOutcome(res, true);
+      } catch (e) {
+        if (relocSeqRef.current !== seq) return;
+        const code = e instanceof ApiError && e.errorCode ? e.errorCode : "RD-RM-500";
+        setRelocError({
+          errorCode: code,
+          message: e instanceof ApiError ? e.message : relocateErrorMessage(code),
+          detail: e instanceof ApiError ? e.detail : e instanceof Error ? e.message : undefined,
+          portError: e instanceof ApiError ? e.portError : undefined,
+        });
+      } finally {
+        if (relocSeqRef.current === seq) setCreating(false);
+      }
+      return;
+    }
+
+    setCreating(true);
+    try {
       const id = await onAddRoute({
         nodeId: newNodeId,
         inboundTag: newTag.trim(),
@@ -798,6 +1302,7 @@ export function RoutesPage({
       });
       if (id) {
         setAddOpen(false);
+        setGroupMenuOpen(false);
         await openEditRoute(id);
       }
     } finally {
@@ -881,9 +1386,14 @@ export function RoutesPage({
             className="key key-sm key-signal"
             disabled={eligibleNodes.length === 0}
             onClick={() => {
-              setNewNodeId(eligibleNodes[0]?.id ?? "");
+              const firstNode = eligibleNodes[0];
+              setNewNodeId(firstNode?.id ?? "");
               setNewTag("raydeck-in");
-              setNewGroup(groups[0] ?? "");
+              setNewGroup(groups[0] ?? extractRegionCode(firstNode?.region) ?? "");
+              setGroupMenuOpen(false);
+              setRelocStatus(null);
+              setRelocError(null);
+              setRelocDone(false);
               setAddOpen(true);
             }}
           >
@@ -1002,82 +1512,334 @@ export function RoutesPage({
         )}
       </div>
 
-      {/* Add Route Modal */}
+      {/* Add / Relocate Route Modal */}
       <Modal
         open={addOpen || !!changing}
-        onClose={() => { if (!creating) { pendingCarryoverRef.current = null; setChanging(null); setAddOpen(false); } }}
+        wide
+        onClose={() => {
+          if (relocRunning || relocDone) return;
+          resetRelocModal();
+        }}
         title={changing ? "修改线路归属与入站标识" : "添加入站线路"}
         footer={
           <>
+            {relocStatus?.status === "failed" &&
+              relocStatus.canRetrySync &&
+              relocStatus.newRouteId &&
+              (relocStatus.removalState === "applied" ||
+                relocStatus.removalState === "skipped") && (
+              <button
+                className="key key-sm"
+                style={{ marginRight: "auto" }}
+                disabled={relocRunning}
+                onClick={async () => {
+                  const nextId = relocStatus.newRouteId;
+                  const carry = pendingCarryoverRef.current ?? undefined;
+                  resetRelocModal();
+                  await onRefresh();
+                  await openEditRoute(nextId, carry);
+                }}
+              >
+                前往新线路配置修改
+              </button>
+            )}
             <button
               className="key key-sm"
-              disabled={creating}
-              onClick={() => { pendingCarryoverRef.current = null; setChanging(null); setAddOpen(false); }}
+              disabled={relocRunning || relocDone}
+              onClick={() => resetRelocModal()}
             >
-              取消
+              {relocStatus?.status === "failed" ? "关闭" : "取消"}
             </button>
-            <button
-              className="key key-sm key-signal"
-              disabled={creating}
-              onClick={() => void handleAddRoute()}
-            >
-              {creating ? "保存中…" : changing ? "保存修改" : "确认"}
-            </button>
+            {relocStatus?.status === "failed" && relocStatus.canRetrySync ? (
+              <button
+                className="key key-sm key-signal"
+                disabled={relocRunning}
+                onClick={() => void handleRetryRelocSync()}
+              >
+                {relocRetrying ? (
+                  <>
+                    <RefreshCw size={13} className="hw-spin" /> 重试同步中…
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw size={13} /> 重试同步
+                  </>
+                )}
+              </button>
+            ) : (
+              <button
+                className={`key key-sm ${relocDone ? "key-power" : "key-signal"}`}
+                disabled={relocRunning || relocDone || Boolean(relocStatus && relocStatus.status === "failed")}
+                onClick={() => void handleAddRoute()}
+              >
+                {relocDone ? (
+                  <>
+                    <Check size={14} className="hw-icon-pop" /> 同步完成
+                  </>
+                ) : relocRunning ? (
+                  <>
+                    <RefreshCw size={13} className="hw-spin" />{" "}
+                    {changing && destChanged ? "正在同步修改…" : "保存中…"}
+                  </>
+                ) : changing ? (
+                  destChanged ? "保存并直接同步" : "保存修改"
+                ) : (
+                  "确认"
+                )}
+              </button>
+            )}
           </>
         }
       >
-        <div className="field">
-          {changing && !destChanged && !groupChanged && (
-            <div className="hw-info-box">
-              仅改车位分组会保留现有入站配置；更换服务器或入站标识后，系统会排队移除原 Xray 入站以释放端口，并保留当前表单配置带入新线路配置页。
-            </div>
-          )}
-          {changing && !destChanged && groupChanged && (
-            <div className="hw-alert-box">
-              仅变更车位分组：保留当前入站配置，但会解除主备/待生效绑定并排队撤回原授权（在线节点同步后失效，离线节点重连后撤权；保留车位、额度和历史），保存后请在车位中重新分配。
-            </div>
-          )}
-          {changing && destChanged && (
-            <div className="hw-alert-box">
-              更换服务器或入站标识后，将解除主备/待生效绑定并排队撤回原授权（保留车位、额度和历史），同时排队移除原 Xray 入站。保存后会保留当前表单配置并进入新线路配置页（自定义入站标识需新版 Agent 支持）。
-            </div>
-          )}
-          <label>所属服务器</label>
-          <select
-            className="hw-select"
-            value={newNodeId}
-            onChange={(e) => setNewNodeId(e.target.value)}
+        {/* Sync progress / completion / diagnostic panels */}
+        {changing && (relocRunning || relocDone || relocStatus) && (
+          <div
+            className={`route-reloc-panel${
+              relocDone
+                ? " is-done"
+                : relocStatus?.status === "failed"
+                  ? " is-failed"
+                  : " is-running"
+            }`}
+            role="status"
+            aria-live="polite"
           >
-            {eligibleNodes.map((n) => (
-              <option key={n.id} value={n.id}>
-                {n.id}
-                {n.region ? ` (${n.region})` : ""}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="field-row">
-          <div className="field">
-            <label>入站标识（inboundTag）</label>
-            <input
-              className="hw-input mono"
-              name="tag"
-              placeholder="例如：raydeck-in"
-              value={newTag}
-              onChange={(e) => setNewTag(e.target.value)}
-            />
+            <div className="route-reloc-head">
+              {relocDone ? (
+                <CheckCircle2 size={16} className="hw-icon-pop route-reloc-icon-ok" />
+              ) : relocStatus?.status === "failed" ? (
+                <XCircle size={16} className="route-reloc-icon-fault" />
+              ) : (
+                <RefreshCw size={15} className="hw-spin route-reloc-icon-run" />
+              )}
+              <div className="route-reloc-title-wrap">
+                <div className="route-reloc-title">
+                  {relocDone
+                    ? "后台同步已完成，正在关闭窗口…"
+                    : relocStatus?.status === "failed"
+                      ? "后台同步中断，请排查后处理"
+                      : "后台正在同步修改，请耐心等待…"}
+                </div>
+                <div className="route-reloc-sub">
+                  {relocDone
+                    ? "主控已收到服务器确认回执，线路配置已生效。"
+                    : relocStatus?.status === "failed"
+                      ? "主控未收到全部确认回执，窗口已保持打开以便排查。"
+                      : "主控将在收到原服务器删除原配置与目标服务器同步新配置的确认回执后自动关闭。"}
+                </div>
+              </div>
+            </div>
+
+            {relocStatus && (relocStatus.removalRequired || relocStatus.syncRequired) && (
+              <div className="route-reloc-steps">
+                <div
+                  className={`route-reloc-step state-${
+                    relocStatus.status === "failed" && relocStatus.removalState === "pending"
+                      ? "failed"
+                      : relocStatus.removalState
+                  }`}
+                >
+                  <span className="route-reloc-step-badge mono">01</span>
+                  <div className="route-reloc-step-body">
+                    <div className="route-reloc-step-name">
+                      删除原服务器旧入站（
+                      <span className="mono">
+                        {relocStatus.sourceNodeId} / {relocStatus.sourceInboundTag}
+                      </span>
+                      ）
+                    </div>
+                    <div className="route-reloc-step-state">
+                      {relocStatus.removalState === "applied"
+                        ? "已收到服务器确认，原入站配置已删除"
+                        : relocStatus.removalState === "pending"
+                          ? relocStatus.status === "failed"
+                            ? "等待原服务器删除确认超时或节点离线，恢复在线后可点击「重试同步」继续确认"
+                            : "已下发删除指令，等待原服务器确认…"
+                          : relocStatus.removalState === "failed"
+                            ? "原服务器删除旧入站失败"
+                            : "无需删除原入站"}
+                    </div>
+                  </div>
+                </div>
+
+                <div className={`route-reloc-step state-${relocStatus.syncState}`}>
+                  <span className="route-reloc-step-badge mono">02</span>
+                  <div className="route-reloc-step-body">
+                    <div className="route-reloc-step-name">
+                      同步最新配置至目标服务器（
+                      <span className="mono">
+                        {relocStatus.targetNodeId} / {relocStatus.targetInboundTag}
+                      </span>
+                      ）
+                    </div>
+                    <div className="route-reloc-step-state">
+                      {relocStatus.syncState === "applied"
+                        ? "已收到目标服务器确认，最新配置已同步生效"
+                        : relocStatus.syncState === "pending"
+                          ? "已下发最新配置，等待目标服务器重载确认…"
+                          : relocStatus.syncState === "waiting"
+                            ? "等待步骤 01 确认删除原配置后自动下发…"
+                            : relocStatus.syncState === "failed"
+                              ? "目标服务器同步最新配置失败"
+                              : "原线路尚未配置端点，无需同步配置"}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
-          <div className="field">
-            <label>车位分组（groupId）</label>
-            <input
-              className="hw-input"
-              name="group"
-              placeholder="例如：HK-BGP"
-              value={newGroup}
-              onChange={(e) => setNewGroup(e.target.value)}
-            />
+        )}
+
+        {relocError && (
+          <div role="alert" className="hw-alert-box route-reloc-error">
+            <div className="route-reloc-error-head">
+              <span className="route-reloc-error-code mono">
+                <AlertTriangle size={13} /> 错误代码 {relocError.errorCode}
+              </span>
+              <button
+                type="button"
+                className="key key-xs"
+                onClick={() => void handleCopyRelocDiagnosis()}
+              >
+                <Copy size={11} /> 复制排查信息
+              </button>
+            </div>
+            <div className="route-reloc-error-msg">{relocError.message}</div>
+            {(relocError.portError || relocError.detail) && (
+              <div className="route-reloc-error-meta mono">
+                {relocError.portError ? `portError: ${relocError.portError}` : ""}
+                {relocError.portError && relocError.detail ? " · " : ""}
+                {relocError.detail ? `detail: ${relocError.detail}` : ""}
+              </div>
+            )}
           </div>
-        </div>
+        )}
+
+        <fieldset
+          className={`route-reloc-form${changing ? " is-changing" : ""}`}
+          disabled={relocRunning || relocDone || Boolean(relocStatus && relocStatus.status === "failed")}
+        >
+          <div className="field">
+            {!changing && (
+              <div className="hw-info-box">
+                先指定所属服务器、入站标识与车位分组，点击「确认」后会自动进入线路配置，继续设置协议、端口与传输参数。
+              </div>
+            )}
+            {changing && !relocStatus && !destChanged && !groupChanged && (
+              <div className="hw-info-box">
+                仅修改车位分组会保留现有入站配置；更换服务器或入站标识后，主控会自动删除原服务器旧入站并将当前线路配置直接同步至目标服务器，等待两端确认后完成。
+              </div>
+            )}
+            {changing && !relocStatus && !destChanged && groupChanged && (
+              <div className="hw-alert-box">
+                仅变更车位分组：保留当前入站配置，但会解除主备/待生效绑定并排队撤回原授权（在线节点同步后失效，离线节点重连后撤权；保留车位、额度和历史），保存后请在车友车位中重新分配。
+              </div>
+            )}
+            {changing && !relocStatus && destChanged && (
+              <div className="hw-alert-box">
+                更换所属服务器或入站标识后，系统将解绑并撤回原线路授权，随后自动删除原服务器旧入站并直接将当前线路配置同步至目标服务器（Reality / VLESS 原生加密若无明文私钥将自动轮换密钥对）。同步确认前请勿关闭页面。
+              </div>
+            )}
+            <label>所属服务器</label>
+            <select
+              className="hw-select"
+              value={newNodeId}
+              onChange={(e) => setNewNodeId(e.target.value)}
+            >
+              {eligibleNodes.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.id}
+                  {n.region ? ` (${n.region})` : ""}
+                  {n.status !== "online" ? " · 离线" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field-row">
+            <div className="field">
+              <div className="sni-label-row">
+                <label>入站标识（inboundTag）</label>
+              </div>
+              <input
+                className="hw-input mono"
+                name="tag"
+                placeholder="例如：raydeck-in"
+                value={newTag}
+                onChange={(e) => setNewTag(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <div className="sni-label-row">
+                <label>车位分组（groupId）</label>
+                <button
+                  type="button"
+                  className="key key-xs"
+                  disabled={relocRunning || relocDone || !newNodeId}
+                  title={
+                    selectedNewNodeRegionCode
+                      ? `点击填入当前服务器地区简写：${selectedNewNodeRegionCode}`
+                      : "获取当前服务器所在地区的大写英文简写（如 HK、JP、US）"
+                  }
+                  onClick={handleAutoRegionGroup}
+                >
+                  <Globe size={11} /> 自动地区
+                  {selectedNewNodeRegionCode ? ` ${selectedNewNodeRegionCode}` : ""}
+                </button>
+              </div>
+              <div className="hw-combobox" ref={groupMenuRef}>
+                <input
+                  className="hw-input"
+                  name="group"
+                  placeholder="例如：HK / JP / US"
+                  autoComplete="off"
+                  value={newGroup}
+                  onChange={(e) => setNewGroup(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className={`hw-combobox-toggle${groupMenuOpen ? " is-open" : ""}`}
+                  aria-label="选择已有车位分组"
+                  aria-expanded={groupMenuOpen}
+                  aria-haspopup="listbox"
+                  disabled={relocRunning || relocDone}
+                  title="选择已有车位分组 ID"
+                  onClick={() => setGroupMenuOpen((v) => !v)}
+                >
+                  <ChevronDown size={14} />
+                </button>
+                {groupMenuOpen && (
+                  <div className="hw-combobox-menu" role="listbox" aria-label="已有车位分组">
+                    {existingGroupOptions.length === 0 ? (
+                      <div className="hw-combobox-empty">暂无已有分组，请直接输入或点击「自动地区」</div>
+                    ) : (
+                      existingGroupOptions.map((opt) => {
+                        const selected = opt.groupId === newGroup.trim();
+                        return (
+                          <button
+                            key={opt.groupId}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            className={`hw-combobox-item${selected ? " is-selected" : ""}`}
+                            onClick={() => {
+                              setNewGroup(opt.groupId);
+                              setGroupMenuOpen(false);
+                            }}
+                          >
+                            <span className="hw-combobox-item-name mono">{opt.groupId}</span>
+                            <span className="hw-combobox-item-meta num">
+                              {opt.routeCount} 条线路
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </fieldset>
       </Modal>
 
       {/* Edit Route Endpoint Modal */}
@@ -1119,6 +1881,10 @@ export function RoutesPage({
                 setNewNodeId(editRoute.nodeId);
                 setNewTag(editRoute.inboundTag);
                 setNewGroup(editRoute.groupId);
+                setRelocStatus(null);
+                setRelocError(null);
+                setRelocDone(false);
+                setGroupMenuOpen(false);
                 setChanging(editRoute);
                 closeEditModal();
               }}>修改线路归属</button>

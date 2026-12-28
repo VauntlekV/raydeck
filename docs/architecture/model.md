@@ -1,6 +1,6 @@
 # 数据模型与迁移演进
 
-主控与 Agent 维护各自独立的 SQLite 数据库，启动时启用外键并按三位编号顺序执行迁移，以 `PRAGMA user_version` 记录版本。当前基线为 **主控 `032`**（[migrations/controller](../../migrations/controller)）与 **Agent `009`**（[migrations/agent](../../migrations/agent)）。已发布迁移严格只追加，禁止改写或删除历史 SQL。
+主控与 Agent 维护各自独立的 SQLite 数据库，启动时启用外键并按三位编号顺序执行迁移，以 `PRAGMA user_version` 记录版本。当前基线为 **主控 `033`**（[migrations/controller](../../migrations/controller)）与 **Agent `009`**（[migrations/agent](../../migrations/agent)）。已发布迁移严格只追加，禁止改写或删除历史 SQL。
 
 ## 1. 权益、周期与使用量
 
@@ -21,7 +21,7 @@ erDiagram
 | 核心表 | 说明与约束 |
 | --- | --- |
 | `members` / `member_meta` / `member_links` | 车友稳定文本 ID（允许重名）、备注、独立订阅令牌与查询令牌及最近拉取时间 |
-| `seats` / `seat_meta` | 活跃车位按 `(member_id, group_id)` 唯一；保存默认月额度（`0` 表示不限流量）、IP 上限、手动暂停、`ip_block_until` 与自定义 `reset_day` |
+| `seats` / `seat_meta` | 活跃车位支持同一车友在同一分组下持有多个独立车位（按 `seats_by_member_group` 索引）；保存默认月额度（`0` 表示不限流量）、IP 上限、手动暂停、`ip_block_until` 与自定义 `reset_day` |
 | `terms` | 车位开通期，以 `(seat_id, opened_at)` 标识；`expires_at = 0` 表示永不过期；正常续费延长 `expires_at` 并保留当期账本，过期重开创建新开通期 |
 | `usage_periods` / `quota_changes` | 月账本与当期调额日志；保存周期额度（`0` 为不限）、累计上下行与跨期结转欠量 `carried`；按开通日或自定义 `reset_day`（UTC+8 零点，短月取月末）划分 |
 | `assignments` / `pending_assignments` | 分配与待生效申请；部分唯一索引保证每个车位最多一个未结束主分配，备用线路仅作候选隐藏保存，不提前建客户端 |
@@ -73,7 +73,7 @@ erDiagram
 | `021`～`023` | 托管入站删除（`inbound_removals` 与保留标签触发器）、地区手动锁定（`region_manual`）、三网回程结果表（`node_carrier_routes`） |
 | `024`～`027` | Agent 版本与自更新队列、`telemetry-v1` 与系统配置表、UFW 状态与接管授权、Reality SNI 筛选缓存、可编辑公开源表（`public_settings`） |
 | `028`～`030` | 多 IP 上报（`node_ips`）、托管落地同步与白名单策略（`exit-v1` / `firewall-whitelist-v1`）；`inbound-v2` 多协议端点与 `unlimited-v1` 不限流量/无限期车位约束；`030` 清理无异常证据的历史 `review` 标记以实现常态无感续算 |
-| `031`～`032` | 按线路优化待确认策略索引（`policies_pending_by_route`）；每节点可配置默认兜底出口（`node_meta.default_outbound`、删除出口回退 `block` 触发器）与默认出口能力表（`routing_default_outbound_publishers`） |
+| `031`～`033` | 按线路优化待确认策略索引（`policies_pending_by_route`）；每节点可配置默认兜底出口（`node_meta.default_outbound`、删除出口回退 `block` 触发器）与默认出口能力表（`routing_default_outbound_publishers`）；`033` 移除 `seats` 的 `(member_id, group_id)` 唯一约束以支持同车友在同分组下一次性下放与管理多条独立线路车位 |
 
 ### Agent 迁移基线（`001`～`009`）
 

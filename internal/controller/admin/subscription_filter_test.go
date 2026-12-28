@@ -161,6 +161,62 @@ func TestNodeNameTemplate(t *testing.T) {
 	}
 }
 
+func sameGroupFixture(t *testing.T) Service {
+	t.Helper()
+	s := nodeFixture(t)
+	portalExec(t, s, `INSERT INTO seats(id,member_id,group_id,quota_bytes) VALUES('!idle','m','basic',50),('~second','m','basic',200),('foreign','other','basic',400);
+ INSERT INTO terms VALUES('!idle',1800000000000,1800000200000),('~second',1800000000000,1800000200000);
+ INSERT INTO usage_periods(seat_id,opened_at,starts_at,resets_at,quota_bytes,upload_bytes,download_bytes)
+ VALUES('~second',1800000000000,1800000000000,1800000200000,200,4,6);
+ INSERT INTO routes VALUES('second-route','basic','private-edge','second');
+ INSERT INTO endpoints(route,host,port,sni,public_key,short_id) VALUES('second-route','example.invalid',443,'','','');
+ INSERT INTO assignments VALUES('second-assignment','~second','basic','second-route',NULL,'direct',1,NULL);
+ INSERT INTO policies(assignment,seat_id,route_id,exit_policy,state,payload) VALUES('second-assignment','~second','second-route','direct','applied','{}');
+ INSERT INTO identities VALUES('second-assignment','second-credential','')`)
+	return s
+}
+
+func TestSubscriptionSeatFilter(t *testing.T) {
+	h := sameGroupFixture(t).Public()
+	all := portalGet(h, portalSub+"?raw=1&group=basic")
+	first, second, ok := strings.Cut(all.Body.String(), "\n")
+	if !ok || !strings.Contains(second, "second-credential") || strings.Contains(first, "second-credential") {
+		t.Fatal("unexpected group output")
+	}
+	for _, q := range []string{"raw=1", "format=vless", "format=base64", "format=mihomo"} {
+		w := portalGet(h, portalSub+"?"+q+"&seat=~second&seat=&seat=~second&seat=foreign&group=missing")
+		if w.Code != 200 || w.Header().Get("Subscription-Userinfo") != "upload=4; download=6; total=200; expire=1800000200" {
+			t.Fatal(q, w.Code, w.Header())
+		}
+		body := w.Body.String()
+		switch q {
+		case "format=base64":
+			if body != base64.StdEncoding.EncodeToString([]byte(second)) {
+				t.Fatal(q)
+			}
+		case "format=mihomo":
+			if !slices.Equal(subscriptionNames(t, body, true), subscriptionNames(t, second, false)) {
+				t.Fatal(q)
+			}
+		default:
+			if body != second {
+				t.Fatal(q)
+			}
+		}
+	}
+	for _, q := range []string{"group=basic&seat=~second", "seat=~second&group=basic&seat=!idle"} {
+		w := portalGet(h, portalSub+"?raw=1&"+q)
+		if w.Body.String() != all.Body.String() || w.Header().Get("Subscription-Userinfo") != all.Header().Get("Subscription-Userinfo") {
+			t.Fatal(q)
+		}
+	}
+	for _, q := range []string{"seat=", "seat=&seat=&group=basic", "seat=~second&group="} {
+		if w := portalGet(h, portalSub+"?raw=1&"+q); w.Code != 404 {
+			t.Fatal(q, w.Code)
+		}
+	}
+}
+
 func TestSubscriptionGroups(t *testing.T) {
 	s := nodeFixture(t)
 	h := s.Public()

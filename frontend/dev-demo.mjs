@@ -47,7 +47,7 @@ const DEMO_USER = "demo";
 const DEMO_PASS = "raydeck-demo-2026";
 const DEMO_PLACEHOLDER_ORIGIN =
   process.env.RAYDECK_DEFAULT_PUBLIC_ORIGIN || "https://sub.demo.invalid";
-const HEARTBEAT_MS = 10_000;
+const HEARTBEAT_MS = 2_500;
 const RESET = process.argv.includes("--reset");
 const NO_SUB_DEV =
   process.argv.includes("--no-sub") || process.env.RAYDECK_NO_SUB_DEV === "1";
@@ -1386,6 +1386,19 @@ async function seedDemoData(token) {
       expiresDays: 26,
       usedUpGiB: 31.4,
       usedDownGiB: 104.8,
+      paused: false,
+      expired: false,
+    },
+    {
+      member: "lin",
+      groupId: "HK",
+      routeTag: "hk-xhttp-8443",
+      backupTag: "hk-vless-443",
+      quotaGiB: 150,
+      ipLimit: 4,
+      expiresDays: 26,
+      usedUpGiB: 12.1,
+      usedDownGiB: 45.6,
       paused: false,
       expired: false,
     },

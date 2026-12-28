@@ -298,49 +298,65 @@ function makePingHistory(now, base, jitter, lossIdx) {
   return out;
 }
 
-const DEMO_NODE_EXPORTS = {
-  "HK-PRO": {
+const DEMO_NODE_EXPORTS = [
+  {
+    id: "demo-seat-hk-1",
+    group: "HK-PRO",
     protocol: "vless",
     name: "🇭🇰 hk-reality-443",
     server: "hk.demo.invalid",
     port: 443,
     uri: "vless://11111111-1111-1111-1111-111111111111@hk.demo.invalid:443?encryption=none&flow=xtls-rprx-vision&fp=chrome&pbk=demoPublicKey1234567890&security=reality&sid=a1b2c3d4&sni=www.example.com&type=tcp#%F0%9F%87%AD%F0%9F%87%B0%20hk-reality-443",
   },
-  "JP-CN2": {
+  {
+    id: "demo-seat-jp-1",
+    group: "JP-CN2",
     protocol: "trojan",
     name: "🇯🇵 jp-trojan-443",
     server: "jp.demo.invalid",
     port: 443,
     uri: "trojan://22222222-2222-2222-2222-222222222222@jp.demo.invalid:443?security=tls&sni=jp.demo.invalid&type=tcp#%F0%9F%87%AF%F0%9F%87%B5%20jp-trojan-443",
   },
-  "US-UNLIMITED": {
+  {
+    id: "demo-seat-us-1",
+    group: "US",
     protocol: "hysteria",
-    name: "🇺🇸 us-hy2-443",
-    server: "us.demo.invalid",
+    name: "🇺🇸 us-la-hy2",
+    server: "us-la.demo.invalid",
     port: 443,
-    uri: "hysteria2://33333333-3333-3333-3333-333333333333@us.demo.invalid:443?sni=us.demo.invalid#%F0%9F%87%BA%F0%9F%87%B8%20us-hy2-443",
+    uri: "hysteria2://33333333-3333-3333-3333-333333333333@us-la.demo.invalid:443?sni=us-la.demo.invalid#%F0%9F%87%BA%F0%9F%87%B8%20us-la-hy2",
   },
-};
+  {
+    id: "demo-seat-us-2",
+    group: "US",
+    protocol: "vless",
+    name: "🇺🇸 us-sj-vless",
+    server: "us-sj.demo.invalid",
+    port: 8443,
+    uri: "vless://44444444-4444-4444-4444-444444444444@us-sj.demo.invalid:8443?encryption=none&flow=xtls-rprx-vision&fp=chrome&pbk=demoPublicKeyUS2000000000&security=reality&sid=e5f60708&sni=www.apple.com&type=tcp#%F0%9F%87%BA%F0%9F%87%B8%20us-sj-vless",
+  },
+];
 
 function selectDemoExports(reqUrl, onlyVless = false) {
-  const allKeys = Object.keys(DEMO_NODE_EXPORTS);
-  let keys = allKeys;
-  if (reqUrl.searchParams.has("group")) {
-    const requested = reqUrl.searchParams.getAll("group").filter((g) => g !== "");
-    if (requested.length === 0) return null;
-    const set = new Set(requested);
-    keys = allKeys.filter((k) => set.has(k));
+  const hasGroup = reqUrl.searchParams.has("group");
+  const hasSeat = reqUrl.searchParams.has("seat");
+  let items = DEMO_NODE_EXPORTS;
+  if (hasGroup || hasSeat) {
+    const groups = hasGroup ? reqUrl.searchParams.getAll("group").filter((g) => g !== "") : [];
+    const seats = hasSeat ? reqUrl.searchParams.getAll("seat").filter((s) => s !== "") : [];
+    if ((hasGroup && groups.length === 0) || (hasSeat && seats.length === 0)) return null;
+    const gSet = new Set(groups);
+    const sSet = new Set(seats);
+    items = DEMO_NODE_EXPORTS.filter((it) => gSet.has(it.group) || sSet.has(it.id));
   }
-  return keys
-    .map((k) => DEMO_NODE_EXPORTS[k])
-    .filter((item) => !onlyVless || item.protocol === "vless");
+  return items.filter((item) => !onlyVless || item.protocol === "vless");
 }
 
 function buildNormalStatements(now, includeNodeExport) {
   const jitter = Math.sin(now / 8000);
-  const attachExport = (group) => {
+  const attachExport = (seatId) => {
     if (!includeNodeExport) return {};
-    const exp = DEMO_NODE_EXPORTS[group];
+    const exp = DEMO_NODE_EXPORTS.find((it) => it.id === seatId);
     return exp
       ? {
           nodeExportable: true,
@@ -351,8 +367,9 @@ function buildNormalStatements(now, includeNodeExport) {
   };
   return [
     {
+      id: "demo-seat-hk-1",
       group: "HK-PRO",
-      ...attachExport("HK-PRO"),
+      ...attachExport("demo-seat-hk-1"),
       quotaBytes: 200 * GiB,
       uploadBytes: 14.35 * GiB,
       downloadBytes: 57.25 * GiB,
@@ -416,8 +433,9 @@ function buildNormalStatements(now, includeNodeExport) {
       ],
     },
     {
+      id: "demo-seat-jp-1",
       group: "JP-CN2",
-      ...attachExport("JP-CN2"),
+      ...attachExport("demo-seat-jp-1"),
       quotaBytes: 100 * GiB,
       uploadBytes: 11.9 * GiB,
       downloadBytes: 83.9 * GiB,
@@ -461,8 +479,9 @@ function buildNormalStatements(now, includeNodeExport) {
       ],
     },
     {
-      group: "US-UNLIMITED",
-      ...attachExport("US-UNLIMITED"),
+      id: "demo-seat-us-1",
+      group: "US",
+      ...attachExport("demo-seat-us-1"),
       quotaBytes: 0,
       uploadBytes: 38.6 * GiB,
       downloadBytes: 246.2 * GiB,
@@ -487,6 +506,37 @@ function buildNormalStatements(now, includeNodeExport) {
           { slot: "ct4", label: "电信", line: "CN2 GIA", tier: "premium", latencyMs: 146, loss: 0, checkedAt: now - 14_000, history: makePingHistory(now, 146, 4, -1) },
           { slot: "cu4", label: "联通", line: "AS9929", tier: "premium", latencyMs: 152, loss: 0, checkedAt: now - 14_000, history: makePingHistory(now, 152, 5, -1) },
           { slot: "cm4", label: "移动", line: "CMIN2", tier: "premium", latencyMs: 159, loss: 0, checkedAt: now - 14_000, history: makePingHistory(now, 159, 6, -1) },
+        ],
+      },
+    },
+    {
+      id: "demo-seat-us-2",
+      group: "US",
+      ...attachExport("demo-seat-us-2"),
+      quotaBytes: 200 * GiB,
+      uploadBytes: 18.2 * GiB,
+      downloadBytes: 64.5 * GiB,
+      remainingBytes: 117.3 * GiB,
+      carriedBytes: 0,
+      expiresAt: now + 60 * DAY,
+      resetsAt: now + 18 * DAY,
+      lastSampled: now - 25_000,
+      reasons: [],
+      node: {
+        region: "美国 · 圣何塞",
+        status: "online",
+        metrics: {
+          online: true,
+          cpu: 14.2,
+          memoryPct: 24.5,
+          netRxBps: 8_100_000,
+          netTxBps: 2_100_000,
+          updatedAt: now - 9_000,
+        },
+        carriers: [
+          { slot: "ct4", label: "电信", line: "CN2 GIA", tier: "premium", latencyMs: 138, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 138, 4, -1) },
+          { slot: "cu4", label: "联通", line: "AS9929", tier: "premium", latencyMs: 145, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 145, 5, -1) },
+          { slot: "cm4", label: "移动", line: "CMIN2", tier: "premium", latencyMs: 151, loss: 0, checkedAt: now - 12_000, history: makePingHistory(now, 151, 5, -1) },
         ],
       },
     },
@@ -601,6 +651,7 @@ function buildDemoTelemetry(presetId, now) {
 
 function toTemplateStatements(stmts) {
   return stmts.map((s) => ({
+    ID: s.id ?? "",
     Group: s.group ?? "",
     NodeExportable: Boolean(s.nodeExportable),
     NodeProtocol: s.nodeProtocol ?? "",
@@ -824,10 +875,19 @@ export function startSubDevServer({
     if (reqUrl.searchParams.get("format") === "node") {
       const rawPreset = reqUrl.searchParams.get("preset") || (reqUrl.pathname.startsWith("/lookup/") ? "lookup" : "default");
       const presetId = PRESETS.some((p) => p.id === rawPreset) ? rawPreset : "default";
-      const group = reqUrl.searchParams.get("group") || "";
-      const exp = presetId === "default" && Object.prototype.hasOwnProperty.call(DEMO_NODE_EXPORTS, group)
-        ? DEMO_NODE_EXPORTS[group]
-        : null;
+      const seatParams = reqUrl.searchParams.getAll("seat");
+      const groupParams = reqUrl.searchParams.getAll("group");
+      const hasSeat = seatParams.length > 0;
+      const hasGroup = groupParams.length > 0;
+      const validParams =
+        (hasSeat && !hasGroup && seatParams.length === 1 && seatParams[0] !== "") ||
+        (!hasSeat && hasGroup && groupParams.length === 1 && groupParams[0] !== "");
+      const exp =
+        presetId === "default" && validParams
+          ? hasSeat
+            ? DEMO_NODE_EXPORTS.find((it) => it.id === seatParams[0]) || null
+            : DEMO_NODE_EXPORTS.find((it) => it.group === groupParams[0]) || null
+          : null;
       if (!exp) {
         res.writeHead(404, {
           "Content-Type": "text/plain; charset=utf-8",
@@ -844,7 +904,7 @@ export function startSubDevServer({
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
       });
-      res.end(JSON.stringify({ group, protocol: exp.protocol, uri: exp.uri }));
+      res.end(JSON.stringify({ id: exp.id, group: exp.group, protocol: exp.protocol, uri: exp.uri }));
       return;
     }
 

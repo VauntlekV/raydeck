@@ -93,7 +93,9 @@ func TestAdminWorkflow(t *testing.T) {
 	expiry := start.AddDate(0, 2, 0)
 	opening["expiresAt"] = expiry.UnixMilli()
 	id := create("/seats", opening)
-	call("POST", "/seats", opening, 409)
+	if secondID := create("/seats", opening); secondID == id {
+		t.Fatal("same-group seats must have distinct IDs")
+	}
 	path := "/seats/" + id
 	get := func() admin.Seat {
 		t.Helper()

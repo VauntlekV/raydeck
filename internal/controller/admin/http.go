@@ -82,19 +82,28 @@ func read[T any](w http.ResponseWriter, r *http.Request) (T, bool) {
 
 // Seed required numeric fields with an invalid value when zero grants unlimited access.
 func readInto[T any](w http.ResponseWriter, r *http.Request, initial T) (T, bool) {
+	v, status := decodeJSON(w, r, initial)
+	switch status {
+	case http.StatusUnsupportedMediaType:
+		respond(w, status, map[string]string{"error": "json_required"})
+	case http.StatusBadRequest:
+		fail(w, ErrInput)
+	}
+	return v, status == 0
+}
+
+func decodeJSON[T any](w http.ResponseWriter, r *http.Request, initial T) (T, int) {
 	input := &initial
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
-		respond(w, 415, map[string]string{"error": "json_required"})
-		return *new(T), false
+		return *new(T), http.StatusUnsupportedMediaType
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	d.DisallowUnknownFields()
 	if d.Decode(&input) != nil || input == nil || d.Decode(new(any)) != io.EOF {
-		fail(w, ErrInput)
-		return *new(T), false
+		return *new(T), http.StatusBadRequest
 	}
-	return *input, true
+	return *input, 0
 }
 
 func result(w http.ResponseWriter, v any, err error) {
@@ -360,5 +369,5 @@ func (s Service) Handler() http.Handler {
 	mux.HandleFunc("DELETE /assignments/{id}", func(w http.ResponseWriter, r *http.Request) {
 		done(w, s.Revoke(r.Context(), r.PathValue("id")))
 	})
-	return mux
+	return s.relocateRoutes(mux)
 }

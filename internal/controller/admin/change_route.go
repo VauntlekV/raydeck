@@ -6,24 +6,39 @@ import (
 	"database/sql"
 )
 
-// A changed destination gets a fresh route so old results still reach the original node.
+type routeBeforeChange struct {
+	NewRoute
+	publishing, hasEndpoint bool
+}
+
+func loadRouteBeforeChange(ctx context.Context, tx *sql.Tx, id string) (routeBeforeChange, error) {
+	var old routeBeforeChange
+	err := tx.QueryRowContext(ctx, `SELECT group_id,node_id,inbound_tag,
+ EXISTS(SELECT 1 FROM inbound_edits JOIN releases USING(node,version) WHERE route=?1 AND state='pending'),
+ EXISTS(SELECT 1 FROM endpoints WHERE route=?1)
+ FROM active_routes WHERE id=?1`, id).Scan(&old.GroupID, &old.NodeID, &old.InboundTag, &old.publishing, &old.hasEndpoint)
+	return old, err
+}
+
 func changeRoute(ctx context.Context, tx *sql.Tx, id string, next *NewRoute, at int64) error {
-	var old NewRoute
-	var publishing bool
-	if err := tx.QueryRowContext(ctx, `SELECT group_id,node_id,inbound_tag,
- EXISTS(SELECT 1 FROM inbound_edits JOIN releases USING(node,version) WHERE route=?1 AND state='pending')
- FROM active_routes WHERE id=?1`, id).Scan(&old.GroupID, &old.NodeID, &old.InboundTag, &publishing); err != nil {
+	old, err := loadRouteBeforeChange(ctx, tx, id)
+	if err != nil {
 		return err
 	}
+	return old.change(ctx, tx, id, next, at)
+}
+
+// A changed destination gets a fresh route so old results still reach the original node.
+func (old routeBeforeChange) change(ctx context.Context, tx *sql.Tx, id string, next *NewRoute, at int64) error {
 	if next != nil {
 		if !valid(next.GroupID, next.NodeID) || !validInboundTag(next.InboundTag) {
 			return ErrInput
 		}
-		if old == *next {
+		if old.NewRoute == *next {
 			return nil
 		}
 	}
-	if publishing {
+	if old.publishing {
 		return routeConflict("publishing")
 	}
 	targets, err := query(ctx, tx, `SELECT target FROM transfers t WHERE state='pending' AND EXISTS(
@@ -63,7 +78,7 @@ func changeRoute(ctx context.Context, tx *sql.Tx, id string, next *NewRoute, at 
 	if next != nil && old.NodeID == next.NodeID && old.InboundTag == next.InboundTag {
 		return changed(tx.ExecContext(ctx, "UPDATE routes SET group_id=? WHERE id=?", next.GroupID, id))
 	}
-	if err = queueInboundRemoval(ctx, tx, old); err != nil {
+	if err = queueInboundRemoval(ctx, tx, old.NewRoute); err != nil {
 		return err
 	}
 	if err = archiveRoutes(ctx, tx, old.NodeID, id, at); err != nil {

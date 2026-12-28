@@ -28,8 +28,17 @@ export type MembersPageProps = {
     quotaGiB: number;
     days: number;
     ipLimit: number | null;
-    routeId: string;
+    routeIds: string[];
     backupRouteId: string;
+  }) => Promise<boolean>;
+  onUpdateGroupRoutes: (payload: {
+    memberId: string;
+    groupId: string;
+    addRouteIds: string[];
+    removeSeatIds: string[];
+    quotaGiB: number;
+    days: number;
+    ipLimit: number | null;
   }) => Promise<boolean>;
   onRenewSeat: (seat: Seat, addDays: number) => Promise<boolean>;
   onAdjustQuota: (

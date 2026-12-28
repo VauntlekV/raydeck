@@ -140,7 +140,7 @@ func listSeats(ctx context.Context, db reader, member, id string, now int64) ([]
  LEFT JOIN assignments a ON a.seat_id=s.id AND a.ended_at IS NULL
  LEFT JOIN pending_assignments p ON p.seat_id=s.id
  LEFT JOIN policies pol ON pol.assignment=(SELECT assignment FROM connected_policies WHERE seat_id=s.id AND (revoked=0 OR state!='applied') ORDER BY revoked,staged DESC,assignment LIMIT 1)
- WHERE (?2='' OR s.member_id=?2) AND (?3='' OR s.id=?3) ORDER BY s.member_id,s.group_id`,
+ WHERE (?2='' OR s.member_id=?2) AND (?3='' OR s.id=?3) ORDER BY s.member_id, s.group_id, s.id`,
 		func(r *sql.Rows, v *Seat) error {
 			var a, p Assignment
 			err := r.Scan(&v.ID, &v.MemberID, &v.GroupID, &v.IPLimit, &v.Block, &v.Paused, &v.Opened, &v.Expires, &v.DefaultQuota, &v.ResetDay, &v.Start, &v.Reset, &v.Quota, &v.Upload, &v.Download, &v.Carried,

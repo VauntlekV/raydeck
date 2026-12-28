@@ -394,7 +394,7 @@ func portalExits(edge portalNode, seat Seat, inbound string, nodes map[string]po
 func billingStatements(seats []Seat) []subscriptions.Statement {
 	out := make([]subscriptions.Statement, len(seats))
 	for i, v := range seats {
-		out[i] = subscriptions.Statement{Group: v.GroupID, Quota: v.Quota, Upload: v.Upload, Download: v.Download, Remaining: v.Remaining, Carried: v.Carried, Expires: v.Expires, Reset: v.Reset, Sampled: v.LastSampled, Reasons: v.Reasons}
+		out[i] = subscriptions.Statement{ID: v.ID, Group: v.GroupID, Quota: v.Quota, Upload: v.Upload, Download: v.Download, Remaining: v.Remaining, Carried: v.Carried, Expires: v.Expires, Reset: v.Reset, Sampled: v.LastSampled, Reasons: v.Reasons}
 	}
 	return out
 }

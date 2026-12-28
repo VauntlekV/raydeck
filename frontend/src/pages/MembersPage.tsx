@@ -8,6 +8,7 @@ import {
   Edit3,
   ExternalLink,
   History,
+  Layers,
   Link2,
   Minus,
   Pause,
@@ -43,8 +44,28 @@ import { ExpandCollapse, NavStrip } from "../components/Motion";
 import { UsageReviewModal } from "../components/UsageReviewModal";
 import { buildMemberSubscriptionUrls } from "../publicOrigin";
 import { copyToClipboard } from "../clipboard";
+import { formatRouteSpecTag } from "../routeProtocol";
 
 const IP_LIMIT_PRESETS: (number | null)[] = [null, 2, 3, 4, 5];
+const MAX_GROUP_BATCH = 64;
+
+type OccupiedRouteInfo = {
+  seat: Seat;
+  kind: "current" | "pending";
+};
+
+function buildMemberRouteOccupancy(memberSeats: Seat[]): Map<string, OccupiedRouteInfo> {
+  const map = new Map<string, OccupiedRouteInfo>();
+  for (const s of memberSeats) {
+    if (s.current?.routeId) {
+      map.set(s.current.routeId, { seat: s, kind: "current" });
+    }
+    if (s.pending?.routeId && !map.has(s.pending.routeId)) {
+      map.set(s.pending.routeId, { seat: s, kind: "pending" });
+    }
+  }
+  return map;
+}
 
 const PREVIEW_PROTO_LABELS: Record<string, string> = {
   vless: "VLESS",
@@ -234,7 +255,7 @@ export function MembersPage(props: MembersPageProps) {
     detail: string;
   } | null>(null);
 
-  const [createSeatOpen, setCreateSeatOpen] = useState(false);
+  const [createSeatMemberId, setCreateSeatMemberId] = useState<string | null>(null);
   const [csGroup, setCsGroup] = useState("");
   const [csQuota, setCsQuota] = useState("100");
   const [csQuotaUnlimited, setCsQuotaUnlimited] = useState(false);
@@ -242,8 +263,22 @@ export function MembersPage(props: MembersPageProps) {
   const [csDaysUnlimited, setCsDaysUnlimited] = useState(false);
   const [csIp, setCsIp] = useState("3");
   const [csIpPrev, setCsIpPrev] = useState("3");
-  const [csRoute, setCsRoute] = useState("");
+  const [csRouteIds, setCsRouteIds] = useState<string[]>([]);
   const [csBackup, setCsBackup] = useState("");
+
+  // Manage routes in one group for a locked memberId (batch add / remove / quick switch)
+  const [manageGroup, setManageGroup] = useState<{
+    memberId: string;
+    groupId: string;
+  } | null>(null);
+  const [mgAddRouteIds, setMgAddRouteIds] = useState<string[]>([]);
+  const [mgRemoveSeatIds, setMgRemoveSeatIds] = useState<string[]>([]);
+  const [mgQuota, setMgQuota] = useState("100");
+  const [mgQuotaUnlimited, setMgQuotaUnlimited] = useState(false);
+  const [mgDays, setMgDays] = useState("90");
+  const [mgDaysUnlimited, setMgDaysUnlimited] = useState(false);
+  const [mgIp, setMgIp] = useState("3");
+  const [mgIpPrev, setMgIpPrev] = useState("3");
 
   const [quickModal, setQuickModal] = useState<
     | { kind: "renew"; seatId: string; snapshot: Seat }
@@ -312,6 +347,122 @@ export function MembersPage(props: MembersPageProps) {
   const activeMemberLink = activeMember
     ? linkMap.get(activeMember.id)
     : undefined;
+
+  const activeMemberHeldRouteMap = useMemo(
+    () => buildMemberRouteOccupancy(activeMemberSeats),
+    [activeMemberSeats],
+  );
+
+  const createSeatMember = createSeatMemberId
+    ? memberMap.get(createSeatMemberId) ?? null
+    : null;
+  const createSeatMemberOccupancy = useMemo(
+    () =>
+      createSeatMemberId
+        ? buildMemberRouteOccupancy(seatsByMember.get(createSeatMemberId) ?? [])
+        : new Map<string, OccupiedRouteInfo>(),
+    [createSeatMemberId, seatsByMember],
+  );
+
+  const manageGroupMember = manageGroup
+    ? memberMap.get(manageGroup.memberId) ?? null
+    : null;
+  const manageGroupMemberSeats = useMemo(
+    () =>
+      manageGroup
+        ? (seatsByMember.get(manageGroup.memberId) ?? []).filter(
+            (s) => s.groupId === manageGroup.groupId,
+          )
+        : [],
+    [manageGroup, seatsByMember],
+  );
+  const manageGroupOccupancy = useMemo(
+    () => buildMemberRouteOccupancy(manageGroupMemberSeats),
+    [manageGroupMemberSeats],
+  );
+
+  // Close locked modals immediately if their target member disappeared during background refresh.
+  useEffect(() => {
+    if (createSeatMemberId && !memberMap.has(createSeatMemberId)) {
+      setCreateSeatMemberId(null);
+      setCsRouteIds([]);
+      onToast("目标车友已不存在，操作已取消", "warning");
+    }
+  }, [createSeatMemberId, memberMap, onToast]);
+
+  useEffect(() => {
+    if (manageGroup && !memberMap.has(manageGroup.memberId)) {
+      setManageGroup(null);
+      setMgAddRouteIds([]);
+      setMgRemoveSeatIds([]);
+      onToast("目标车友已不存在，操作已取消", "warning");
+    }
+  }, [manageGroup, memberMap, onToast]);
+
+  const activeMemberSeatGroups = useMemo(() => {
+    const grouped = new Map<string, Seat[]>();
+    for (const s of activeMemberSeats) {
+      const list = grouped.get(s.groupId) ?? [];
+      list.push(s);
+      grouped.set(s.groupId, list);
+    }
+    return Array.from(grouped.entries()).map(([groupId, groupSeats]) => {
+      const groupRoutes = routes.filter((r) => r.groupId === groupId);
+      const unheldRouteCount = groupRoutes.filter(
+        (r) => !activeMemberHeldRouteMap.has(r.id),
+      ).length;
+      const validCount = groupSeats.filter((s) => s.effectiveRouteId).length;
+      return {
+        groupId,
+        seats: groupSeats,
+        totalRoutes: groupRoutes.length,
+        unheldRouteCount,
+        validCount,
+      };
+    });
+  }, [activeMemberSeats, activeMemberHeldRouteMap, routes]);
+
+  const openManageGroup = (memberId: string, groupId: string) => {
+    const existing = (seatsByMember.get(memberId) ?? []).filter(
+      (s) => s.groupId === groupId,
+    );
+    const ref = existing[0];
+    if (ref) {
+      const baseQuota = ref.defaultQuotaBytes ?? ref.quotaBytes;
+      if (isUnlimitedQuota(baseQuota)) {
+        setMgQuotaUnlimited(true);
+        setMgQuota("100");
+      } else {
+        setMgQuotaUnlimited(false);
+        setMgQuota(String(Math.max(1, Math.round(baseQuota / GiB))));
+      }
+      if (isUnlimitedExpiry(ref.expiresAt)) {
+        setMgDaysUnlimited(true);
+        setMgDays("90");
+      } else {
+        setMgDaysUnlimited(false);
+        const remDays = Math.max(1, daysUntil(ref.expiresAt));
+        setMgDays(String(remDays));
+      }
+      if (ref.ipLimit === null) {
+        setMgIp("");
+        setMgIpPrev("3");
+      } else {
+        setMgIp(String(ref.ipLimit));
+        setMgIpPrev(String(ref.ipLimit));
+      }
+    } else {
+      setMgQuota("100");
+      setMgQuotaUnlimited(false);
+      setMgDays("90");
+      setMgDaysUnlimited(false);
+      setMgIp("3");
+      setMgIpPrev("3");
+    }
+    setMgAddRouteIds([]);
+    setMgRemoveSeatIds([]);
+    setManageGroup({ memberId, groupId });
+  };
 
   const filteredAllSeats = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -475,22 +626,38 @@ export function MembersPage(props: MembersPageProps) {
     if (ok) setCustomIpSeatId(null);
   };
 
+  const occupiedRoutesByOtherSeats = (seat: Seat) => {
+    const occupied = new Set<string>();
+    for (const s of seatsByMember.get(seat.memberId) ?? []) {
+      if (s.id === seat.id) continue;
+      if (s.current?.routeId) occupied.add(s.current.routeId);
+      if (s.pending?.routeId) occupied.add(s.pending.routeId);
+    }
+    return occupied;
+  };
+
   const openAssign = (seat: Seat) => {
-    const gRoutes = routes.filter((r) => r.groupId === seat.groupId);
-    const pool = gRoutes.length > 0 ? gRoutes : routes;
-    setQmRoute(seat.current?.routeId ?? pool[0]?.id ?? "");
+    const otherOccupied = occupiedRoutesByOtherSeats(seat);
+    const gRoutes = routes.filter(
+      (r) => r.groupId === seat.groupId && !otherOccupied.has(r.id),
+    );
+    setQmRoute(seat.current?.routeId ?? gRoutes[0]?.id ?? "");
     setQmBackup(seat.current?.backupRouteId ?? "");
     setQuickModal({ kind: "assign", seatId: seat.id, snapshot: seat });
   };
 
   const openSwitch = (seat: Seat) => {
-    const alt =
-      (seat.current?.backupRouteId
-        ? routes.find((r) => r.id === seat.current?.backupRouteId)
-        : undefined) ??
-      routes.find(
-        (r) => r.groupId === seat.groupId && r.id !== seat.current?.routeId,
-      );
+    const otherOccupied = occupiedRoutesByOtherSeats(seat);
+    const candidates = routes.filter(
+      (r) =>
+        r.groupId === seat.groupId &&
+        r.id !== seat.current?.routeId &&
+        !otherOccupied.has(r.id),
+    );
+    const backupAlt = seat.current?.backupRouteId
+      ? candidates.find((r) => r.id === seat.current?.backupRouteId)
+      : undefined;
+    const alt = backupAlt ?? candidates[0];
     setQmRoute(alt?.id ?? "");
     setQuickModal({ kind: "switch", seatId: seat.id, snapshot: seat });
   };
@@ -541,7 +708,20 @@ export function MembersPage(props: MembersPageProps) {
             <span className={`led led-${led}`} />
             <div style={{ minWidth: 0 }}>
               <div className="channel-name">
-                {seat.groupId}
+                <span>{seat.groupId}</span>
+                {(route || pendingRoute) && (
+                  <span
+                    className="mono"
+                    style={{
+                      fontWeight: 600,
+                      fontSize: 12.5,
+                      color: "var(--ink-2)",
+                      marginLeft: 6,
+                    }}
+                  >
+                    · {(route ?? pendingRoute)!.inboundTag}
+                  </span>
+                )}
                 {showOwner && member && (
                   <span
                     style={{
@@ -1283,9 +1463,12 @@ export function MembersPage(props: MembersPageProps) {
                     <button
                       className="key key-signal"
                       onClick={() => {
-                        const firstGroup = groups[0] ?? "VM";
+                        const firstGroup = groups[0] ?? "HK";
                         const gRoutes = routes.filter(
                           (r) => r.groupId === firstGroup,
+                        );
+                        const available = gRoutes.filter(
+                          (r) => !activeMemberHeldRouteMap.has(r.id),
                         );
                         setCsGroup(firstGroup);
                         setCsQuota("100");
@@ -1294,12 +1477,18 @@ export function MembersPage(props: MembersPageProps) {
                         setCsDaysUnlimited(false);
                         setCsIp("3");
                         setCsIpPrev("3");
-                        setCsRoute(gRoutes[0]?.id ?? "");
-                        setCsBackup(gRoutes[1]?.id ?? "");
-                        setCreateSeatOpen(true);
+                        setCsRouteIds(
+                          available.slice(0, MAX_GROUP_BATCH).map((r) => r.id),
+                        );
+                        setCsBackup(
+                          available.length === 1
+                            ? gRoutes.find((r) => r.id !== available[0].id)?.id ?? ""
+                            : "",
+                        );
+                        setCreateSeatMemberId(activeMember.id);
                       }}
                     >
-                      <Plus size={15} /> 开通新车位
+                      <Plus size={15} /> 下放线路 / 开通车位
                     </button>
                     <button
                       className="key key-danger"
@@ -1371,14 +1560,49 @@ export function MembersPage(props: MembersPageProps) {
 
               <section className="channel-rack">
                 <div className="rack-header">
-                  <span>车位列表 ({activeMemberSeats.length})</span>
+                  <span>
+                    车位列表 ({activeMemberSeats.length} 个车位 ·{" "}
+                    {activeMemberSeatGroups.length} 个分组)
+                  </span>
                   <span style={{ fontWeight: 600, color: "var(--ink-2)" }}>
-                    点击任意车位展开详细操作
+                    点击任意车位展开详细操作，同分组支持一键增减线路
                   </span>
                 </div>
-                {activeMemberSeats.map((s, idx) =>
-                  renderChannelStrip(s, idx, false),
-                )}
+                {(() => {
+                  let runningIdx = 0;
+                  return activeMemberSeatGroups.map((grp) => (
+                    <div className="seat-group-section" key={grp.groupId}>
+                      <div className="seat-group-bar">
+                        <div className="seat-group-bar-left">
+                          <span className="spec-tag spec-tag-signal mono">
+                            {grp.groupId}
+                          </span>
+                          <span className="seat-group-meta num">
+                            已下放 {grp.seats.length} 个车位（{grp.validCount} 生效）
+                          </span>
+                          {grp.unheldRouteCount > 0 && (
+                            <span className="spec-tag num">
+                              组内另有 {grp.unheldRouteCount} 条可添加线路
+                            </span>
+                          )}
+                        </div>
+                        {grp.totalRoutes > 0 && (
+                          <button
+                            type="button"
+                            className="key key-xs"
+                            onClick={() => openManageGroup(activeMember.id, grp.groupId)}
+                          >
+                            <Layers size={12} /> 管理组内线路
+                          </button>
+                        )}
+                      </div>
+                      {grp.seats.map((s) => {
+                        const idx = runningIdx++;
+                        return renderChannelStrip(s, idx, false);
+                      })}
+                    </div>
+                  ));
+                })()}
                 {activeMemberSeats.length === 0 && (
                   <div
                     style={{
@@ -1387,7 +1611,7 @@ export function MembersPage(props: MembersPageProps) {
                       fontWeight: 700,
                     }}
                   >
-                    该车友暂未开通车位，点击上方「开通新车位」创建
+                    该车友暂未下放线路，点击上方「下放线路 / 开通车位」一次性勾选分组线路开通
                   </div>
                 )}
               </section>
@@ -1788,17 +2012,19 @@ export function MembersPage(props: MembersPageProps) {
           </div>
         </Modal>
 
-        {/* Create Seat Modal */}
+        {/* Create Seat / Batch Assign Group Routes Modal */}
         <Modal
-          open={createSeatOpen}
-          onClose={() => !busy && setCreateSeatOpen(false)}
-          title={`为「${activeMember?.nickname ?? ""}」开通新车位`}
+          open={Boolean(createSeatMember)}
+          onClose={() => !busy && setCreateSeatMemberId(null)}
+          wide
+          title={`为「${createSeatMember?.nickname ?? ""}」下放分组线路 / 开通车位`}
+          subtitle="同一分组支持一次性勾选多条线路，自动为每条线路独立开通车位并下发授权"
           footer={
             <>
               <button
                 className="key"
                 disabled={busy}
-                onClick={() => setCreateSeatOpen(false)}
+                onClick={() => setCreateSeatMemberId(null)}
               >
                 取消
               </button>
@@ -1806,14 +2032,29 @@ export function MembersPage(props: MembersPageProps) {
                 className="key key-signal"
                 disabled={busy}
                 onClick={async () => {
-                  if (!activeMember || !csGroup.trim()) {
-                    onToast("请填写线路分组", "warning");
+                  if (!createSeatMember || !csGroup.trim()) {
+                    onToast("请填写车位分组", "warning");
+                    return;
+                  }
+                  const validSelected = csRouteIds.filter(
+                    (id) =>
+                      !createSeatMemberOccupancy.has(id) &&
+                      routeMap.get(id)?.groupId === csGroup.trim(),
+                  );
+                  if (validSelected.length !== csRouteIds.length) {
+                    setCsRouteIds(validSelected);
+                    if (validSelected.length !== 1) setCsBackup("");
+                    onToast("部分所选线路状态已变化，已更新可选列表，请核对后重试", "warning");
+                    return;
+                  }
+                  if (validSelected.length > MAX_GROUP_BATCH) {
+                    onToast(`单次最多下放 ${MAX_GROUP_BATCH} 条线路`, "warning");
                     return;
                   }
                   setBusy(true);
                   try {
                     const ok = await props.onCreateSeat({
-                      memberId: activeMember.id,
+                      memberId: createSeatMember.id,
                       groupId: csGroup.trim(),
                       quotaGiB: csQuotaUnlimited
                         ? 0
@@ -1822,23 +2063,27 @@ export function MembersPage(props: MembersPageProps) {
                         ? 0
                         : Math.max(1, Number(csDays) || 30),
                       ipLimit: csIp.trim() ? Math.max(1, Number(csIp)) : null,
-                      routeId: csRoute,
-                      backupRouteId: csBackup,
+                      routeIds: validSelected,
+                      backupRouteId: validSelected.length === 1 ? csBackup : "",
                     });
-                    if (ok) setCreateSeatOpen(false);
+                    if (ok) setCreateSeatMemberId(null);
                   } finally {
                     setBusy(false);
                   }
                 }}
               >
-                确认开通
+                {csRouteIds.length > 1
+                  ? `一次性下放 ${csRouteIds.length} 条线路`
+                  : csRouteIds.length === 1
+                    ? "确认开通并下发"
+                    : "仅开通空车位"}
               </button>
             </>
           }
         >
           <div className="field-row">
             <div className="field">
-              <label>线路分组</label>
+              <label>车位分组（groupId）</label>
               {groups.length > 0 ? (
                 <select
                   className="hw-select"
@@ -1848,28 +2093,40 @@ export function MembersPage(props: MembersPageProps) {
                     const g = e.target.value;
                     setCsGroup(g);
                     const gRoutes = routes.filter((r) => r.groupId === g);
-                    setCsRoute(gRoutes[0]?.id ?? "");
-                    setCsBackup(gRoutes[1]?.id ?? "");
+                    const available = gRoutes.filter(
+                      (r) => !createSeatMemberOccupancy.has(r.id),
+                    );
+                    setCsRouteIds(
+                      available.slice(0, MAX_GROUP_BATCH).map((r) => r.id),
+                    );
+                    setCsBackup(
+                      available.length === 1
+                        ? gRoutes.find((r) => r.id !== available[0].id)?.id ?? ""
+                        : "",
+                    );
                   }}
                 >
-                  {groups.map((g) => (
-                    <option key={g} value={g}>
-                      {g}
-                    </option>
-                  ))}
+                  {groups.map((g) => {
+                    const cnt = routes.filter((r) => r.groupId === g).length;
+                    return (
+                      <option key={g} value={g}>
+                        {g}（{cnt} 条线路）
+                      </option>
+                    );
+                  })}
                 </select>
               ) : (
                 <input
                   className="hw-input"
                   name="group"
-                  placeholder="例如：HK-BGP"
+                  placeholder="例如：HK / JP / US"
                   value={csGroup}
                   onChange={(e) => setCsGroup(e.target.value)}
                 />
               )}
             </div>
             <div className="field">
-              <label>月额度 (GiB)</label>
+              <label>单车位月额度 (GiB)</label>
               <div className="hw-input-addon-wrap hw-input-addon-single">
                 <input
                   className="hw-input num"
@@ -1979,26 +2236,137 @@ export function MembersPage(props: MembersPageProps) {
               </div>
             </div>
           </div>
-          <div className="field-row">
+
+          {(() => {
+            const gRoutes = routes.filter((r) => r.groupId === csGroup);
+            const available = gRoutes.filter(
+              (r) => !createSeatMemberOccupancy.has(r.id),
+            );
+            const selectedSet = new Set(csRouteIds);
+            return (
+              <div className="field">
+                <div className="sni-label-row">
+                  <label>
+                    选择要下放的线路（已选 {csRouteIds.length} / 可选{" "}
+                    {available.length}）
+                  </label>
+                  {available.length > 0 && (
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="key key-xs"
+                        onClick={() => {
+                          if (available.length > MAX_GROUP_BATCH) {
+                            onToast(`单次最多选择 ${MAX_GROUP_BATCH} 条线路，已选中前 ${MAX_GROUP_BATCH} 条`, "warning");
+                          }
+                          const all = available
+                            .slice(0, MAX_GROUP_BATCH)
+                            .map((r) => r.id);
+                          setCsRouteIds(all);
+                          if (all.length !== 1) setCsBackup("");
+                        }}
+                      >
+                        全选可用
+                      </button>
+                      <button
+                        type="button"
+                        className="key key-xs"
+                        onClick={() => {
+                          setCsRouteIds([]);
+                          setCsBackup("");
+                        }}
+                      >
+                        清空
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {gRoutes.length === 0 ? (
+                  <div className="hw-info-box">
+                    当前分组暂无线路，将先为车友开通 1 个待分配空车位，添加线路后可随时分配。
+                  </div>
+                ) : (
+                  <div className="group-route-picker">
+                    {gRoutes.map((r) => {
+                      const occ = createSeatMemberOccupancy.get(r.id);
+                      const checked = selectedSet.has(r.id);
+                      const node = nodeMap.get(r.nodeId);
+                      return (
+                        <label
+                          key={r.id}
+                          className={`group-route-item${checked ? " is-selected" : ""}${occ ? " is-held" : ""}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(occ) || checked}
+                            disabled={Boolean(occ)}
+                            onChange={(e) => {
+                              if (
+                                e.target.checked &&
+                                csRouteIds.length >= MAX_GROUP_BATCH
+                              ) {
+                                onToast(
+                                  `单次最多下放 ${MAX_GROUP_BATCH} 条线路`,
+                                  "warning",
+                                );
+                                return;
+                              }
+                              const next = e.target.checked
+                                ? [...csRouteIds, r.id]
+                                : csRouteIds.filter((id) => id !== r.id);
+                              setCsRouteIds(next);
+                              if (next.length !== 1) {
+                                setCsBackup("");
+                              } else if (csBackup === next[0]) {
+                                setCsBackup("");
+                              }
+                            }}
+                          />
+                          <span
+                            className={`led led-${node?.status === "online" ? "on" : "off"}`}
+                          />
+                          <div className="group-route-item-main">
+                            <div className="group-route-item-title mono">
+                              {r.nodeId} / {r.inboundTag}
+                            </div>
+                            <div className="group-route-item-sub">
+                              {node?.region ? `${node.region} · ` : ""}
+                              {formatRouteSpecTag(r)}
+                            </div>
+                          </div>
+                          {occ ? (
+                            <span className="spec-tag">
+                              {occ.kind === "pending" && occ.seat.current
+                                ? "换线待生效"
+                                : "已持有"}
+                            </span>
+                          ) : checked ? (
+                            <span className="spec-tag spec-tag-signal">本次下放</span>
+                          ) : null}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {csRouteIds.length > 1 && (
+                  <div className="route-field-hint">
+                    本次将为所选 {csRouteIds.length} 条线路各开通 1 个独立车位并自动下发授权；每条线路按以上参数独立计量与限流，开通后可在各自车位内单独调额、暂停或设置备用线路。
+                  </div>
+                )}
+                {csRouteIds.length === 0 && gRoutes.length > 0 && (
+                  <div className="route-field-hint">
+                    未勾选任何线路时，将仅开通 1 个「未分配线路」空车位。
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {csRouteIds.length === 1 && (
             <div className="field">
-              <label>主入站线路</label>
-              <select
-                className="hw-select"
-                value={csRoute}
-                onChange={(e) => setCsRoute(e.target.value)}
-              >
-                <option value="">暂不分配</option>
-                {routes
-                  .filter((r) => r.groupId === csGroup)
-                  .map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.nodeId} / {r.inboundTag}
-                    </option>
-                  ))}
-              </select>
-            </div>
-            <div className="field">
-              <label>备用线路（隐藏）</label>
+              <label>备用线路（隐藏，可选）</label>
               <select
                 className="hw-select"
                 value={csBackup}
@@ -2006,7 +2374,9 @@ export function MembersPage(props: MembersPageProps) {
               >
                 <option value="">无</option>
                 {routes
-                  .filter((r) => r.groupId === csGroup && r.id !== csRoute)
+                  .filter(
+                    (r) => r.groupId === csGroup && r.id !== csRouteIds[0],
+                  )
                   .map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.nodeId} / {r.inboundTag}
@@ -2014,7 +2384,408 @@ export function MembersPage(props: MembersPageProps) {
                   ))}
               </select>
             </div>
-          </div>
+          )}
+        </Modal>
+
+        {/* Manage Member Group Routes Modal (add / remove / switch within one group) */}
+        <Modal
+          open={Boolean(manageGroup && manageGroupMember)}
+          onClose={() => !busy && setManageGroup(null)}
+          wide
+          title={
+            manageGroup && manageGroupMember
+              ? `管理分组线路 · ${manageGroupMember.nickname} / ${manageGroup.groupId}`
+              : ""
+          }
+          subtitle="勾选可一次性补充下放同组新线路，取消勾选可移除对应车位并撤权（历史账单保留）"
+          footer={
+            <>
+              <button
+                className="key"
+                disabled={busy}
+                onClick={() => setManageGroup(null)}
+              >
+                取消
+              </button>
+              <button
+                className="key key-signal"
+                disabled={
+                  busy ||
+                  (mgAddRouteIds.length === 0 && mgRemoveSeatIds.length === 0)
+                }
+                onClick={async () => {
+                  if (!manageGroup || !manageGroupMember) return;
+                  const validSeatIds = new Set(
+                    manageGroupMemberSeats.map((s) => s.id),
+                  );
+                  const validRemove = mgRemoveSeatIds.filter((id) =>
+                    validSeatIds.has(id),
+                  );
+                  const validAdd = mgAddRouteIds.filter(
+                    (id) =>
+                      !manageGroupOccupancy.has(id) &&
+                      routeMap.get(id)?.groupId === manageGroup.groupId,
+                  );
+                  if (
+                    validAdd.length !== mgAddRouteIds.length ||
+                    validRemove.length !== mgRemoveSeatIds.length
+                  ) {
+                    setMgAddRouteIds(validAdd);
+                    setMgRemoveSeatIds(validRemove);
+                    onToast("该分组的线路或车位状态已变化，已同步最新选择，请核对后重试", "warning");
+                    return;
+                  }
+                  if (validAdd.length === 0 && validRemove.length === 0) {
+                    onToast("分组线路状态已变化，请核对后重试", "warning");
+                    setMgAddRouteIds([]);
+                    setMgRemoveSeatIds([]);
+                    return;
+                  }
+                  if (
+                    validAdd.length > MAX_GROUP_BATCH ||
+                    validRemove.length > MAX_GROUP_BATCH
+                  ) {
+                    onToast(
+                      `单次新增或移除均不能超过 ${MAX_GROUP_BATCH} 条线路`,
+                      "warning",
+                    );
+                    return;
+                  }
+                  setBusy(true);
+                  try {
+                    const ok = await props.onUpdateGroupRoutes({
+                      memberId: manageGroup.memberId,
+                      groupId: manageGroup.groupId,
+                      addRouteIds: validAdd,
+                      removeSeatIds: validRemove,
+                      quotaGiB: mgQuotaUnlimited
+                        ? 0
+                        : Math.max(1, Number(mgQuota) || 100),
+                      days: mgDaysUnlimited
+                        ? 0
+                        : Math.max(1, Number(mgDays) || 30),
+                      ipLimit: mgIp.trim() ? Math.max(1, Number(mgIp)) : null,
+                    });
+                    if (ok) setManageGroup(null);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                {busy
+                  ? "正在应用变更…"
+                  : `应用分组变更（+${mgAddRouteIds.length} / -${mgRemoveSeatIds.length}）`}
+              </button>
+            </>
+          }
+        >
+          {manageGroup && manageGroupMember && (() => {
+            const groupRoutes = routes.filter(
+              (r) => r.groupId === manageGroup.groupId,
+            );
+            const addSet = new Set(mgAddRouteIds);
+            const removeSet = new Set(mgRemoveSeatIds);
+            return (
+              <>
+                <div className="field">
+                  <div className="sni-label-row">
+                    <label>
+                      {manageGroup.groupId} 分组线路清单（共 {groupRoutes.length} 条）
+                    </label>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="key key-xs"
+                        onClick={() => {
+                          setMgRemoveSeatIds([]);
+                          const candidates = groupRoutes
+                            .filter((r) => !manageGroupOccupancy.has(r.id))
+                            .map((r) => r.id);
+                          if (candidates.length > MAX_GROUP_BATCH) {
+                            onToast(
+                              `单次最多新增 ${MAX_GROUP_BATCH} 条线路，已选中前 ${MAX_GROUP_BATCH} 条`,
+                              "warning",
+                            );
+                          }
+                          setMgAddRouteIds(
+                            candidates.slice(0, MAX_GROUP_BATCH),
+                          );
+                        }}
+                      >
+                        全选组内线路
+                      </button>
+                      <button
+                        type="button"
+                        className="key key-xs"
+                        onClick={() => {
+                          setMgAddRouteIds([]);
+                          setMgRemoveSeatIds([]);
+                        }}
+                      >
+                        重置勾选
+                      </button>
+                    </div>
+                  </div>
+                  <div className="group-route-picker">
+                    {groupRoutes.map((r) => {
+                      const occ = manageGroupOccupancy.get(r.id);
+                      const heldSeat = occ?.seat;
+                      const isTransferTarget = Boolean(
+                        occ && occ.kind === "pending" && occ.seat.current,
+                      );
+                      const markedRemove =
+                        heldSeat && !isTransferTarget
+                          ? removeSet.has(heldSeat.id)
+                          : false;
+                      const markedAdd = !occ && addSet.has(r.id);
+                      const checked = occ ? !markedRemove : markedAdd;
+                      const node = nodeMap.get(r.nodeId);
+                      return (
+                        <div
+                          key={r.id}
+                          className={`group-route-item${
+                            markedRemove
+                              ? " is-removing"
+                              : markedAdd
+                                ? " is-adding"
+                                : isTransferTarget
+                                  ? " is-held"
+                                  : occ
+                                    ? " is-selected"
+                                    : ""
+                          }`}
+                        >
+                          <label className="group-route-check-label">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={isTransferTarget}
+                              onChange={(e) => {
+                                if (isTransferTarget) return;
+                                if (heldSeat) {
+                                  if (e.target.checked) {
+                                    setMgRemoveSeatIds((prev) =>
+                                      prev.filter((id) => id !== heldSeat.id),
+                                    );
+                                  } else {
+                                    if (
+                                      mgRemoveSeatIds.length >= MAX_GROUP_BATCH
+                                    ) {
+                                      onToast(
+                                        `单次最多移除 ${MAX_GROUP_BATCH} 个车位`,
+                                        "warning",
+                                      );
+                                      return;
+                                    }
+                                    setMgRemoveSeatIds((prev) => [
+                                      ...prev,
+                                      heldSeat.id,
+                                    ]);
+                                  }
+                                } else {
+                                  if (e.target.checked) {
+                                    if (
+                                      mgAddRouteIds.length >= MAX_GROUP_BATCH
+                                    ) {
+                                      onToast(
+                                        `单次最多新增 ${MAX_GROUP_BATCH} 条线路`,
+                                        "warning",
+                                      );
+                                      return;
+                                    }
+                                    setMgAddRouteIds((prev) => [...prev, r.id]);
+                                  } else {
+                                    setMgAddRouteIds((prev) =>
+                                      prev.filter((id) => id !== r.id),
+                                    );
+                                  }
+                                }
+                              }}
+                            />
+                            <span
+                              className={`led led-${node?.status === "online" ? "on" : "off"}`}
+                            />
+                            <div className="group-route-item-main">
+                              <div className="group-route-item-title mono">
+                                {r.nodeId} / {r.inboundTag}
+                              </div>
+                              <div className="group-route-item-sub">
+                                {node?.region ? `${node.region} · ` : ""}
+                                {formatRouteSpecTag(r)}
+                                {heldSeat && (
+                                  <>
+                                    {" · "}
+                                    {isUnlimitedQuota(heldSeat.quotaBytes)
+                                      ? "不限流量"
+                                      : `余 ${formatBytes(heldSeat.remainingBytes, 0)}`}
+                                    {" · "}
+                                    {isUnlimitedExpiry(heldSeat.expiresAt)
+                                      ? "长期有效"
+                                      : `${formatDate(heldSeat.expiresAt)} 到期`}
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </label>
+                          <div className="group-route-item-actions">
+                            {isTransferTarget ? (
+                              <span className="spec-tag spec-tag-signal">
+                                换线待生效
+                              </span>
+                            ) : markedRemove ? (
+                              <span className="spec-tag spec-tag-fault">
+                                将移除并撤权
+                              </span>
+                            ) : markedAdd ? (
+                              <span className="spec-tag spec-tag-signal">
+                                将新开下放
+                              </span>
+                            ) : heldSeat ? (
+                              <>
+                                <span className="spec-tag">
+                                  {seatStateWord(heldSeat)}
+                                </span>
+                                {heldSeat.current && groupRoutes.length > 1 && (
+                                  <button
+                                    type="button"
+                                    className="key key-xs"
+                                    title="无损切换到同组另一条线路并继承剩余流量与到期时间"
+                                    onClick={() => {
+                                      setManageGroup(null);
+                                      openSwitch(heldSeat);
+                                    }}
+                                  >
+                                    <ArrowLeftRight size={11} /> 换线
+                                  </button>
+                                )}
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {mgAddRouteIds.length > 0 && (
+                  <div className="route-proto-panel">
+                    <div className="route-proto-panel-head">
+                      <span className="route-proto-panel-title">
+                        新增下放的 {mgAddRouteIds.length} 条线路车位参数（已自动预填同组配置）
+                      </span>
+                    </div>
+                    <div className="field-row">
+                      <div className="field">
+                        <label>单车位月额度 (GiB)</label>
+                        <div className="hw-input-addon-wrap hw-input-addon-single">
+                          <input
+                            className="hw-input num"
+                            type="number"
+                            min={1}
+                            placeholder={mgQuotaUnlimited ? "无限" : "100"}
+                            value={mgQuotaUnlimited ? "" : mgQuota}
+                            onChange={(e) => {
+                              setMgQuotaUnlimited(false);
+                              setMgQuota(e.target.value);
+                            }}
+                          />
+                          <div className="hw-input-addons">
+                            <button
+                              type="button"
+                              className={`hw-input-chip hw-input-chip-text${mgQuotaUnlimited ? " is-active" : ""}`}
+                              aria-pressed={mgQuotaUnlimited}
+                              onClick={() => {
+                                if (mgQuotaUnlimited) {
+                                  setMgQuotaUnlimited(false);
+                                  if (!mgQuota.trim()) setMgQuota("100");
+                                } else {
+                                  setMgQuotaUnlimited(true);
+                                }
+                              }}
+                            >
+                              无限
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label>有效期 (天)</label>
+                        <div className="hw-input-addon-wrap hw-input-addon-single">
+                          <input
+                            className="hw-input num"
+                            type="number"
+                            min={1}
+                            placeholder={mgDaysUnlimited ? "长期有效" : "90"}
+                            value={mgDaysUnlimited ? "" : mgDays}
+                            onChange={(e) => {
+                              setMgDaysUnlimited(false);
+                              setMgDays(e.target.value);
+                            }}
+                          />
+                          <div className="hw-input-addons">
+                            <button
+                              type="button"
+                              className={`hw-input-chip hw-input-chip-text${mgDaysUnlimited ? " is-active" : ""}`}
+                              aria-pressed={mgDaysUnlimited}
+                              onClick={() => {
+                                if (mgDaysUnlimited) {
+                                  setMgDaysUnlimited(false);
+                                  if (!mgDays.trim()) setMgDays("90");
+                                } else {
+                                  setMgDaysUnlimited(true);
+                                }
+                              }}
+                            >
+                              无限
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label>IP 上限</label>
+                        <div className="hw-input-addon-wrap hw-input-addon-single">
+                          <input
+                            className="hw-input num"
+                            type="number"
+                            min={1}
+                            placeholder="无限"
+                            value={mgIp}
+                            onChange={(e) => {
+                              setMgIp(e.target.value);
+                              if (e.target.value.trim()) setMgIpPrev(e.target.value);
+                            }}
+                          />
+                          <div className="hw-input-addons">
+                            <button
+                              type="button"
+                              className={`hw-input-chip hw-input-chip-text${!mgIp.trim() ? " is-active" : ""}`}
+                              aria-pressed={!mgIp.trim()}
+                              onClick={() => {
+                                if (!mgIp.trim()) {
+                                  setMgIp(mgIpPrev || "3");
+                                } else {
+                                  setMgIpPrev(mgIp);
+                                  setMgIp("");
+                                }
+                              }}
+                            >
+                              无限
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {mgRemoveSeatIds.length > 0 && (
+                  <div className="hw-alert-box">
+                    取消勾选的 {mgRemoveSeatIds.length} 个车位将被退役并排队向对应服务器撤权，同时从该车友订阅中移除（历史账单会完整保留；如需保留剩余流量平滑迁移，请点右侧「换线」）。
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </Modal>
 
         {/* Quick Actions Modal */}
@@ -2283,18 +3054,48 @@ export function MembersPage(props: MembersPageProps) {
               </div>
             </>
           )}
-          {quickModal?.kind === "assign" && quickSeat && (
-            <>
-              {!quickSeat.current && (
+          {quickModal?.kind === "assign" && quickSeat && (() => {
+            const otherOccupied = occupiedRoutesByOtherSeats(quickSeat);
+            const availableMainRoutes = routes.filter(
+              (r) => r.groupId === quickSeat.groupId && !otherOccupied.has(r.id),
+            );
+            return (
+              <>
+                {!quickSeat.current && (
+                  <div className="field">
+                    <label>主入站线路（同组 {quickSeat.groupId}）</label>
+                    {availableMainRoutes.length === 0 ? (
+                      <div className="hw-info-box">
+                        该分组内的所有线路均已由该车友其他车位占用，暂无可新分配的主线路。
+                      </div>
+                    ) : (
+                      <select
+                        className="hw-select"
+                        value={qmRoute}
+                        onChange={(e) => setQmRoute(e.target.value)}
+                      >
+                        {availableMainRoutes.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            [{r.groupId}] {r.nodeId} / {r.inboundTag}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
                 <div className="field">
-                  <label>主入站线路（同组 {quickSeat.groupId}）</label>
+                  <label>备用线路（同组隐藏，可选）</label>
                   <select
                     className="hw-select"
-                    value={qmRoute}
-                    onChange={(e) => setQmRoute(e.target.value)}
+                    value={qmBackup}
+                    onChange={(e) => setQmBackup(e.target.value)}
                   >
+                    <option value="">不设置备用</option>
                     {routes
-                      .filter((r) => r.groupId === quickSeat.groupId)
+                      .filter(
+                        (r) =>
+                          r.groupId === quickSeat.groupId && r.id !== qmRoute,
+                      )
                       .map((r) => (
                         <option key={r.id} value={r.id}>
                           [{r.groupId}] {r.nodeId} / {r.inboundTag}
@@ -2302,58 +3103,47 @@ export function MembersPage(props: MembersPageProps) {
                       ))}
                   </select>
                 </div>
-              )}
-              <div className="field">
-                <label>备用线路（同组隐藏，可选）</label>
-                <select
-                  className="hw-select"
-                  value={qmBackup}
-                  onChange={(e) => setQmBackup(e.target.value)}
+              </>
+            );
+          })()}
+          {quickModal?.kind === "switch" && quickSeat && (() => {
+            const otherOccupied = occupiedRoutesByOtherSeats(quickSeat);
+            const switchCandidates = routes.filter(
+              (r) =>
+                r.groupId === quickSeat.groupId &&
+                r.id !== quickSeat.current?.routeId &&
+                !otherOccupied.has(r.id),
+            );
+            return (
+              <>
+                <div
+                  style={{ fontSize: 13.5, fontWeight: 500, color: "var(--ink-2)" }}
                 >
-                  <option value="">不设置备用</option>
-                  {routes
-                    .filter(
-                      (r) =>
-                        r.groupId === quickSeat.groupId && r.id !== qmRoute,
-                    )
-                    .map((r) => (
-                      <option key={r.id} value={r.id}>
-                        [{r.groupId}] {r.nodeId} / {r.inboundTag}
-                      </option>
-                    ))}
-                </select>
-              </div>
-            </>
-          )}
-          {quickModal?.kind === "switch" && quickSeat && (
-            <>
-              <div
-                style={{ fontSize: 13.5, fontWeight: 500, color: "var(--ink-2)" }}
-              >
-                切换后车友订阅链接不变，流量自动衔接，旧节点由后台自动停用。
-              </div>
-              <div className="field">
-                <label>切换到同组目标线路</label>
-                <select
-                  className="hw-select"
-                  value={qmRoute}
-                  onChange={(e) => setQmRoute(e.target.value)}
-                >
-                  {routes
-                    .filter(
-                      (r) =>
-                        r.groupId === quickSeat.groupId &&
-                        r.id !== quickSeat.current?.routeId,
-                    )
-                    .map((r) => (
-                      <option key={r.id} value={r.id}>
-                        [{r.groupId}] {r.nodeId} / {r.inboundTag}
-                      </option>
-                    ))}
-                </select>
-              </div>
-            </>
-          )}
+                  切换后车友订阅链接不变，流量自动衔接，旧节点由后台自动停用。
+                </div>
+                <div className="field">
+                  <label>切换到同组目标线路</label>
+                  {switchCandidates.length === 0 ? (
+                    <div className="hw-info-box">
+                      同组暂无其他空闲线路可供切换（已被该车友其他车位占用的线路不可重复切换）。
+                    </div>
+                  ) : (
+                    <select
+                      className="hw-select"
+                      value={qmRoute}
+                      onChange={(e) => setQmRoute(e.target.value)}
+                    >
+                      {switchCandidates.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          [{r.groupId}] {r.nodeId} / {r.inboundTag}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              </>
+            );
+          })()}
         </Modal>
 
         {moving && (

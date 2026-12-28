@@ -26,6 +26,8 @@ raydeck_admin /seats
 | `GET`、`POST /members` / `PATCH`、`DELETE /members/{id}` | 列表按昵称、ID 排序（允许重名）；创建/更新支持 `nickname`、可选 `note`；删除退役名下全部车位并作废订阅与查询链接 |
 | `GET`、`POST /routes` | 列表含端点与同步摘要；创建需 `groupId`、`nodeId`、`inboundTag`（同节点标签唯一） |
 | `PATCH`、`DELETE /routes/{id}` | `PATCH` 仅改组保留端点与原入站；换服务器或入站标签生成新 ID、退役旧线路、撤权并排队删除原入站；`DELETE` 退役线路、解除主备/待生效绑定并排队删除对应入站 |
+| `POST /routes/{id}/relocate`、`GET /routes/relocations/{opId}`、`POST /routes/relocations/{opId}/retry-sync` | 线路归属与入站标识两阶段直接同步：前置校验两端在线/空闲/能力，先向原服务器删除旧入站并等待确认，再将最新入站配置自动同步至目标服务器并等待确认；全程返回阶段状态与结构化错误码 `RD-RM-*`，原入站超时/离线（`RD-RM-203`/`204`）与阶段 2 失败（`RD-RM-301`–`306`）均支持调用 `retry-sync` 恢复或重试 |
+| `POST /members/{id}/group-routes` | 原子批量管理某车友在指定分组下的线路车位：支持一次性勾选多条同组线路开通并下发授权（`addRouteIds`）及批量移除退役旧车位（`removeSeatIds`）；同车友重复占用同一线路（含单车位分配 `POST /seats/{id}/assignments`）统一返回 `409 route_already_assigned` |
 | `GET /seats` / `GET /seats/{id}` / `GET /seats/{id}/history` | 列表（支持 `?memberId=`）、详情（含 `defaultQuotaBytes`、`resetDay`、`ipBlockUntil`、`syncState`、`lastSampled`、`review`、`reasons`）及倒序已落账周期与 `changes` 调额明细 |
 | `POST /seats` | `memberId`、`groupId`、`quotaBytes`（`0` 为不限流量）、`expiresAt`（`0` 为永不过期）、可选 `ipLimit`，原子创建车位/开通期/首期账本 |
 | `PATCH`、`DELETE /seats/{id}` | `PATCH` 换绑 `memberId`/`groupId` 并排队撤权，保留车位 ID、期限与账本；`DELETE` 退役单个车位并保留车友与历史账本 |
@@ -117,9 +119,9 @@ raydeck_admin /seats
 - **`/sub/{subscription}`**：
   - 浏览器 HTML：展示宽屏硬件质感车友门户（车位流量、脱敏探针/三网回程、生效落地拓扑、车位自由搭配订阅链接/二维码与按需单节点导出，不计 `fetched`）。
   - `format=telemetry`：门户静默轮询用脱敏 JSON（仅含 `nodeExportable`/`nodeProtocol`，不含凭据；共享探针 15 秒冷却 / 2 分钟快照上限 / 5 分钟 Ping 回退上限，不计 `fetched`）。
-  - `format=node&group=<group>`：按需校验当前生效分配并返回单个节点导出 JSON（`{"group","protocol","uri"}`，失效/撤权或参数无效返回 404，不计 `fetched`）。
+  - `format=node&seat=<seatId>`（兼容 `format=node&group=<group>`）：按需校验当前生效分配并返回单个节点导出 JSON（`{"id","group","protocol","uri"}`，失效/撤权或参数无效返回 404，不计 `fetched`）。
   - `format=vless`（仅 VLESS）、`format=base64`（Base64 通用订阅）、`format=mihomo`（或 Clash/Mihomo/Stash/FlClash/Meta UA 返回 Mihomo YAML）、`raw=1` 或其余非浏览器客户端返回逐行通用多协议 URI，附 `Profile-Title`、`Profile-Web-Page-Url` 与 `Subscription-Userinfo`。
-  - **自由搭配车位（可选 `group` 重复参数）**：任意订阅输出格式及 `/mihomo/{subscription}` 均可追加一个或多个 `group=<车位组>`（如 `?group=HK-PRO&group=US-UNLIMITED`）仅订阅当前车友名下选定车位；`Subscription-Userinfo` 同步按所选车位汇总；显式传空 `?group=` 返回 404。
+  - **自由搭配车位（可选 `group` / `seat` 重复参数）**：任意订阅输出格式及 `/mihomo/{subscription}` 均可追加一个或多个 `group=<车位组>` 或 `seat=<车位ID>`（如 `?group=HK&group=US` 或同组多车位精确筛选 `?seat=<id1>&seat=<id2>`）仅订阅当前车友名下选定车位；`Subscription-Userinfo` 同步按所选车位汇总；显式传空参数返回 404。
   - **订阅节点名称**：默认固定为 `<国旗> <线路入站标识>`（即 `{flag} {inbound}`，按服务器地区识别国旗，未配置或无法识别地区时自动省略国旗仅保留 `<线路入站标识>`）；支持通过 `/subscriptions/node-name-template` 自定义名称模板（自动清理空变量相邻的多余分隔符与空括号；结果为空时回退入站标识/车位组名；同订阅存在重名节点时自动追加车位组名消歧）。
 - **`/mihomo/{subscription}`**：固定返回 Mihomo YAML（同样支持重复 `group=<车位组>` 参数筛选车位）。
 - **`/lookup/{lookup}`**：浏览器返回无订阅地址与无单节点导出的免登录查询页；`format=telemetry` 返回同款脱敏 JSON；`format=node` 固定返回 404；其余非浏览器请求仅返回轻量 JSON 账单数组（不含探针与拓扑）。

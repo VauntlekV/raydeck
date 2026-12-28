@@ -6028,3 +6028,475 @@ button.exit-ip-mini.is-active {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ========= Route Add / Relocate Form & Group Combobox ========= */
+.route-reloc-form {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  min-height: 360px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.route-reloc-form.is-changing {
+  min-height: 410px;
+}
+
+.hw-combobox {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.hw-combobox .hw-input {
+  padding-right: 36px;
+}
+
+.hw-combobox-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--seam-strong);
+  background: var(--plate-alt);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast),
+    background-color var(--dur-fast),
+    color var(--dur-fast);
+}
+
+.hw-combobox-toggle:hover:not(:disabled),
+.hw-combobox-toggle.is-open {
+  border-color: var(--signal);
+  background: var(--plate-hover);
+  color: var(--ink);
+}
+
+.hw-combobox-toggle svg {
+  transition: transform 140ms var(--ease-snap);
+}
+
+.hw-combobox-toggle.is-open svg {
+  transform: rotate(180deg);
+}
+
+.hw-combobox-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 5px);
+  z-index: 40;
+  max-height: 190px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--seam-strong);
+  background: var(--plate);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16), 0 2px 0 var(--bevel);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hw-combobox-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 90ms, border-color 90ms;
+}
+
+.hw-combobox-item:hover {
+  background: var(--plate-hover);
+  border-color: var(--seam);
+}
+
+.hw-combobox-item.is-selected {
+  background: var(--key-active-bg);
+  border-color: var(--key-active-border);
+  color: var(--key-active-fg);
+}
+
+.hw-combobox-item-name {
+  font-weight: 700;
+}
+
+.hw-combobox-item-meta {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.hw-combobox-empty {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--ink-2);
+  text-align: center;
+}
+
+/* ========= Route Direct Relocation Progress & Error Panel ========= */
+.route-reloc-panel {
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--seam-strong);
+  background: var(--plate-alt);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.route-reloc-panel.is-running {
+  border-color: var(--signal);
+  background: var(--plate-alt);
+  position: relative;
+  overflow: hidden;
+}
+
+.route-reloc-panel.is-running::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--signal) 45%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: route-reloc-sweep 1.3s linear infinite;
+}
+
+@keyframes route-reloc-sweep {
+  0% {
+    background-position: 150% 0;
+  }
+  100% {
+    background-position: -50% 0;
+  }
+}
+
+.route-reloc-panel.is-done {
+  border-color: var(--power-led);
+  background: var(--power-tint);
+}
+
+.route-reloc-panel.is-failed {
+  border-color: var(--fault);
+  background: var(--fault-tint);
+}
+
+.route-reloc-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.route-reloc-icon-run {
+  color: var(--signal);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.route-reloc-icon-ok {
+  color: var(--power);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.route-reloc-icon-fault {
+  color: var(--fault);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.route-reloc-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.route-reloc-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.route-reloc-sub {
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+.route-reloc-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.route-reloc-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--seam);
+  background: var(--plate);
+}
+
+.route-reloc-step.state-applied {
+  border-color: var(--power-led);
+}
+
+.route-reloc-step.state-pending {
+  border-color: var(--signal);
+}
+
+.route-reloc-step.state-failed {
+  border-color: var(--fault);
+}
+
+.route-reloc-step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--recess);
+  border: 1px solid var(--seam);
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.route-reloc-step.state-applied .route-reloc-step-badge {
+  background: var(--power-tint);
+  border-color: var(--power-led);
+  color: var(--power);
+}
+
+.route-reloc-step.state-pending .route-reloc-step-badge {
+  background: var(--key-active-bg);
+  border-color: var(--key-active-border);
+  color: var(--key-active-fg);
+}
+
+.route-reloc-step.state-failed .route-reloc-step-badge {
+  background: var(--fault-tint);
+  border-color: var(--fault);
+  color: var(--fault);
+}
+
+.route-reloc-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.route-reloc-step-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.route-reloc-step-state {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.route-reloc-error {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.route-reloc-error-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.route-reloc-error-code {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--plate);
+  border: 1px solid var(--fault);
+  color: var(--fault);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.route-reloc-error-msg {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.route-reloc-error-meta {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  word-break: break-all;
+}
+
+/* ========= Member Group Seat Rack & Multi-Route Picker ========= */
+.seat-group-section {
+  border-bottom: 1.5px solid var(--seam-strong);
+}
+
+.seat-group-section:last-child {
+  border-bottom: none;
+}
+
+.seat-group-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  background: var(--plate-alt);
+  border-bottom: 1px solid var(--seam);
+}
+
+.seat-group-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.seat-group-meta {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.group-route-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.group-route-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-xs);
+  border: 1.5px solid var(--seam);
+  background: var(--plate);
+  cursor: pointer;
+  transition: border-color 100ms, background-color 100ms;
+}
+
+.group-route-item:hover:not(.is-held) {
+  border-color: var(--seam-strong);
+  background: var(--plate-hover);
+}
+
+.group-route-item.is-selected {
+  border-color: var(--seam-strong);
+  background: var(--plate-alt);
+}
+
+.group-route-item.is-adding {
+  border-color: var(--signal);
+  background: var(--key-active-bg);
+}
+
+.group-route-item.is-removing {
+  border-color: var(--fault);
+  background: var(--fault-tint);
+}
+
+.group-route-item.is-held {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.group-route-check-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+  cursor: pointer;
+}
+
+.group-route-item input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--signal);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.group-route-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.group-route-item-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-route-item-sub {
+  font-size: 12px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-route-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
