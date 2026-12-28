@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{fs, process::Stdio, time::Duration};
-use tokio::{io::AsyncWriteExt, process::Command, sync::Mutex, time::timeout};
+use tokio::{io::AsyncWriteExt, sync::Mutex, time::timeout};
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -242,7 +242,8 @@ fn failed_publication_keeps_previous_policy() {
 }
 
 async fn hook(script: &str, version: i64, body: &[u8]) -> Result<Outcome> {
-    let mut child = Command::new(script)
+    let mut child = crate::core::xray_hook(script)
+        .await
         .arg(version.to_string())
         .env(
             "RAYDECK_PORT_CHECK",
@@ -479,16 +480,17 @@ impl Agent {
             return Ok(());
         }
         self.firewall.set(None);
-        let status = timeout(
-            Duration::from_secs(30),
-            Command::new(&self.publisher)
+        let status = timeout(Duration::from_secs(30), async {
+            crate::core::xray_hook(&self.publisher)
+                .await
                 .arg("recover")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .kill_on_drop(true)
-                .status(),
-        )
+                .status()
+                .await
+        })
         .await??;
         ensure!(status.success(), "rollback recovery failed");
         ensure!(

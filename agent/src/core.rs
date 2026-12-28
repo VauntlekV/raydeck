@@ -116,6 +116,33 @@ async fn output(cmd: &mut Command) -> String {
         _ => String::new(),
     }
 }
+async fn reset_xray_limit(mut systemctl: Command, budget: Duration) {
+    let _ = timeout(
+        budget,
+        systemctl
+            .args(["reset-failed", "raydeck-xray.service"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await;
+}
+
+pub(crate) async fn xray_hook(script: &str) -> Command {
+    // Binary-only upgrades retain the original systemd unit and reload script.
+    if matches!(
+        script,
+        "/opt/raydeck-agent/publish" | "/opt/raydeck-agent/reload"
+    ) && Path::new("/etc/systemd/system/raydeck-xray.service").is_file()
+        && Path::new("/run/systemd/system").is_dir()
+    {
+        reset_xray_limit(Command::new("systemctl"), Duration::from_secs(2)).await;
+    }
+    Command::new(script)
+}
+
 async fn system_state() -> (String, i64) {
     let mut state = "unknown";
     let mut started = 0;
@@ -215,6 +242,24 @@ async fn journal(j: &Job, mut cmd: Command) -> Result<String> {
 
 const LIMIT: usize = 256 << 10;
 const INVALID: &str = "invalid local Xray binding configuration";
+fn sensitive_field(key: &str, value: &str) -> bool {
+    let name = key.replace('ſ', "s").replace('K', "k").to_ascii_lowercase();
+    match name.as_str() {
+        "clients" | "users" | "accounts" => !value
+            .strip_prefix('[')
+            .is_some_and(|v| v.trim_start().starts_with(']')),
+        "decryption" | "encryption" => !serde_json::Deserializer::from_str(value)
+            .into_iter::<String>()
+            .next()
+            .is_some_and(|v| matches!(v.as_deref(), Ok("none"))),
+        "secrets" | "seed" | "headers" => true,
+        "privatekey" | "echserverkeys" | "mldsa65seed" | "key" | "secretkey" | "presharedkey"
+        | "password" | "pass" | "user" | "username" | "id" | "uuid" | "email" | "credential"
+        | "auth" | "token" | "secret" | "psk" | "shortid" | "shortids" => true,
+        _ => false,
+    }
+}
+
 fn config_body(path: &Path) -> Result<String> {
     let mut s = String::new();
     fs::File::open(path)?
@@ -231,41 +276,26 @@ fn config_body(path: &Path) -> Result<String> {
     let mut out = String::new();
     let mut depth = 0;
     let mut prev = b' ';
+    let mut redact_next = false;
+    let mut hidden = None;
+    let mut pem_lines = None;
     while !input.is_empty() {
         let b = input.as_bytes()[0];
+        let mut redact = prev == b':' && std::mem::take(&mut redact_next);
         let len = match b {
             b'"' => {
                 let mut stream = serde_json::Deserializer::from_str(input).into_iter::<String>();
                 let key = stream.next().context(INVALID)??;
                 let end = stream.byte_offset();
-                // Inspect decoded string tokens, including escaped values and array elements.
-                ensure!(
-                    !(key.contains("-----BEGIN ") && key.contains("PRIVATE KEY-----")),
-                    INVALID
-                );
-                let key = key.replace('ſ', "s").replace('K', "k");
-                let decryption = key.eq_ignore_ascii_case("decryption");
-                if (decryption
-                    || ["privateKey", "echServerKeys", "mldsa65Seed"]
-                        .iter()
-                        .any(|field| key.eq_ignore_ascii_case(field)))
-                    && let Some(value) = input[end..].trim_start().strip_prefix(':')
-                {
-                    let mut values =
-                        serde_json::Deserializer::from_str(value).into_iter::<String>();
-                    let secret = values.next().context(INVALID)??;
-                    ensure!(secret.is_empty() || decryption && secret == "none", INVALID);
-                }
-                if crate::inbound::account_field(&key)
-                    && let Some(value) = input[end..].trim_start().strip_prefix(':')
-                {
-                    ensure!(
-                        value
-                            .trim_start()
-                            .strip_prefix('[')
-                            .is_some_and(|r| r.trim_start().starts_with(']')),
-                        INVALID
-                    );
+                if hidden.is_none() {
+                    let pem = key.contains("-----BEGIN ") && key.contains("PRIVATE KEY-----");
+                    redact |= pem || pem_lines.is_some();
+                    if let Some(value) = input[end..].trim_start().strip_prefix(':') {
+                        redact_next = redact || sensitive_field(&key, value.trim_start());
+                    } else if pem && prev != b':' && pem_lines.is_none() {
+                        // Xray also accepts PEM as an array of individual lines.
+                        pem_lines = Some(depth);
+                    }
                 }
                 end
             }
@@ -277,21 +307,37 @@ fn config_body(path: &Path) -> Result<String> {
         let close = matches!(b, b']' | b'}');
         let open = matches!(prev, b'[' | b'{');
         if close {
+            if pem_lines == Some(depth) {
+                pem_lines = None;
+            }
             depth -= 1;
+        }
+        // Still parse every hidden token to enforce depth and validate string escapes.
+        if let Some(parent) = hidden {
+            if close && depth == parent {
+                hidden = None;
+            }
         } else {
-            ensure!(depth <= 128, INVALID);
+            if (open && !close) || (!open && close) || prev == b',' {
+                out.push('\n');
+                out.push_str(&"  ".repeat(depth));
+            }
+            if redact {
+                out.push_str(r#""[REDACTED]""#);
+                if matches!(b, b'[' | b'{') {
+                    hidden = Some(depth);
+                }
+            } else {
+                out.push_str(&input[..len]);
+            }
+            if b == b':' {
+                out.push(' ')
+            }
+            ensure!(out.len() <= LIMIT, INVALID);
         }
-        if (open && !close) || (!open && close) || prev == b',' {
-            out.push('\n');
-            out.push_str(&"  ".repeat(depth));
-        }
-        out.push_str(&input[..len]);
-        if b == b':' {
-            out.push(' ')
-        }
-        ensure!(out.len() <= LIMIT, INVALID);
         if matches!(b, b'[' | b'{') {
             depth += 1;
+            ensure!(depth <= 128, INVALID);
         }
         prev = b;
         input = &input[len..];

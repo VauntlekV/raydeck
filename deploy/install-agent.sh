@@ -98,6 +98,7 @@ chmod 700 publish reload ready
 cat >xray.service <<'UNIT'
 [Unit]
 Description=Raydeck dedicated Xray
+StartLimitIntervalSec=0
 After=network.target
 [Service]
 DynamicUser=yes

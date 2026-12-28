@@ -291,32 +291,87 @@ struct Snapshot {
     ipv6: bool,
 }
 
-fn touches(line: &str, p: &Port) -> bool {
+fn ip_or_cidr(value: &str) -> bool {
+    let Some((addr, bits)) = value.split_once('/') else {
+        return value.parse::<IpAddr>().is_ok();
+    };
+    matches!(
+        (addr.parse::<IpAddr>(), bits.parse::<u8>()),
+        (Ok(IpAddr::V4(_)), Ok(0..=32)) | (Ok(IpAddr::V6(_)), Ok(0..=128))
+    )
+}
+
+fn touches(line: &str, p: &Port, restricted: bool) -> bool {
     let body = line.split(" comment ").next().unwrap_or(line);
-    if body.starts_with("ufw route ")
-        || body
-            .split_whitespace()
-            .any(|w| matches!(w, "out" | "OUT" | "FWD"))
-    {
-        return false;
-    }
-    let (target, permit) = if body.starts_with("ufw ") {
-        let permit = matches!(body.split_whitespace().nth(1), Some("allow" | "limit"));
+    let words: Vec<_> = body.split_whitespace().collect();
+    let (target, permit, interface_only) = if body.starts_with("ufw ") {
+        if matches!(
+            words.as_slice(),
+            ["ufw", "route", ..] | ["ufw", "allow" | "limit" | "deny" | "reject", "out", ..]
+        ) {
+            return false;
+        }
+        let permit = matches!(words.get(1), Some(&"allow" | &"limit"));
+        let interface_only = match words.as_slice() {
+            ["ufw", "allow" | "limit", "in", "on", _, tail @ ..] => match tail {
+                [] | ["to", "any"] => true,
+                ["from", addr] | ["from", addr, "to", "any"] => {
+                    *addr == "any" || addr.parse::<IpAddr>().is_ok()
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if permit && words.contains(&"app") {
+            return true;
+        }
         // A source port does not constrain the destination.
-        let target = body
-            .split_once(" to ")
-            .map_or_else(|| body.split(" from ").next().unwrap_or(body), |(_, to)| to);
-        (target, permit)
-    } else if let Some((to, _)) = body
-        .split_once(" ALLOW IN")
-        .or_else(|| body.split_once(" LIMIT IN"))
-    {
-        (to, true)
+        let target = if let Some(i) = words.iter().position(|w| *w == "to") {
+            &words[i + 1..]
+        } else {
+            &words[..words
+                .iter()
+                .position(|w| *w == "from")
+                .unwrap_or(words.len())]
+        };
+        (target, permit, interface_only)
     } else {
-        (body, false)
+        let mut actions = words.windows(2).enumerate().filter(|(_, pair)| {
+            matches!(
+                pair,
+                ["ALLOW" | "DENY" | "REJECT" | "LIMIT", "IN" | "OUT" | "FWD"]
+            )
+        });
+        if let Some((i, _)) = actions.next() {
+            if actions.next().is_some() {
+                return true;
+            }
+            if words[i + 1] != "IN" {
+                return false;
+            }
+            let target = &words[..i];
+            let permit = matches!(words[i], "ALLOW" | "LIMIT");
+            let interface_only = matches!(
+                target,
+                ["Anywhere", "on", _] | ["Anywhere", "(v6)", "on", _]
+            );
+            // Unknown application names may contain numbers unrelated to their ports.
+            if permit && let [prefix @ .., "on", _] = target {
+                match prefix.strip_suffix(&["(v6)"]).unwrap_or(prefix) {
+                    [_] => {}
+                    [addr, _] if ip_or_cidr(addr) => {}
+                    _ => return true,
+                }
+            }
+            (target, permit, interface_only)
+        } else if restricted {
+            return true;
+        } else {
+            (words.as_slice(), false, false)
+        }
     };
     let mut explicit = false;
-    let mut tokens = target.split_whitespace();
+    let mut tokens = target.iter().copied();
     while let Some(token) = tokens.next() {
         if token == "on" {
             tokens.next();
@@ -338,7 +393,8 @@ fn touches(line: &str, p: &Port) -> bool {
             }
         }
     }
-    permit && !explicit
+    // An interface-wide permit can bypass a whitelist, but doesn't own a public port.
+    permit && !explicit && (restricted || !interface_only)
 }
 
 impl Snapshot {
@@ -391,8 +447,9 @@ impl Snapshot {
         Ok(snapshot)
     }
 
-    fn rows(&self, p: &Port) -> Result<Vec<&Rule>> {
-        if self.unknown.iter().any(|s| touches(s, p)) {
+    fn rows(&self, p: &Port, desired: &Desired) -> Result<Vec<&Rule>> {
+        let restricted = desired.restricted.iter().any(|w| w.port == *p);
+        if self.unknown.iter().any(|s| touches(s, p, restricted)) {
             return Err("unsupported UFW rule");
         }
         let rules: Vec<_> = self.rules.iter().filter(|r| r.covers(p)).collect();
@@ -404,7 +461,7 @@ impl Snapshot {
             let actual: Vec<_> = self
                 .numbered
                 .iter()
-                .filter(|(_, family, body, _)| *family == v6 && touches(body, p))
+                .filter(|(_, family, body, _)| *family == v6 && touches(body, p, restricted))
                 .collect();
             if v6 && !self.ipv6 && actual.is_empty() {
                 continue;
@@ -507,7 +564,7 @@ async fn split(
     });
     let managed = |p: &Port| desired.ports.contains(p) && approved(requests, p, old).is_some();
     let check = |s: &Snapshot, p: &Port| -> Result<Vec<Rule>> {
-        let mut rows = s.rows(p)?;
+        let mut rows = s.rows(p, desired)?;
         if !rows.contains(&old) || rows.iter().any(|r| !r.plain_allow()) {
             return Err("unsafe dual-protocol rule order");
         }
@@ -647,7 +704,7 @@ async fn apply(
     let mut cleanup = vec![];
     let mut split_ports = BTreeSet::new();
     for (p, wanted) in &desired.rules {
-        let Ok(before) = initial.rows(p) else {
+        let Ok(before) = initial.rows(p, desired) else {
             continue;
         };
         let external: Vec<_> = before
@@ -666,7 +723,7 @@ async fn apply(
             if !split_ports.insert(p.port) {
                 continue;
             }
-            if scan(ufw).await?.rows(p)? != before {
+            if scan(ufw).await?.rows(p, desired)? != before {
                 return Err("rule changed during takeover");
             }
             split(ufw, old, desired, requests).await?;
@@ -682,7 +739,7 @@ async fn apply(
             .collect();
         if !missing.is_empty() {
             let live = scan(ufw).await?;
-            if live.rows(p)? != before {
+            if live.rows(p, desired)? != before {
                 return Err("rule changed during reconciliation");
             }
             for scope in missing {
@@ -707,7 +764,7 @@ async fn apply(
     }
     for (p, old) in cleanup {
         let live = scan(ufw).await?;
-        let rows = live.rows(&p)?;
+        let rows = live.rows(&p, desired)?;
         if rows.iter().filter(|r| ***r == *old).count() != 1
             || rows.iter().any(|r| r.managed().is_none() && **r != *old)
         {
@@ -731,7 +788,7 @@ fn describe(snapshot: &Snapshot, desired: Desired, report: &mut Report) -> Resul
     let mut inspect = desired.ports.clone();
     inspect.extend(snapshot.rules.iter().filter_map(Rule::managed));
     for p in inspect {
-        let rows = match snapshot.rows(&p) {
+        let rows = match snapshot.rows(&p, &desired) {
             Ok(rows) => rows,
             Err(e) => {
                 failure = Some(e);
@@ -832,7 +889,7 @@ async fn reconcile(
     }
     let initial = scan(ufw).await?;
     for a in requests {
-        if !initial.rows(&a.port).is_ok_and(|rows| {
+        if !initial.rows(&a.port, &desired).is_ok_and(|rows| {
             rows.iter().any(|r| {
                 r.managed().is_none() && approved(std::slice::from_ref(a), &a.port, r).is_some()
             })
@@ -1126,7 +1183,7 @@ mod tests {
             "custom 443/tcp",
         ] {
             let snapshot = Snapshot::parse(&format!("ufw {line}"), "Status: active", true).unwrap();
-            assert!(snapshot.rows(&tcp()).is_err(), "{line}");
+            assert!(snapshot.rows(&tcp(), &ordinary(true)).is_err(), "{line}");
         }
     }
 
@@ -1350,7 +1407,7 @@ mod tests {
     fn parse_families() {
         let s=Snapshot::parse("ufw allow proto tcp from 2001:db8::1 to 2600::1 port 443 comment 'raydeck-managed'\nufw allow from 10.0.2.7/24 to any port 443 proto tcp comment 'raydeck-managed'",
  "Status: active\n[ 1] 443/tcp ALLOW IN 10.0.2.0/24 # raydeck-managed\n[ 2] 2600::1 443/tcp ALLOW IN 2001:0db8::1 # raydeck-managed",true).unwrap();
-        assert_eq!(s.rows(&tcp()).unwrap().len(), 2);
+        assert_eq!(s.rows(&tcp(), &ordinary(true)).unwrap().len(), 2);
         for bad in ["::/0", "0.0.0.0/0", "::1", "fe80::1%eth0"] {
             assert!(Scope::parse(bad, "any").is_none())
         }
@@ -1485,6 +1542,135 @@ mod tests {
         }
     }
     #[test]
+    fn interface_permits_only_block_whitelists_or_explicit_ports() {
+        let added = "ufw allow in on wg-mesh from 10.77.68.1 comment 'wg-mesh peer'";
+        let numbered =
+            "Status: active\n[ 1] Anywhere on wg-mesh   ALLOW IN   10.77.68.1 # wg-mesh peer";
+        for (commands, status) in [(added, numbered), (added, "Status: active"), ("", numbered)] {
+            let snapshot = Snapshot::parse(commands, status, true).unwrap();
+            assert!(snapshot.rows(&tcp(), &ordinary(true)).unwrap().is_empty());
+            let mut report = Report::default();
+            assert!(describe(&snapshot, restricted("", &[], true), &mut report).is_err());
+            assert!(report.whitelisted_ports.is_empty());
+        }
+        for line in [
+            "ufw allow from any",
+            "ufw allow from 1.2.3.4",
+            "Anywhere ALLOW IN Anywhere",
+            "Anywhere ALLOW IN 1.2.3.4",
+            "ufw allow in on wg-mesh to any port 443",
+            "443/tcp on wg-mesh ALLOW IN Anywhere",
+        ] {
+            for restricted in [false, true] {
+                assert!(touches(line, &tcp(), restricted), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn interface_names_are_not_directions() {
+        for iface in ["OUT", "FWD", "out"] {
+            let added = format!("ufw allow in on {iface} from 10.77.68.1");
+            let numbered = format!("Anywhere on {iface} ALLOW IN 10.77.68.1");
+            for line in [&added, &numbered] {
+                assert!(touches(line, &tcp(), true));
+                assert!(!touches(line, &tcp(), false));
+            }
+            let snapshot =
+                Snapshot::parse(&added, &format!("Status: active\n[ 1] {numbered}"), true).unwrap();
+            let mut report = Report::default();
+            assert!(describe(&snapshot, restricted("", &[], true), &mut report).is_err());
+            assert!(report.whitelisted_ports.is_empty());
+        }
+        for action in ["ALLOW", "LIMIT", "DENY", "REJECT"] {
+            assert!(!touches(
+                &format!("ufw {} out on eth0 to any port 443", action.to_lowercase()),
+                &tcp(),
+                true
+            ));
+            for direction in ["OUT", "FWD"] {
+                assert!(!touches(
+                    &format!("443/tcp {action} {direction} Anywhere"),
+                    &tcp(),
+                    true
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn interface_targets_match_only_their_ports() {
+        let ssh = Port { port: 22, ..tcp() };
+        for (addr, ports, suffix) in [
+            ("10.77.68.2", "22", ""),
+            ("2001:db8::2", "22", ""),
+            ("10.77.68.0/24", "20:25", ""),
+            ("2001:db8::/64", "20:25", " (v6)"),
+        ] {
+            let added = format!("ufw allow in on wg-mesh to {addr} port {ports} proto tcp");
+            let numbered = format!(
+                "Status: active\n[ 1] {addr} {ports}/tcp{suffix} on wg-mesh ALLOW IN Anywhere"
+            );
+            let snapshot = Snapshot::parse(&added, &numbered, true).unwrap();
+            assert!(snapshot.rows(&tcp(), &ordinary(true)).unwrap().is_empty());
+            assert!(
+                snapshot
+                    .rows(&tcp(), &restricted("", &[], true))
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(snapshot.rows(&ssh, &ordinary(true)).is_err());
+            assert!(touches(&snapshot.numbered[0].2, &ssh, false));
+        }
+        let snapshot = Snapshot::parse(
+            "ufw allow in on wg-mesh to any app 'Nginx HTTPS'",
+            "Status: active\n[ 1] Nginx HTTPS on wg-mesh ALLOW IN Anywhere",
+            true,
+        )
+        .unwrap();
+        assert!(snapshot.rows(&tcp(), &ordinary(true)).is_err());
+    }
+
+    #[test]
+    fn restricted_rejects_ambiguous_numbered_directions() {
+        for line in [
+            "Anywhere on wg-mesh ALLOW IN ALLOW OUT",
+            "Anywhere on wg-mesh ALLOW",
+        ] {
+            let snapshot =
+                Snapshot::parse("", &format!("Status: active\n[ 1] {line}"), true).unwrap();
+            assert!(
+                snapshot.rows(&tcp(), &restricted("", &[], true)).is_err(),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_known_interface_wide_permits_are_exempt() {
+        for line in [
+            "ufw allow in on wg-mesh to any app 'Nginx HTTPS'",
+            "Nginx HTTPS on wg-mesh ALLOW IN Anywhere",
+            "Web 80 on wg-mesh ALLOW IN Anywhere",
+            "ufw allow in on wg-mesh to any app 80",
+            "ufw allow in on wg-mesh to any port https",
+            "ufw allow in on wg-mesh from bogus",
+            "ufw allow in on wg-mesh to any port 443",
+            "443/tcp on wg-mesh ALLOW IN Anywhere",
+        ] {
+            assert!(touches(line, &tcp(), false), "{line}");
+        }
+        for line in [
+            "Anywhere (v6) on wg-mesh ALLOW IN Anywhere (v6)",
+            "ufw limit in on wg-mesh from 2001:db8::1 to any",
+            "ufw allow in on wg-mesh to any",
+        ] {
+            assert!(!touches(line, &tcp(), false), "{line}");
+            assert!(touches(line, &tcp(), true), "{line}");
+        }
+    }
+
+    #[test]
     fn broad_inbound_permits_conflict() {
         for line in [
             "ufw allow from 0.0.0.0/0",
@@ -1522,7 +1708,7 @@ mod tests {
             "ufw route allow from any",
             "ufw deny from any",
         ] {
-            assert!(!touches(line, &tcp()), "{line}");
+            assert!(!touches(line, &tcp(), true), "{line}");
         }
     }
 

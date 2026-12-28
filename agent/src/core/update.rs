@@ -196,7 +196,8 @@ async fn test_config(bin: &Path, config: &Path) -> Result<()> {
 impl Core {
     async fn reload(&self, a: &Agent, m: &mut Managed) -> Result<()> {
         let result = timeout(Duration::from_secs(30), async {
-            let status = Command::new(&self.reload)
+            let status = xray_hook(&self.reload)
+                .await
                 .kill_on_drop(true)
                 .status()
                 .await?;

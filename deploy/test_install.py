@@ -24,6 +24,11 @@ class InstallTest(unittest.TestCase):
         self.ns = {}
         exec(compile(script, str(SCRIPT), "exec"), self.ns)
 
+    def test_xray_restart_burst(self):
+        script = SCRIPT.with_name("install-agent.sh").read_text()
+        unit = script.split("cat >xray.service <<'UNIT'\n", 1)[1].split("[Service]", 1)[0]
+        self.assertIn("\nStartLimitIntervalSec=0\n", unit)
+
     def test_preview(self):
         for kind in ("nginx", "caddy"):
             output = subprocess.check_output(
