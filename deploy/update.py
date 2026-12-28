@@ -16,7 +16,7 @@ import tempfile
 import time
 import traceback
 
-REPO = os.environ.get("RAYDECK_GITHUB_REPO", "VauntlekV/raydeck")
+REPO = os.environ.get("RAYDECK_GITHUB_REPO", "vauntlek/raydeck")
 APP = Path("/opt/raydeck")
 BIN = APP / "raydeck-controller"
 DATA = Path("/var/lib/raydeck/local")

@@ -34,7 +34,7 @@ pub const VERSION: &str = match option_env!("RAYDECK_AGENT_VERSION") {
 };
 pub const GITHUB_REPO: &str = match option_env!("RAYDECK_GITHUB_REPO") {
     Some(v) if !v.is_empty() => v,
-    _ => "VauntlekV/raydeck",
+    _ => "vauntlek/raydeck",
 };
 fn now() -> i64 {
     SystemTime::now()

@@ -50,7 +50,7 @@ from urllib.parse import urlsplit
 REPO = "@REPO@"
 TAG = "@TAG@"
 if REPO.startswith("@"):
-    REPO, TAG = "VauntlekV/raydeck", "latest"
+    REPO, TAG = "vauntlek/raydeck", "latest"
 APP = Path("/opt/raydeck")
 DATA = Path("/var/lib/raydeck/local")
 ENV = Path("/etc/raydeck/env")

@@ -125,7 +125,7 @@ Raydeck 专为小内存 VPS 与个人/小圈子长期自托管设计：主控与
 在 Linux `amd64` 或 `arm64` 的 systemd 主机上以 `root` 运行（需 `curl` 与 CA 根证书）：
 
 ```sh
-curl -qfsSL --proto '=https' --proto-redir '=https' https://github.com/VauntlekV/raydeck/releases/latest/download/install-controller.sh -o install-controller.sh &&
+curl -qfsSL --proto '=https' --proto-redir '=https' https://github.com/vauntlek/raydeck/releases/latest/download/install-controller.sh -o install-controller.sh &&
   sh install-controller.sh
 ```
 

@@ -41,27 +41,27 @@ test("resolveReleaseUrl validates github release links and falls back safely", (
     resolveReleaseUrl(
       {
         latest: "v0.4.0",
-        releaseUrl: "https://github.com/VauntlekV/raydeck/releases/tag/v0.4.0",
+        releaseUrl: "https://github.com/vauntlek/raydeck/releases/tag/v0.4.0",
       },
-      "VauntlekV/raydeck",
+      "vauntlek/raydeck",
     ),
-    "https://github.com/VauntlekV/raydeck/releases/tag/v0.4.0",
+    "https://github.com/vauntlek/raydeck/releases/tag/v0.4.0",
   );
   assert.equal(
-    resolveReleaseUrl({ latest: "v0.4.0" }, "VauntlekV/raydeck"),
-    "https://github.com/VauntlekV/raydeck/releases/tag/v0.4.0",
+    resolveReleaseUrl({ latest: "v0.4.0" }, "vauntlek/raydeck"),
+    "https://github.com/vauntlek/raydeck/releases/tag/v0.4.0",
   );
   assert.equal(
     resolveReleaseUrl(
       { latest: "v0.4.0", releaseUrl: "javascript:alert(1)" },
-      "VauntlekV/raydeck",
+      "vauntlek/raydeck",
     ),
-    "https://github.com/VauntlekV/raydeck/releases/tag/v0.4.0",
+    "https://github.com/vauntlek/raydeck/releases/tag/v0.4.0",
   );
   assert.equal(
     resolveReleaseUrl(
       { latest: "abcdef0123456789abcdef0123456789abcdef01" },
-      "VauntlekV/raydeck",
+      "vauntlek/raydeck",
     ),
     "",
   );
@@ -72,7 +72,7 @@ test("mergeUpdateState preserves release metadata during polling for same latest
     current: "v0.3.0",
     latest: "v0.4.0",
     status: "ready",
-    releaseUrl: "https://github.com/VauntlekV/raydeck/releases/tag/v0.4.0",
+    releaseUrl: "https://github.com/vauntlek/raydeck/releases/tag/v0.4.0",
     releaseNotes: "- 新增特性",
   };
   const polling = mergeUpdateState(prev, {

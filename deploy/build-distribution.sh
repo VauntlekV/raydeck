@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-repo="${RAYDECK_GITHUB_REPO:-VauntlekV/raydeck}"
+repo="${RAYDECK_GITHUB_REPO:-vauntlek/raydeck}"
 tag="${RAYDECK_RELEASE_TAG:-latest}"
 out="${RAYDECK_DIST_DIR:-local/release}"
 

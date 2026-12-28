@@ -107,7 +107,7 @@ function totp(key, offset = 0) {
     await installInput.waitFor();
     const command = await installInput.inputValue();
     if (
-      !command.includes("https://github.com/VauntlekV/raydeck/releases/") ||
+      !command.includes("https://github.com/vauntlek/raydeck/releases/") ||
       !command.includes("/install.sh") ||
       !command.endsWith('| sh "$f")')
     )

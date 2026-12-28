@@ -9,7 +9,7 @@
 在 Linux `amd64` 或 `arm64` 的 `root` 终端准备 `curl`、CA 根证书、`python3`、`util-linux` 与 `systemd`（Debian/Ubuntu 可执行 `apt-get update && apt-get install -y curl ca-certificates python3 util-linux`）：
 
 ```sh
-curl -qfsSL --proto '=https' --proto-redir '=https' https://github.com/VauntlekV/raydeck/releases/latest/download/install-controller.sh -o install-controller.sh &&
+curl -qfsSL --proto '=https' --proto-redir '=https' https://github.com/vauntlek/raydeck/releases/latest/download/install-controller.sh -o install-controller.sh &&
   sh install-controller.sh
 ```
 
