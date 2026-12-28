@@ -301,17 +301,40 @@ function makePingHistory(now, base, jitter, lossIdx) {
 const DEMO_NODE_EXPORTS = {
   "HK-PRO": {
     protocol: "vless",
-    uri: "vless://11111111-1111-1111-1111-111111111111@hk.demo.invalid:443?encryption=none&flow=xtls-rprx-vision&fp=chrome&pbk=demoPublicKey1234567890&security=reality&sid=a1b2c3d4&sni=www.example.com&type=tcp#HK-PRO",
+    name: "🇭🇰 | hk-reality-443",
+    server: "hk.demo.invalid",
+    port: 443,
+    uri: "vless://11111111-1111-1111-1111-111111111111@hk.demo.invalid:443?encryption=none&flow=xtls-rprx-vision&fp=chrome&pbk=demoPublicKey1234567890&security=reality&sid=a1b2c3d4&sni=www.example.com&type=tcp#%F0%9F%87%AD%F0%9F%87%B0%20%7C%20hk-reality-443",
   },
   "JP-CN2": {
     protocol: "trojan",
-    uri: "trojan://22222222-2222-2222-2222-222222222222@jp.demo.invalid:443?security=tls&sni=jp.demo.invalid&type=tcp#JP-CN2",
+    name: "🇯🇵 | jp-trojan-443",
+    server: "jp.demo.invalid",
+    port: 443,
+    uri: "trojan://22222222-2222-2222-2222-222222222222@jp.demo.invalid:443?security=tls&sni=jp.demo.invalid&type=tcp#%F0%9F%87%AF%F0%9F%87%B5%20%7C%20jp-trojan-443",
   },
   "US-UNLIMITED": {
     protocol: "hysteria",
-    uri: "hysteria2://33333333-3333-3333-3333-333333333333@us.demo.invalid:443?sni=us.demo.invalid#US-UNLIMITED",
+    name: "🇺🇸 | us-hy2-443",
+    server: "us.demo.invalid",
+    port: 443,
+    uri: "hysteria2://33333333-3333-3333-3333-333333333333@us.demo.invalid:443?sni=us.demo.invalid#%F0%9F%87%BA%F0%9F%87%B8%20%7C%20us-hy2-443",
   },
 };
+
+function selectDemoExports(reqUrl, onlyVless = false) {
+  const allKeys = Object.keys(DEMO_NODE_EXPORTS);
+  let keys = allKeys;
+  if (reqUrl.searchParams.has("group")) {
+    const requested = reqUrl.searchParams.getAll("group").filter((g) => g !== "");
+    if (requested.length === 0) return null;
+    const set = new Set(requested);
+    keys = allKeys.filter((k) => set.has(k));
+  }
+  return keys
+    .map((k) => DEMO_NODE_EXPORTS[k])
+    .filter((item) => !onlyVless || item.protocol === "vless");
+}
 
 function buildNormalStatements(now, includeNodeExport) {
   const jitter = Math.sin(now / 8000);
@@ -746,39 +769,55 @@ export function startSubDevServer({
       return;
     }
 
-    if (reqUrl.pathname.startsWith("/mihomo/")) {
+    if (reqUrl.pathname.startsWith("/mihomo/") || reqUrl.searchParams.get("format") === "mihomo") {
+      const items = selectDemoExports(reqUrl);
+      if (items === null) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+        res.end("Not Found");
+        return;
+      }
+      const proxies = items.map((item) => ({
+        name: item.name,
+        type: item.protocol === "hysteria" ? "hysteria2" : item.protocol,
+        server: item.server,
+        port: item.port,
+      }));
       res.writeHead(200, {
         "Content-Type": "application/yaml; charset=utf-8",
         "Cache-Control": "no-store",
       });
-      res.end("proxies:\n  - {name: HK-PRO, type: vless, server: hk.demo.invalid, port: 443}\n");
+      res.end(`proxies: ${JSON.stringify(proxies)}\n`);
       return;
     }
 
     if (reqUrl.searchParams.get("format") === "base64") {
+      const items = selectDemoExports(reqUrl);
+      if (items === null) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+        res.end("Not Found");
+        return;
+      }
       res.writeHead(200, {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": "no-store",
       });
-      const raw = [
-        DEMO_NODE_EXPORTS["HK-PRO"].uri,
-        DEMO_NODE_EXPORTS["JP-CN2"].uri,
-      ].join("\n");
+      const raw = items.map((item) => item.uri).join("\n");
       res.end(Buffer.from(raw, "utf8").toString("base64"));
       return;
     }
 
     if (reqUrl.searchParams.get("raw") === "1" || reqUrl.searchParams.get("format") === "vless") {
+      const items = selectDemoExports(reqUrl, reqUrl.searchParams.get("format") === "vless");
+      if (items === null) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+        res.end("Not Found");
+        return;
+      }
       res.writeHead(200, {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": "no-store",
       });
-      res.end(
-        [
-          DEMO_NODE_EXPORTS["HK-PRO"].uri,
-          DEMO_NODE_EXPORTS["JP-CN2"].uri,
-        ].join("\n"),
-      );
+      res.end(items.map((item) => item.uri).join("\n"));
       return;
     }
 

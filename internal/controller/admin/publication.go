@@ -65,7 +65,7 @@ func (s Service) publicationRoutes(m *http.ServeMux) {
 			fail(w, e)
 			return
 		}
-		data, e := s.publicData(r.Context(), "sub", token, "", false, nil)
+		data, e := s.publicData(r.Context(), "sub", token, nil, false, nil)
 		result(w, string(data), e)
 	})
 	s.configRoutes(m)
@@ -171,7 +171,7 @@ func (s Service) Public() http.Handler {
 				http.NotFound(w, r)
 				return
 			}
-			data, e := s.publicData(r.Context(), kind, r.PathValue("token"), r.URL.Query().Get("group"), r.Method == "GET", w.Header())
+			data, e := s.publicData(r.Context(), kind, r.PathValue("token"), r.URL.Query()["group"], r.Method == "GET", w.Header())
 			if e != nil {
 				if errors.Is(e, sql.ErrNoRows) || errors.Is(e, ErrInput) {
 					http.NotFound(w, r)
@@ -205,8 +205,11 @@ func appliedClient(ctx context.Context, tx *sql.Tx, v Seat) (*subscriptions.Clie
 	if v.EffectiveRoute == nil {
 		return nil, nil
 	}
-	c := subscriptions.Client{Name: v.GroupID}
-	err := tx.QueryRowContext(ctx, `SELECT e.host,e.port,e.sni,e.public_key,e.short_id,e.transport,e.client_flow,e.x_path,e.x_host,e.x_mode,i.uuid,i.flow,`+endpointV2Columns+` FROM identities i JOIN policies p USING(assignment) JOIN endpoints e ON e.route=p.route_id WHERE p.assignment=? AND p.revoked=0 AND p.state='applied'`, v.Current.ID).Scan(append([]any{&c.Host, &c.Port, &c.SNI, &c.PublicKey, &c.ShortID, &c.Transport, &c.ClientFlow, &c.XPath, &c.XHost, &c.XMode, &c.UUID, &c.Flow}, endpointV2Scan(&c.Endpoint)...)...)
+	var c subscriptions.Client
+	var inboundTag, region string
+	err := tx.QueryRowContext(ctx, `SELECT r.inbound_tag,coalesce(m.region,''),e.host,e.port,e.sni,e.public_key,e.short_id,e.transport,e.client_flow,e.x_path,e.x_host,e.x_mode,i.uuid,i.flow,`+endpointV2Columns+` FROM identities i JOIN policies p USING(assignment) JOIN endpoints e ON e.route=p.route_id
+ JOIN routes r ON r.id=p.route_id LEFT JOIN node_meta m ON m.node_id=r.node_id
+ WHERE p.assignment=? AND p.revoked=0 AND p.state='applied'`, v.Current.ID).Scan(append([]any{&inboundTag, &region, &c.Host, &c.Port, &c.SNI, &c.PublicKey, &c.ShortID, &c.Transport, &c.ClientFlow, &c.XPath, &c.XHost, &c.XMode, &c.UUID, &c.Flow}, endpointV2Scan(&c.Endpoint)...)...)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -228,11 +231,30 @@ func appliedClient(ctx context.Context, tx *sql.Tx, v Seat) (*subscriptions.Clie
 	if c.Flow != "" && c.SNI == "" {
 		return nil, nil
 	}
+	c.Name = subscriptions.NodeDisplayName(region, inboundTag, v.GroupID)
 	return &c, nil
 }
 
-func (s Service) publicData(ctx context.Context, kind, token, group string, track bool, header http.Header) ([]byte, error) {
-	if kind == "sub_node" && group == "" {
+// Resolve collisions across all active clients before filtering by group or protocol.
+func appliedClients(ctx context.Context, tx *sql.Tx, seats []Seat) ([]subscriptions.Client, []string, error) {
+	var clients []subscriptions.Client
+	var groups []string
+	for _, v := range seats {
+		c, err := appliedClient(ctx, tx, v)
+		if err != nil {
+			return nil, nil, err
+		}
+		if c != nil {
+			clients = append(clients, *c)
+			groups = append(groups, v.GroupID)
+		}
+	}
+	subscriptions.DisambiguateNames(clients, groups)
+	return clients, groups, nil
+}
+
+func (s Service) publicData(ctx context.Context, kind, token string, groups []string, track bool, header http.Header) ([]byte, error) {
+	if kind == "sub_node" && (len(groups) != 1 || groups[0] == "") {
 		return nil, ErrInput
 	}
 	q := "SELECT member FROM access_links WHERE subscription=?"
@@ -266,26 +288,6 @@ func (s Service) publicData(ctx context.Context, kind, token, group string, trac
 	seats, err := listSeats(ctx, tx, member, "", now)
 	if err != nil {
 		return nil, err
-	}
-	if kind == "sub_node" {
-		for _, v := range seats {
-			if v.GroupID != group {
-				continue
-			}
-			c, err := appliedClient(ctx, tx, v)
-			if err != nil {
-				return nil, err
-			}
-			if c == nil {
-				break
-			}
-			uri := c.Link()
-			if uri == "" {
-				break
-			}
-			return json.Marshal(map[string]string{"group": v.GroupID, "protocol": c.Protocol, "uri": uri})
-		}
-		return nil, sql.ErrNoRows
 	}
 	if kind == "lookup" {
 		return json.Marshal(billingStatements(seats))
@@ -327,16 +329,46 @@ func (s Service) publicData(ctx context.Context, kind, token, group string, trac
 		}
 		return subscriptions.LookupPage(page)
 	}
-	list := []subscriptions.Client{}
-	for _, v := range seats {
-		c, err := appliedClient(ctx, tx, v)
-		if err != nil {
-			return nil, err
+	selectedSeats := seats
+	var selected map[string]bool
+	if groups != nil {
+		selected = make(map[string]bool)
+		for _, g := range groups {
+			if g != "" {
+				selected[g] = true
+			}
 		}
-		if c == nil || (kind == "vless" && c.Protocol != "vless") {
+		if len(selected) == 0 {
+			return nil, ErrInput
+		}
+		selectedSeats = nil
+		for _, v := range seats {
+			if selected[v.GroupID] {
+				selectedSeats = append(selectedSeats, v)
+			}
+		}
+	}
+	clients, clientGroups, err := appliedClients(ctx, tx, seats)
+	if err != nil {
+		return nil, err
+	}
+	list := clients[:0]
+	for i, c := range clients {
+		group := clientGroups[i]
+		if selected != nil && !selected[group] || kind == "vless" && c.Protocol != "vless" {
 			continue
 		}
-		list = append(list, *c)
+		if kind == "sub_node" {
+			uri := c.Link()
+			if uri == "" {
+				return nil, sql.ErrNoRows
+			}
+			return json.Marshal(map[string]string{"group": group, "protocol": c.Protocol, "uri": uri})
+		}
+		list = append(list, c)
+	}
+	if kind == "sub_node" {
+		return nil, sql.ErrNoRows
 	}
 	var template string
 	if kind == "mihomo" {
@@ -356,7 +388,7 @@ func (s Service) publicData(ctx context.Context, kind, token, group string, trac
 		return nil, err
 	}
 	if header != nil {
-		header.Set("Subscription-Userinfo", userInfo(seats, now))
+		header.Set("Subscription-Userinfo", userInfo(selectedSeats, now))
 		header.Set("Profile-Title", "Raydeck")
 		header.Set("Profile-Web-Page-Url", subURL)
 	}

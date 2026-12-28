@@ -85,7 +85,7 @@ func checkNodePrivacy(t *testing.T, body string) {
 	body = html.UnescapeString(body)
 	for _, secret := range []string{`"nodeUri"`, "vless://", "trojan://", "vmess://", "ss://", "hysteria2://",
 		"854f7425-070b-4abc-adc7-62c72995d777", "node.invalid", "57891", "node-public-key", "sni.invalid",
-		"spare-password", "192.0.2.85", "57892", "obfs-password-test", "MDEyMzQ1Njc4OWFiY2RlZg"} {
+		"spare-password", "private-inbound", "192.0.2.85", "57892", "obfs-password-test", "MDEyMzQ1Njc4OWFiY2RlZg"} {
 		if strings.Contains(body, secret) {
 			t.Fatal("response leaked node details")
 		}
@@ -206,6 +206,7 @@ func TestPortalNodeExport(t *testing.T) {
 			if raw.Code != 200 || raw.Body.String() != uri || !strings.HasPrefix(uri, tc.prefix) || strings.Contains(uri, "spare-password") || strings.Contains(uri, "192.0.2.85") {
 				t.Fatal("export does not match the current subscription")
 			}
+			checkSubscriptionNames(t, s, h, []string{"🇭🇰 | private-inbound"})
 		})
 	}
 }
