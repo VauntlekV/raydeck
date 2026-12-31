@@ -71,9 +71,12 @@ raydeck --print-nginx
 
 - **入站同步与完整 JSON**：标准托管安装自带 `-managed-xray`、`-config-publisher` 与 `RAYDECK_CONFIG_DIR`。线路端点支持 `inbound-v2` 多协议同步，Reality 私钥与 VLESS 解密串经 mTLS 下发且不回显；完整 JSON 发布（≤ 256 KiB）会覆盖整份配置，提交前请先读取节点当前配置。
 - **原子重载与回滚**：[deploy/publish-xray.sh](../../deploy/publish-xray.sh) 依赖 Linux、`flock` 与绝对路径环境变量 `RAYDECK_CONFIG_DIR`、`RAYDECK_XRAY_BIN`、`RAYDECK_RELOAD`。脚本持锁后依次执行 `xray run -test` 与端口复检，通过则原子替换 `config.json` 并调用 `RAYDECK_RELOAD` 验活，失败自动恢复旧配置并回滚；进程异常中断后下次调用或 `recover` 优先恢复 `rollback.json`。
+- **配置自检权限**：在有 `systemd-run` 的 systemd 主机上，安装、发布和核心更新以动态用户执行自检，通过 `LoadCredential` 读取配置。自定义安装需保证动态用户能遍历核心和资源所在目录、执行核心并读取资源。标准布局保留 `/opt/raydeck-agent` 的 `0711` 和 `core/` 的 `0700` 权限。已有节点仅更新 Agent 二进制时，需另行同步发布钩子和 Agent 服务单元才能启用对应加固。
 - **端口冲突预检**：Agent 领任务时预检一次，发布脚本持锁替换前再复检一次；依赖 `iproute2`（`ss`）与可见 systemd socket cgroup，仅豁免 `/system.slice/raydeck-xray.service`，冲突时中止发布并在面板上报归属（如 `tcp/443/xui`、`other`、`duplicate`），保留原运行配置与订阅。仅支持单端口与具体 IP/通配监听。
 
 ### Xray 26.12 兼容与升级
+
+Agent 将 `latest` 解析为具体标签后再比较版本。能识别本机版本时，仅允许升级到更高版本。无法识别时仍可升级。自动回滚不受此限制。
 
 升级核心至 `26.12.22` 前：先升级主控与 Agent，在旧核心运行期间对受影响节点逐个同步出口与路由确认生效（批量同步会跳过哈希未变节点），再执行核心升级。`26.12.22` 移除了 SOCKS/HTTP/Shadowsocks/Trojan 出口的 `settings.servers` 与 VLESS 的 `settings.vnext`；托管同步自动展开单服务器/单用户旧格式，多服务器与自定义本地出口须手工核对。自检失败会保留原核心并回报末尾诊断（≤ 1536 B）。
 
@@ -97,6 +100,8 @@ XR_ZIP=/abs/path/to/Xray-linux-64.zip unshare -Urn sh -ec 'ip link set lo up; py
 1. 在干净的 `main` 分支推送严格语义化版本标签（`git tag vX.Y.Z && git push origin vX.Y.Z`）。
 2. 工作流自动运行前端单测、Rust musl 测试、`go test`/`vet` 与 `deploy` 更新器单测，随后通过 [deploy/build-distribution.sh](../../deploy/build-distribution.sh) 构建 Agent、`install.sh`（内嵌标签与摘要），向前端注入精确的发布元数据后构建主控与 `raydeck-ops`，最后将 `install-controller.sh`、`update.py`、systemd 单元与 `release.json` 一并写入 `SHA256SUMS` 并发布。
 3. **自动检查与安全更新**：主控启动时及每 15 分钟自动拉取上游 `release.json` 缓存至内存；检测到新版本时管理台顶栏点亮「有更新」徽标。确认更新后，独立 systemd 服务 `raydeck-update@.service` 与安装器共用 `/run/raydeck-update.lock`，按同标签 `SHA256SUMS` 校验主控、`install-controller.sh` 与 `update.py`，同文件系统备份 SQLite 后替换重启，并通过 `RAYDECK_HEALTH_SOCKET=/run/raydeck/health.sock` 的 `GET /healthz` 核对 `ready` 与 `revision`，失败自动回滚（回滚至无套接字旧版时退回检查管理回环口）。
+
+安装器与在线更新器均限制主控解压后不超过 128 MiB。已安装主控需通过安装器同步 `raydeck-update.socket` 和 `raydeck-update@.service` 才能启用写入限制。新单元将状态保存在 `/run/raydeck-update/raydeck-update.json`，锁路径不变。`/usr/local/bin/raydeck` 快捷方式由安装器创建，在线更新只替换其指向的脚本。
 
 排障日志：`journalctl -u raydeck`、`journalctl -u 'raydeck-update@*'`；`/opt/raydeck/backup-*` 与 `/var/lib/raydeck/.raydeck-backup-*` 仅 root 可读，确认稳定后按需清理。
 

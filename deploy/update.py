@@ -3,6 +3,7 @@ from contextlib import closing
 import fcntl
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -20,9 +21,9 @@ REPO = os.environ.get("RAYDECK_GITHUB_REPO", "vauntlek/raydeck")
 APP = Path("/opt/raydeck")
 BIN = APP / "raydeck-controller"
 DATA = Path("/var/lib/raydeck/local")
-STATE = Path("/run/raydeck-update.json")
+MAX_BINARY = 128 << 20
+STATE = Path(os.environ.get("RUNTIME_DIRECTORY", "/run")) / "raydeck-update.json"
 INSTALLED = APP / "installed"
-SHORTCUT = Path("/usr/local/bin/raydeck")
 HEALTH = Path("/run/raydeck/health.sock")
 ENV = Path("/etc/raydeck/env")
 
@@ -223,8 +224,6 @@ def replace(candidates, rev):
         run("systemctl", "start", "raydeck")
         raise
     replaced = []
-    linked = False
-    installer = APP / "install-controller.sh"
     try:
         for path, candidate in candidates.items():
             if path == INSTALLED:
@@ -233,19 +232,11 @@ def replace(candidates, rev):
             replaced.append(path)
         run("systemctl", "start", "raydeck")
         health(rev)
-        SHORTCUT.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            SHORTCUT.symlink_to(installer)
-            linked = True
-        except FileExistsError:
-            pass
         candidates[INSTALLED].replace(INSTALLED)
         return "ready"
     except Exception:
         traceback.print_exc()
         run("systemctl", "stop", "raydeck")
-        if linked and SHORTCUT.is_symlink() and os.readlink(SHORTCUT) == str(installer):
-            SHORTCUT.unlink()
         for path in reversed(replaced):
             old = backup / path.name
             if old.exists():
@@ -294,7 +285,16 @@ def install(version):
             candidate.chmod(mode)
             candidates[path] = candidate
 
-        stage(BIN, gzip.decompress(blob), 0o755)
+        binary = Path(tmp) / BIN.name
+        with gzip.GzipFile(fileobj=io.BytesIO(blob)) as src, binary.open("wb") as dst:
+            remaining = MAX_BINARY
+            while chunk := src.read(min(1 << 20, remaining + 1)):
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise ValueError("主控程序解压后超过 128 MiB 限制")
+                dst.write(chunk)
+        binary.chmod(0o755)
+        candidates[BIN] = binary
         for name, mode in (("install-controller.sh", 0o755), ("update.py", 0o644)):
             content = download(f"download/{version}/{name}", 1 << 20, 15)
             if hashlib.sha256(content).hexdigest() != sums.get(name):

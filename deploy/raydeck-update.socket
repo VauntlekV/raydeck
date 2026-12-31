@@ -2,6 +2,8 @@
 Description=Raydeck controller update requests
 
 [Socket]
+# Create the shared lock before the updater mounts /run read-only.
+ExecStartPre=/usr/bin/touch /run/raydeck-update.lock
 ListenStream=/run/raydeck-update.sock
 SocketUser=root
 SocketGroup=raydeck

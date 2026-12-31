@@ -25,7 +25,7 @@ class UpdateTest(unittest.TestCase):
         paths = patch.multiple(
             update,
             APP=self.app_root,
-            SHORTCUT=self.app_root / "bin/raydeck",
+            STATE=self.app_root / "raydeck-update.json",
             HEALTH=self.app_root / "health.sock",
             ENV=self.app_root / "env",
             BIN=self.app_root / "controller",
@@ -189,17 +189,30 @@ class UpdateTest(unittest.TestCase):
                     [f"download/{self.version}/{name}" for name in ("SHA256SUMS", self.filename, "install-controller.sh", "update.py")])
                 for path in paths:
                     self.assertEqual(path.read_text(), "old " + path.name)
-                self.assertFalse(update.SHORTCUT.is_symlink())
                 self.assertEqual(db.read_bytes(), b"")
                 run.assert_called_with("systemctl", "start", "raydeck")
                 health.assert_called_with(None)
 
-        update.SHORTCUT.write_text("other")
         with patch.object(update, "download", side_effect=[
                 json.dumps(self.manifest), self.sums, self.blob, self.installer, self.updater]), \
                 patch.object(update, "run", command), patch.object(update, "health"):
             self.assertEqual(update.install(self.version), "ready")
-        self.assertEqual(update.SHORTCUT.read_text(), "other")
+
+    def test_unpack_limit(self):
+        update.BIN.write_bytes(b"old")
+        with patch.object(update, "MAX_BINARY", 3), patch.object(update, "download", side_effect=[
+                json.dumps(self.manifest), self.sums, self.blob]), patch.object(update, "replace") as replace:
+            with self.assertRaisesRegex(ValueError, "解压后超过"):
+                update.install(self.version)
+            replace.assert_not_called()
+        self.assertEqual(list(update.APP.iterdir()), [update.BIN])
+        self.assertEqual(update.BIN.read_bytes(), b"old")
+
+    def test_atomic_status(self):
+        update.save("running", self.version)
+        update.save("ready", self.version)
+        self.assertEqual(json.loads(update.STATE.read_text()), dict(status="ready", latest=self.version))
+        self.assertFalse(update.STATE.with_suffix(".tmp").exists())
 
     def test_transient_retry(self):
         missing = subprocess.CalledProcessError(22, "curl")
@@ -258,13 +271,11 @@ class UpdateTest(unittest.TestCase):
             self.assertFalse(update.INSTALLED.exists())
             self.assertFalse(installer.exists())
             self.assertEqual(updater.read_bytes(), b"old updater")
-            self.assertFalse(update.SHORTCUT.is_symlink())
             with patch.object(update, "health"):
                 self.assertEqual(update.install(self.version), "ready")
             self.assertEqual(update.BIN.read_bytes(), b"next")
             self.assertEqual(update.INSTALLED.read_text(), self.marker)
             self.assertEqual(installer.read_bytes(), self.installer)
             self.assertEqual(updater.read_bytes(), self.updater)
-            self.assertEqual(update.SHORTCUT.resolve(), installer)
             for path, mode in ((update.BIN, 0o755), (installer, 0o755), (updater, 0o644)):
                 self.assertEqual(path.stat().st_mode & 0o777, mode)

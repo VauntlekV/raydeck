@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -139,7 +140,9 @@ func (a *Authority) sign(id string, pub ed25519.PublicKey) ([]byte, error) {
 
 func (a *Authority) join(r *http.Request) ([]byte, error) {
 	var in protocol.Enrollment
-	if json.NewDecoder(r.Body).Decode(&in) != nil || in.Ticket == "" {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if dec.Decode(&in) != nil || !errors.Is(dec.Decode(&struct{}{}), io.EOF) || in.Ticket == "" {
 		return nil, sql.ErrNoRows
 	}
 	sum := sha256.Sum256([]byte(in.Ticket))

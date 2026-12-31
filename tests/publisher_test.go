@@ -10,6 +10,20 @@ import (
 
 func TestPublisherRollback(t *testing.T) {
 	dir := t.TempDir()
+	uidMap, _ := os.ReadFile("/proc/self/uid_map")
+	mapping := strings.Fields(string(uidMap))
+	mapped := len(mapping) >= 3 && (mapping[1] != "0" || mapping[2] == "1")
+	if _, err := os.Stat("/run/systemd/system"); os.Geteuid() == 0 && !mapped && err == nil {
+		// PrivateTmp hides t.TempDir from the transient service.
+		dir, err = os.MkdirTemp("/opt", ".raydeck-publish-test-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+		if err := os.Chmod(dir, 0711); err != nil {
+			t.Fatal(err)
+		}
+	}
 	write := func(name, contents string) string {
 		path := filepath.Join(dir, name)
 		if e := os.WriteFile(path, []byte(contents), 0700); e != nil {
@@ -20,6 +34,9 @@ func TestPublisherRollback(t *testing.T) {
 	config := write("config.json", "initial")
 	t.Setenv("RAYDECK_CONFIG_DIR", dir)
 	t.Setenv("RAYDECK_XRAY_BIN", write("validate", "#!/bin/sh\ntest \"$(cat \"$4\")\" != invalid\n"))
+	if err := os.Chmod(os.Getenv("RAYDECK_XRAY_BIN"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("RAYDECK_RELOAD", write("reload", "#!/bin/sh\ntest \"$(cat config.json)\" != broken\n"))
 	run := func(version, candidate string, ok bool) {
 		t.Helper()

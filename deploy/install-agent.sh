@@ -74,10 +74,11 @@ cat >core/config.json <<'JSON'
   ]}
 }
 JSON
-./xray run -test -config core/config.json
 cat >publish <<'HOOK'
 @PUBLISH@
 HOOK
+chmod 711 "$tmp"
+sh ./publish --test-config "$PWD/xray" "$PWD/core/config.json"
 cat >reload <<'HOOK'
 #!/bin/sh
 set -eu
@@ -120,6 +121,12 @@ Description=Raydeck managed Agent
 After=network-online.target raydeck-xray.service
 Wants=network-online.target raydeck-xray.service
 [Service]
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
 WorkingDirectory=/opt/raydeck-agent
 Environment=RAYDECK_CONFIG_DIR=/opt/raydeck-agent/core
 Environment=RAYDECK_XRAY_BIN=/opt/raydeck-agent/xray
@@ -140,7 +147,6 @@ UMask=0077
 WantedBy=multi-user.target
 UNIT
 } >agent.service
-chmod 711 "$tmp"
 mv -T "$tmp" "$base"
 trap - EXIT
 cd "$base"

@@ -35,18 +35,13 @@ async fn verified(url: &str, suffix: &str) -> Result<Bytes> {
     verify(want, &data)?;
     Ok(data)
 }
-async fn binary(version: &str) -> Result<Bytes> {
+fn upgrade_tag(version: &str, release: &[u8], current: &str) -> Result<String> {
     let tag = if version == "latest" {
         #[derive(serde::Deserialize)]
         struct Release {
             tag_name: String,
         }
-        let data = download(
-            "https://api.github.com/repos/XTLS/Xray-core/releases/latest",
-            2 << 20,
-        )
-        .await?;
-        serde_json::from_slice::<Release>(&data)
+        serde_json::from_slice::<Release>(release)
             .context("发布信息无效")?
             .tag_name
     } else {
@@ -56,6 +51,23 @@ async fn binary(version: &str) -> Result<Bytes> {
         Regex::new(r"^v[0-9]+\.[0-9]+\.[0-9]+$")?.is_match(&tag),
         "版本号无效"
     );
+    ensure!(
+        crate::self_update::allowed(&format!("v{current}"), &tag),
+        "目标 Xray 版本必须高于当前版本"
+    );
+    Ok(tag)
+}
+async fn binary(version: &str, current: &str) -> Result<Bytes> {
+    let release = if version == "latest" {
+        download(
+            "https://api.github.com/repos/XTLS/Xray-core/releases/latest",
+            2 << 20,
+        )
+        .await?
+    } else {
+        Bytes::new()
+    };
+    let tag = upgrade_tag(version, &release, current)?;
     let name = match env::consts::ARCH {
         "x86_64" => "Xray-linux-64.zip",
         "aarch64" => "Xray-linux-arm64-v8a.zip",
@@ -166,12 +178,62 @@ pub(crate) async fn spawn_staged(cmd: &mut Command) -> io::Result<tokio::process
     cmd.spawn()
 }
 
-async fn test_config(bin: &Path, config: &Path) -> Result<()> {
+fn sandbox_available() -> bool {
+    // A rootless user namespace can still see the host's /run.
+    (unsafe { libc::geteuid() } == 0)
+        && Path::new("/run/systemd/system").is_dir()
+        && !fs::read_to_string("/proc/self/uid_map").is_ok_and(|map| {
+            let mut fields = map.split_whitespace();
+            fields.nth(1).is_some_and(|uid| uid != "0") || fields.next() == Some("1")
+        })
+        && env::split_paths(&env::var_os("PATH").unwrap_or_default())
+            .any(|dir| dir.join("systemd-run").is_file())
+}
+
+fn config_command(bin: &Path, config: &Path, assets: &Path, sandbox: bool) -> Command {
+    if !sandbox {
+        let mut cmd = Command::new(bin);
+        cmd.args(["run", "-test", "-config"]).arg(config);
+        return cmd;
+    }
+    let mut cmd = Command::new("systemd-run");
+    cmd.args([
+        "--pipe",
+        "--wait",
+        "--quiet",
+        "-p",
+        "DynamicUser=yes",
+        "-p",
+        "NoNewPrivileges=yes",
+        "-p",
+        "ProtectSystem=strict",
+        "-p",
+        "ProtectHome=yes",
+        "-p",
+        "PrivateTmp=yes",
+        "-p",
+        "RuntimeMaxSec=30s",
+        "-p",
+        "TimeoutStopSec=1s",
+        "-p",
+    ])
+    .arg(format!("LoadCredential=config.json:{}", config.display()))
+    .arg(format!("--setenv=XRAY_LOCATION_ASSET={}", assets.display()))
+    .args([
+        "/bin/sh",
+        "-c",
+        r#"exec "$1" run -test -config "$CREDENTIALS_DIRECTORY/config.json""#,
+        "sh",
+    ])
+    .arg(bin);
+    cmd
+}
+
+async fn test_config(bin: &Path, config: &Path, assets: &Path) -> Result<()> {
     let mut out = tempfile::tempfile()?;
     let status = timeout(Duration::from_secs(30), async {
-        let mut cmd = Command::new(bin);
-        cmd.args(["run", "-test", "-config"])
-            .arg(config)
+        let mut cmd = config_command(bin, config, assets, sandbox_available());
+        cmd.stdin(Stdio::null())
             .kill_on_drop(true)
             .stdout(out.try_clone()?)
             .stderr(out.try_clone()?);
@@ -222,7 +284,7 @@ impl Core {
         let mut files = Vec::new();
         let message = match j.action.as_str() {
             "upgrade_xray" => {
-                let data = binary(&j.version).await?;
+                let data = binary(&j.version, &self.version().await).await?;
                 let path = self.bin.clone();
                 files.push(tokio::task::spawn_blocking(move || unpack(path, data)).await??);
                 "Xray 已升级"
@@ -271,7 +333,7 @@ impl Core {
         mut run: impl AsyncFnMut(Step) -> Result<()>,
     ) -> Result<()> {
         if upgrade {
-            test_config(&files[0].temp, &self.config).await?;
+            test_config(&files[0].temp, &self.config, &self.assets).await?;
         }
         run(Step::Tick).await?;
         let mut changed = 0;
@@ -281,7 +343,7 @@ impl Core {
                 changed += 1;
             }
             if !upgrade && !files.is_empty() {
-                test_config(&self.bin, &self.config).await?;
+                test_config(&self.bin, &self.config, &self.assets).await?;
             }
             run(Step::Reload).await
         }

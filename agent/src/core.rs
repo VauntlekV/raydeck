@@ -69,12 +69,15 @@ impl Core {
             Ok(Ok(()))
         )
     }
-    async fn inspect(&self, a: &Agent) -> Value {
+    async fn version(&self) -> String {
         let version = output(Command::new(&self.bin).arg("version")).await;
-        let version = Regex::new(r"\b[0-9]+\.[0-9]+\.[0-9]+\b")
+        Regex::new(r"\b[0-9]+\.[0-9]+\.[0-9]+\b")
             .unwrap()
             .find(&version)
-            .map_or("", |m| m.as_str());
+            .map_or_else(String::new, |m| m.as_str().to_owned())
+    }
+    async fn inspect(&self, a: &Agent) -> Value {
+        let version = self.version().await;
         let (state, started) = timeout(Duration::from_secs(5), system_state())
             .await
             .unwrap_or(("unknown".into(), 0));

@@ -31,6 +31,7 @@ from contextlib import contextmanager
 import fcntl
 import gzip
 import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -113,6 +114,19 @@ def atomic(path, content, mode):
             Path(f.name).unlink(missing_ok=True)
 
 
+MAX_BINARY = 128 << 20
+
+
+def unpack_controller(blob):
+    data = bytearray()
+    with gzip.GzipFile(fileobj=io.BytesIO(blob)) as src:
+        while chunk := src.read(min(1 << 20, MAX_BINARY - len(data) + 1)):
+            if len(data) + len(chunk) > MAX_BINARY:
+                sys.exit("主控程序解压后超过 128 MiB 限制")
+            data.extend(chunk)
+    return data
+
+
 def download(version, minimum=""):
     arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
     if not arch:
@@ -146,7 +160,7 @@ def download(version, minimum=""):
             asset["file"] != binary or asset["sha256"] != sums[binary]):
         sys.exit("发布清单不匹配")
     marker = f"{arch} {version} {sums[binary]} {stamp}\n".encode()
-    changes = {BIN: (gzip.decompress(files[binary]), 0o755), MARKER: (marker, 0o644),
+    changes = {BIN: (unpack_controller(files[binary]), 0o755), MARKER: (marker, 0o644),
                APP / "update.py": (files["update.py"], 0o644)}
     changes[APP / "install-controller.sh"] = (files["install-controller.sh"], 0o755)
     for name in UNITS:

@@ -29,6 +29,19 @@ class InstallTest(unittest.TestCase):
         unit = script.split("cat >xray.service <<'UNIT'\n", 1)[1].split("[Service]", 1)[0]
         self.assertIn("\nStartLimitIntervalSec=0\n", unit)
 
+    def test_agent_sandbox(self):
+        script = SCRIPT.with_name("install-agent.sh").read_text()
+        unit = script.split("Description=Raydeck managed Agent", 1)[1].split("[Install]", 1)[0]
+        for key in ("NoNewPrivileges", "ProtectHome", "PrivateTmp", "ProtectKernelLogs",
+                    "ProtectControlGroups", "RestrictSUIDSGID"):
+            self.assertIn(f"\n{key}=yes\n", unit)
+        self.assertLess(script.index('chmod 711 "$tmp"'), script.index("sh ./publish --test-config"))
+        hook = SCRIPT.with_name("publish-xray.sh").read_text()
+        for arg in ("--pipe --wait --quiet", "DynamicUser=yes", "ProtectSystem=strict",
+                    "LoadCredential=config.json:", "$CREDENTIALS_DIRECTORY/config.json",
+                    "XRAY_LOCATION_ASSET=", "RuntimeMaxSec=30s"):
+            self.assertIn(arg, hook)
+
     def test_preview(self):
         for kind in ("nginx", "caddy"):
             output = subprocess.check_output(
@@ -43,6 +56,22 @@ class InstallTest(unittest.TestCase):
                 self.assertEqual(output.count(
                     'proxy_hide_header Cache-Control;\n        add_header Cache-Control "no-store" always;'
                 ), 4)
+
+    def test_updater_sandbox(self):
+        unit = SCRIPT.with_name("raydeck-update@.service").read_text()
+        socket = SCRIPT.with_name("raydeck-update.socket").read_text()
+        self.assertIn("ProtectSystem=strict\n", unit)
+        self.assertIn("ReadWritePaths=/opt/raydeck /var/lib/raydeck -/run/raydeck-update.lock\n", unit)
+        self.assertIn("RuntimeDirectory=raydeck-update\n", unit)
+        self.assertIn("RuntimeDirectoryPreserve=yes\n", unit)
+        self.assertIn("ExecStartPre=/usr/bin/touch /run/raydeck-update.lock\n", socket)
+
+    def test_unpack_limit(self):
+        self.ns["MAX_BINARY"] = 4
+        unpack = self.ns["unpack_controller"]
+        self.assertEqual(unpack(gzip.compress(b"1234")), b"1234")
+        with self.assertRaisesRegex(SystemExit, "解压后超过"):
+            unpack(gzip.compress(b"1234") + gzip.compress(b"5"))
 
     def test_pinned_download(self):
         ns = self.ns

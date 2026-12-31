@@ -1,17 +1,82 @@
 use super::*;
 use std::io::Write;
-fn fixture(root: &Path) -> Result<Core> {
+fn fixture() -> Result<(tempfile::TempDir, Core)> {
+    // PrivateTmp hides the caller's /tmp from the transient service.
+    let dir = if sandbox_available() {
+        tempfile::tempdir_in("/opt")?
+    } else {
+        tempfile::tempdir()?
+    };
+    let root = dir.path();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o711))?;
+    let private = root.join("core");
+    fs::create_dir(&private)?;
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o700))?;
+    let config = private.join("config.json");
+    fs::write(&config, "{}")?;
     let bin = root.join("xray");
     fs::write(&bin, "#!/bin/sh\nexit 0\n")?;
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o755))?;
-    Ok(Core {
+    let core = Core {
         bin,
-        config: root.join("config.json"),
+        config,
         assets: root.into(),
         reload: String::new(),
         local: serde_json::from_str(r#"{"port":1,"inbounds":[]}"#)?,
-    })
+    };
+    Ok((dir, core))
 }
+#[test]
+fn upgrade_requires_newer_release() -> Result<()> {
+    for (tag, ok) in [("v26.10.0", true), ("v26.9.1", false), ("v26.8.2", false)] {
+        let release = format!(r#"{{"tag_name":"{tag}"}}"#);
+        assert_eq!(upgrade_tag(tag, &[], "26.9.1").is_ok(), ok);
+        assert_eq!(
+            upgrade_tag("latest", release.as_bytes(), "26.9.1").is_ok(),
+            ok
+        );
+    }
+    for current in ["", "unknown"] {
+        assert_eq!(upgrade_tag("v1.0.0", &[], current)?, "v1.0.0");
+    }
+    assert!(upgrade_tag("latest", br#"{"tag_name":"invalid"}"#, "").is_err());
+    Ok(())
+}
+
+#[test]
+fn sandbox_passes_private_config_as_credential() {
+    let bin = Path::new("/opt/agent/.core-test");
+    let config = Path::new("/opt/agent/core/config.json");
+    for sandbox in [false, true] {
+        let cmd = config_command(bin, config, bin.parent().unwrap(), sandbox);
+        let args: Vec<_> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_str().unwrap())
+            .collect();
+        if sandbox {
+            assert_eq!(cmd.as_std().get_program(), "systemd-run");
+            for arg in [
+                "DynamicUser=yes",
+                "ProtectSystem=strict",
+                "PrivateTmp=yes",
+                "NoNewPrivileges=yes",
+                "ProtectHome=yes",
+                "RuntimeMaxSec=30s",
+                "LoadCredential=config.json:/opt/agent/core/config.json",
+                "--setenv=XRAY_LOCATION_ASSET=/opt/agent",
+                "/opt/agent/.core-test",
+            ] {
+                assert!(args.contains(&arg));
+            }
+            assert!(!args.contains(&config.to_str().unwrap()));
+        } else {
+            assert_eq!(cmd.as_std().get_program(), bin);
+            assert_eq!(args, ["run", "-test", "-config", config.to_str().unwrap()]);
+        }
+    }
+}
+
 #[test]
 fn hashes_and_diagnostic() -> Result<()> {
     let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -53,19 +118,17 @@ fn archive(name: &str, data: &[u8]) -> Result<Vec<u8>> {
 }
 #[tokio::test]
 async fn config_retries_busy_executable() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let c = fixture(dir.path())?;
+    let (_dir, c) = fixture()?;
     let writer = fs::OpenOptions::new().write(true).open(&c.bin)?;
     // Force the first spawn to see ETXTBSY, then release the writer before the retry.
     let (result, ()) =
-        tokio::join!(biased; test_config(&c.bin, dir.path()), async { drop(writer) });
+        tokio::join!(biased; test_config(&c.bin, &c.config, &c.assets), async { drop(writer) });
     result
 }
 
 #[tokio::test]
 async fn upgrade_safe_staging_and_rollback() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let c = fixture(dir.path())?;
+    let (_dir, c) = fixture()?;
     let old = fs::read(&c.bin)?;
     let mut bomb = archive("xray", b"a")?;
     let off = bomb.windows(4).position(|p| p == b"PK\x01\x02").unwrap() + 24;
@@ -114,8 +177,7 @@ async fn upgrade_safe_staging_and_rollback() -> Result<()> {
 }
 #[tokio::test]
 async fn geo_pair_and_existing_backup() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let c = fixture(dir.path())?;
+    let (_dir, c) = fixture()?;
     let ip = c.assets.join("geoip.dat");
     let site = c.assets.join("geosite.dat");
     let backup = c.assets.join("geosite.dat.bak");

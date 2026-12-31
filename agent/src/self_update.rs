@@ -68,7 +68,7 @@ fn version(v: &str) -> Option<[(usize, &str); 3]> {
     parts.next().is_none().then_some(parsed)
 }
 
-fn allowed(current: &str, target: &str) -> bool {
+pub(crate) fn allowed(current: &str, target: &str) -> bool {
     version(target).is_some_and(|next| version(current).is_none_or(|old| next > old))
 }
 
